@@ -85,6 +85,11 @@ export interface HubOptions {
 	env?: Record<string, string | undefined>;
 	/** Spawn seam for the RPC host; defaults to the real `pi --mode rpc` child. */
 	backend?: PiBackend;
+	/**
+	 * Fresh logical id allocation seam; defaults to `crypto.randomUUID()`. Tests
+	 * use it to force a collision with an archived identity.
+	 */
+	newLogicalId?: () => string;
 	/** How long deleted sessions stay restorable in the trash. Default 60 s. */
 	trashGraceMs?: number;
 	/**
@@ -910,6 +915,26 @@ export class Hub {
 
 	private findLive(id: string): LiveSession | undefined {
 		return hubStore.findLive.apply(this, arguments as any);
+	}
+
+	/** Every live child of one logical session, including stale and pending entries. */
+	private liveChildren(record: SessionIndexRecord): LiveSession[] {
+		return hubStore.liveChildren.apply(this, arguments as any);
+	}
+
+	/** Close one child before its files leave the active store. */
+	private async stopLiveChild(live: LiveSession): Promise<void> {
+		return await hubStore.stopLiveChild.apply(this, arguments as any);
+	}
+
+	/** Logical ids already held by an archive/trash record. */
+	private async isStoredId(logicalId: string): Promise<boolean> {
+		return await hubStore.isStoredId.apply(this, arguments as any);
+	}
+
+	/** Allocate a logical id no active, archived or trashed record owns. */
+	private async freshLogicalId(): Promise<string> {
+		return await hubStore.freshLogicalId.apply(this, arguments as any);
 	}
 
 	/** Find the logical session by Pi id or logical id, and every JSONL it owns. */

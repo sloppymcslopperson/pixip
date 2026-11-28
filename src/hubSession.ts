@@ -1,7 +1,6 @@
 // @ts-nocheck -- these methods are written against the Hub instance as `this`; the public Hub declarations and tests are typed.
 // Hub methods split by concern; each function runs with the Hub instance as `this`.
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -405,7 +404,7 @@ export async function importSession(
 	if (resolve(target) !== source) await writeFile(target, text);
 
 	const existing = await this.findRecord(header.id);
-	const logicalId = existing?.logicalId ?? randomUUID();
+	const logicalId = existing?.logicalId ?? (await this.freshLogicalId());
 	const importedCwd = typeof header.cwd === "string" ? header.cwd : live.info.cwd;
 	const worktree = await detectWorktree(importedCwd);
 	const repo = worktree?.repo ?? (await detectRepo(importedCwd));

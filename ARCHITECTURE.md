@@ -414,7 +414,17 @@ change is involved, and `/new` inside a session keeps its current behaviour.
 Archive and delete are file moves, not in-memory flags: the active scan only
 looks at `<data-dir>/sessions`, so an archived session cannot reappear through a
 restart. One logical session owns every JSONL in its index `piIds`; moving it
-moves all of them plus its `sessions.json` record.
+moves all of them plus its `sessions.json` record. Before any file moves, every
+child of that logical session is closed, not just the one whose id the caller
+named: a `/new` rekey, an index-only reattach or a stale live entry can leave the
+real child running under an older Pi id, and such a child must not keep writing
+to a moved JSONL (or recreate the index record after it is dropped).
+
+Fresh sessions allocate a logical id that no record in `sessions.json`, `archive/`
+or `trash/` owns, so an archived identity never comes back as a new session. A
+restore normally keeps its logical id; if an active record already holds it, the
+restore is refused when both records share a Pi id (the same history needs a
+deliberate decision), and otherwise runs in parallel under a fresh logical id.
 
 - **archive** → `<data-dir>/archive/<logical-id>-<random>/`: the JSONL files and
   a `meta.json` recording each file's original path. It stays until restored or
