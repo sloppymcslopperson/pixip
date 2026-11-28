@@ -1,5 +1,6 @@
 ---
 project: pixip
+grilled: true
 ---
 
 Attaching to a session while a tool is running shows no running-tool card, because the snapshot carries no in-flight tool and the original `tool_execution_start` predates the socket. Replay unresolved tool starts on attach/resume so the current call (name, args, live output) is visible instead of a silent busy transcript.
@@ -48,3 +49,19 @@ Switching into the worktree session while its `bash` ran `npm run check` (~6 min
 ### Related
 
 - `closed/05-park-live-sockets` (parked sockets, no handshake), `open/09-background-session-state` (busy sessions stay muted while parked; explicitly prefers the resume delta), `closed/05-stale-pi-session-env`.
+
+### Decisions
+
+- **Server seam, starts only.** Each `LiveSession` keeps `runningTools: Map<toolCallId, rawStartFrame>` in start order. `onRecord` fills it on `tool_execution_start` and deletes on `tool_execution_end`; `agent_start` and `agent_settled` clear it so an aborted turn cannot leave a phantom card. `hub.toolFrames(id)` returns the original frame strings, bounded by concurrently running tools.
+- **Replay point.** `src/server.ts` `attach()` sends the unresolved frames after the first snapshot frame and before the buffered delta flush, on attempt 0 only. After the snapshot because `renderSnapshot` repaints the log; before the buffer so a buffered `tool_execution_update`/`end` lands on the replayed card instead of being dropped. Park/resume and reconnect use the same function, so they inherit it.
+- **No partial-output cache.** Only starts are replayed (the ticket's preferred seam). The latest partial output is not retained server-side; the next `tool_execution_update` fills it. This keeps "tool output is forwarded once, not retained" true.
+- **Client guard.** `transcript.js` keeps one card per `toolCallId`: a `tool_execution_start` whose id already has a card only refreshes `data-name`, which covers a start that replays while the same start sits in the attach buffer. A `tool_execution_end` with no card paints the finished card from the end frame (args from the assistant `toolCall` in the window), which covers a call that ended inside the attach window after the hub dropped its start.
+- **Wire unchanged.** Replay reuses the existing `event` frame with Pi's verbatim record; no `WIRE_VERSION` bump and no new frame type. C4 (`09-background-session-state`) follows in the same attach block.
+- **Docs/tests.** `ARCHITECTURE.md` gets one paragraph next to the two-step paint; `test/tool-attach.test.ts` is the fake-backend hub test (start, late attach, exactly one start frame after the snapshot, then end delivered) plus a state test for concurrent calls and settling. Browser evidence at 390 and 1280 in the close report.
+
+### Verification
+
+- `npm run check` green with `PIXIP_CHROME` set (596 tests, 0 fail; `check:static` green; `check:browser` 2 viewports; all 5 workspaces green). The static gate and tests were re-run after prettier.
+- `test/tool-attach.test.ts`: fake backend enters `bash` on a prompt with no `end`; a late socket gets exactly one `tool_execution_start` after its `snapshot`, then the `end` for the same `toolCallId` is delivered and the hub cache empties. Second test covers two concurrent calls (one frame each, start order), `end`/`agent_settled`/`agent_start` clearing, and a stopped session replaying nothing.
+- `tools/browser-check.mjs` `runToolAttachFlow` at 390x844 and 1280x900: starts a tool via the harness record path while the page is on the dashboard, opens the session (a real attach), asserts exactly one card with `bash` + `npm run check`, injects a duplicate start and asserts no second card, then injects the end and asserts the same card updates to the result. No horizontal overflow in either viewport.
+- Manual browser pass against a local daemon (`node bin/pixip.ts --use-system-pi --pi test/fixtures/fake-pi.mjs --data-dir ./tmp/lane --port 0`): prompt emitted a `tool_execution_start`; leaving to the dashboard and reopening the session painted the running card from the replay; the delayed end updated it; a second same-id start added no card. `document.documentElement.scrollWidth <= innerWidth` at both 390 and 1280.

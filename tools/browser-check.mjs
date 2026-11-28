@@ -1242,6 +1242,55 @@ async function runParkFlow(page, base, sessionId) {
 	await checkNoOverflow(page, "parked session return");
 }
 
+async function runToolAttachFlow(page, base, sessionId, hub) {
+	const start = {
+		type: "tool_execution_start",
+		toolCallId: "call-attach",
+		toolName: "bash",
+		args: { command: "npm run check" },
+	};
+	const end = {
+		type: "tool_execution_end",
+		toolCallId: "call-attach",
+		toolName: "bash",
+		isError: false,
+		durationMs: 1200,
+		result: { content: [{ type: "text", text: "all green" }] },
+	};
+	const card = '#log .tool[data-call="call-attach"]';
+	const cards = () => page.evaluate((selector) => document.querySelectorAll(selector).length, card);
+
+	// Start a tool while this page is on the dashboard, then attach: the running
+	// call has no JSONL entry and its original start predates the socket.
+	await page.evaluate(() => document.querySelector("#back").click());
+	await page.waitForFunction(() => !document.querySelector("#list").hidden, { timeout: FLOW_TIMEOUT });
+	await inject(hub, sessionId, start);
+	await page.evaluate((id) => document.querySelector(`.row[data-id="${id}"] .row-open`)?.click(), sessionId);
+	await waitForSession(page);
+	await page.waitForSelector(card, { timeout: FLOW_TIMEOUT });
+	assert.equal(await cards(), 1, "a tool running at attach shows exactly one card");
+	const name = await page.evaluate((selector) => document.querySelector(`${selector} .tool-name`)?.textContent, card);
+	const arg = await page.evaluate((selector) => document.querySelector(`${selector} .tool-arg`)?.textContent, card);
+	assert.equal(name, "bash", "the replayed card carries the tool name");
+	assert.match(arg ?? "", /npm run check/, "the replayed card carries the summarized args");
+
+	// A start that also sat in the attach buffer, or a repeated same-id start,
+	// refreshes the existing card instead of adding a second one.
+	await inject(hub, sessionId, start);
+	await delay(150);
+	assert.equal(await cards(), 1, "a duplicate start adds no card");
+
+	// The end lands on the replayed card instead of being dropped.
+	await inject(hub, sessionId, end);
+	await page.waitForFunction(
+		(selector) => document.querySelector(`${selector} .tool-out`)?.textContent === "all green",
+		{ timeout: FLOW_TIMEOUT },
+		card,
+	);
+	assert.equal(await cards(), 1, "the end updates the replayed card, no second card");
+	await checkNoOverflow(page, "running tool card");
+}
+
 async function waitGroup(page, repo) {
 	await page.waitForFunction(
 		(repo) =>
@@ -1553,6 +1602,7 @@ async function runViewport(browser, base, fixture, viewport) {
 		await runHistoryFlow(page, base, fixture.sessionId);
 		await runCompactionFlow(page, base, fixture.sessionId, fixture.hub);
 		await runParkFlow(page, base, fixture.sessionId);
+		await runToolAttachFlow(page, base, fixture.sessionId, fixture.hub);
 		await delay(50);
 		assert.deepEqual(problems, [], `${viewport.width}px browser problems`);
 	} finally {

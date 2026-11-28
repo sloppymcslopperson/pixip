@@ -221,6 +221,18 @@ A reconnect that carries a durable cursor skips the JSONL window entirely and
 requests only the delta. Resume deltas are capped and marked the same way. Older
 history comes from the JSONL through `earlier` windows of 200 entries.
 
+Attaching mid-tool adds one replay step. A running call has no JSONL entry yet
+(only its assistant `toolCall`, which the snapshot renders without a tool card),
+and the original `tool_execution_start` predates the socket. Each live session
+keeps the raw start frame per `toolCallId` (`runningTools`, in start order,
+deleted on `tool_execution_end` and cleared on `agent_start`/`agent_settled`), and
+the attach path replays those frames verbatim right after the first snapshot
+frame and before the buffered delta flush. That puts the running card on the
+first paint and lets a buffered `update`/`end` land on it, while the client keeps
+one card per `toolCallId` so a start that is also in the attach buffer cannot
+duplicate. The cache is bounded by the concurrently running tools and holds no
+output: partial output is never retained server-side.
+
 Switching away from a live green/yellow session **parks** its socket instead of
 closing it. The client keeps keyed connections: the session-less dashboard key
 stays separate, and the active session plus up to two parked sessions
