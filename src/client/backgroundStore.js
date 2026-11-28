@@ -7,9 +7,13 @@
 // second implementation of Pi's JSONL semantics. Pure so node --test can cover
 // the buffering, bounds and gap rules without a browser or a socket.
 
-/** Frame log bounds; an idle session emits a handful of tiny frames. */
-export const MAX_BACKGROUND_FRAMES = 200;
-export const MAX_BACKGROUND_BYTES = 64 * 1024;
+/**
+ * Frame log bounds. A single message frame can be tens of KB (the expanded user
+ * message), so the byte bound has to cover a normal turn; overflow is not fatal,
+ * it just marks the store cold and falls back to the resume delta.
+ */
+export const MAX_BACKGROUND_FRAMES = 600;
+export const MAX_BACKGROUND_BYTES = 256 * 1024;
 
 /**
  * True when the frame means this cached store can no longer be trusted: a
@@ -35,15 +39,53 @@ function limitsOf(limits) {
 }
 
 /**
- * Append one raw frame to a cached store. Overflow marks the store cold and
- * clears the log rather than applying a partial delta, so activation falls back
- * to the bounded resume snapshot instead of painting a transcript with a hole.
- * Returns whether the store is still warm.
+ * Events whose only effect is transcript DOM on top of `state.entries`. The live
+ * pane is painted from events, so "last entries window plus this tail" is what
+ * the user sees. Replaying the tail rebuilds it without turning Pi events into
+ * JSONL entries. Frames with side effects are deliberately absent: a replayed
+ * `extension_ui_request` would re-open a dialog, and `compaction_end` would
+ * request another resnapshot.
  */
-export function bufferBackgroundFrame(cached, frame, limits = {}) {
-	if (!cached || cached.warm !== true) return false;
-	if (!Array.isArray(cached.frames)) cached.frames = [];
-	if (!Number.isFinite(cached.bytes)) cached.bytes = 0;
+const TRANSCRIPT_EVENTS = new Set([
+	"agent_start",
+	"agent_settled",
+	"message_start",
+	"message_update",
+	"message_end",
+	"tool_execution_start",
+	"tool_execution_update",
+	"tool_execution_end",
+	"bash_execution_update",
+	"queue_update",
+]);
+
+/** True for a frame that must join the transcript tail of the active session. */
+export function isTranscriptFrame(frame) {
+	if (!frame || typeof frame !== "object") return false;
+	if (frame.t === "live_thinking") return true;
+	if (frame.t !== "event") return false;
+	return TRANSCRIPT_EVENTS.has(frame.ev?.type);
+}
+
+/** Reset a `{ frames, bytes, overflow }` log to empty. */
+export function resetFrameLog(log) {
+	if (!log || typeof log !== "object") return;
+	log.frames = [];
+	log.bytes = 0;
+	log.overflow = false;
+}
+
+/**
+ * Append one frame to a `{ frames, bytes, overflow }` log. Overflow clears the
+ * log and sets `overflow` so the caller falls back to a network path instead of
+ * painting a transcript with a hole. Returns false on overflow.
+ */
+export function appendFrameLog(log, frame, limits = {}) {
+	if (!log || typeof log !== "object") return false;
+	// Already truncated: the store is cold, so do not spend memory on the rest.
+	if (log.overflow === true) return false;
+	if (!Array.isArray(log.frames)) log.frames = [];
+	if (!Number.isFinite(log.bytes)) log.bytes = 0;
 	const { maxFrames, maxBytes } = limitsOf(limits);
 	let size = 0;
 	try {
@@ -51,11 +93,39 @@ export function bufferBackgroundFrame(cached, frame, limits = {}) {
 	} catch {
 		size = 0;
 	}
-	cached.frames.push({ frame, size });
-	cached.bytes += size;
-	if (cached.frames.length > maxFrames || cached.bytes > maxBytes) {
-		cached.frames = [];
-		cached.bytes = 0;
+	log.frames.push({ frame, size });
+	log.bytes += size;
+	if (log.frames.length > maxFrames || log.bytes > maxBytes) {
+		resetFrameLog(log);
+		log.overflow = true;
+		return false;
+	}
+	return true;
+}
+
+/** Copy a frame log so the cache and the live log cannot alias. */
+export function copyFrameLog(log) {
+	return {
+		frames: Array.isArray(log?.frames) ? [...log.frames] : [],
+		bytes: Number.isFinite(log?.bytes) ? log.bytes : 0,
+		overflow: log?.overflow === true,
+	};
+}
+
+/** Frames of a copied log, for a warm replay. */
+export function logFrames(log) {
+	return Array.isArray(log?.frames) ? log.frames.map((item) => item.frame) : [];
+}
+
+/**
+ * Append one raw frame to a cached store. Overflow marks the store cold and
+ * clears the log rather than applying a partial delta, so activation falls back
+ * to the bounded resume snapshot instead of painting a transcript with a hole.
+ * Returns whether the store is still warm.
+ */
+export function bufferBackgroundFrame(cached, frame, limits = {}) {
+	if (!cached || cached.warm !== true) return false;
+	if (!appendFrameLog(cached, frame, limits)) {
 		cached.warm = false;
 		return false;
 	}
@@ -76,6 +146,14 @@ export function markSessionCold(cache, id) {
 export function markSessionWarm(cache, id) {
 	const cached = cache?.get?.(id);
 	if (!cached) return false;
+	// A truncated transcript tail means the cached pane is already incomplete:
+	// staying cold lets the resume delta repaint it instead of showing a hole.
+	if (cached.tail?.overflow === true) {
+		cached.warm = false;
+		cached.frames = [];
+		cached.bytes = 0;
+		return false;
+	}
 	cached.warm = true;
 	cached.frames = [];
 	cached.bytes = 0;

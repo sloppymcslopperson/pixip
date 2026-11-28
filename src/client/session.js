@@ -11,7 +11,14 @@ import { applyInfo, renderFooter, resetPeerNotice } from "./sessionView.js";
 import { readingDistance, restoreSession, snapshotSession } from "./sessionCache.js";
 import { restoreSurface, surfaceStatus } from "./surface.js";
 import { closeSession, connect, park, resume, send } from "./transport.js";
-import { isWarm, markSessionWarm, replayBackgroundFrames, takeBackgroundFrames } from "./backgroundStore.js";
+import {
+	isWarm,
+	logFrames,
+	markSessionWarm,
+	replayBackgroundFrames,
+	resetFrameLog,
+	takeBackgroundFrames,
+} from "./backgroundStore.js";
 import { lastEntryId } from "./transcriptWindow.js";
 import { updateComposerRefTags } from "./reftagResolve.js";
 import { state } from "./kernel/state.js";
@@ -42,6 +49,7 @@ export function beginNewSession(cwd, worktree) {
 export function showPendingSession() {
 	clearCompaction();
 	state.sessionId = null;
+	resetFrameLog(state.liveLog);
 	ui.jump.hidden = true;
 	state.info = null;
 	state.tools.clear();
@@ -112,6 +120,9 @@ export function openSession(id) {
 	parkCurrentSession();
 	state.pendingCreate = null;
 	state.sessionId = id;
+	// A new route starts a fresh transcript tail; activation repopulates it from
+	// the cache (warm) or from the resume delta (cold).
+	resetFrameLog(state.liveLog);
 	state.restarting = false;
 	state.restartWasBusy = false;
 	state.restartNoticePending = false;
@@ -165,9 +176,11 @@ export function openSession(id) {
 	// normal adapter, then send one `resume` with no cursor. The server answers a
 	// green-parked wake with silence, so the return costs no round trip and no
 	// snapshot. Replaying first means a server that disagrees (it muted in the
-	// race) still delivers its bounded window over a correct base.
+	// race) still delivers its bounded window over a correct base. The cached
+	// transcript tail goes first: `entries` stops at the last snapshot, and the
+	// live turn is painted from those frames.
 	if (isWarm(cached) && cached.info) {
-		replayBackgroundFrames(id, takeBackgroundFrames(cached));
+		replayBackgroundFrames(id, [...logFrames(cached.tail), ...takeBackgroundFrames(cached)]);
 		if (resume(id)) return;
 	}
 	// A warm parked socket needs only `resume`; anything else reconnects (or
@@ -208,6 +221,7 @@ export function cacheCurrentSession() {
 			input: ui.input.value,
 			lastEntryId: lastEntryId(state.entries),
 			surface: surfaceStatus(),
+			tail: state.liveLog,
 		}),
 	);
 }

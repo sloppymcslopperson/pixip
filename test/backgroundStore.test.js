@@ -6,12 +6,16 @@ import { beforeEach, describe, it } from "node:test";
 const {
 	MAX_BACKGROUND_BYTES,
 	MAX_BACKGROUND_FRAMES,
+	appendFrameLog,
 	backgroundGap,
 	bufferBackgroundFrame,
 	configureBackgroundStore,
+	isTranscriptFrame,
 	isWarm,
+	logFrames,
 	markSessionCold,
 	markSessionWarm,
+	resetFrameLog,
 	replayBackgroundFrames,
 	takeBackgroundFrames,
 } = await import("../src/client/backgroundStore.js");
@@ -82,6 +86,18 @@ describe("background frame log", () => {
 		assert.equal(cached.bytes, 0);
 	});
 
+	it("keeps a normal turn's large message frames", () => {
+		const log = { frames: [], bytes: 0, overflow: false };
+		// A fresh session's first user message can be tens of KB; the store must
+		// still be warm after one real turn, not fall back on the first frame.
+		const big = "x".repeat(36 * 1024);
+		assert.equal(appendFrameLog(log, { t: "event", ev: { type: "message_start", message: big } }), true);
+		assert.equal(appendFrameLog(log, { t: "event", ev: { type: "message_end", message: big } }), true);
+		assert.equal(appendFrameLog(log, { t: "event", ev: { type: "agent_settled" } }), true);
+		assert.equal(log.overflow, false);
+		assert.equal(log.frames.length, 3);
+	});
+
 	it("bounds a long idle park by bytes as well as frame count", () => {
 		const { cache, cached } = cachedEntry();
 		markSessionWarm(cache, "s1");
@@ -131,5 +147,45 @@ describe("background activation", () => {
 		assert.deepEqual(takeBackgroundFrames(cached), []);
 		replayBackgroundFrames("s1", takeBackgroundFrames(cached));
 		assert.deepEqual(seen, []);
+	});
+});
+
+describe("transcript tail", () => {
+	it("keeps only frames that paint transcript DOM", () => {
+		assert.equal(isTranscriptFrame({ t: "event", ev: { type: "message_end" } }), true);
+		assert.equal(isTranscriptFrame({ t: "event", ev: { type: "tool_execution_end" } }), true);
+		assert.equal(isTranscriptFrame({ t: "live_thinking", text: "hm" }), true);
+		// A replayed dialog would re-open, and compaction_end would re-request.
+		assert.equal(isTranscriptFrame({ t: "event", ev: { type: "extension_ui_request" } }), false);
+		assert.equal(isTranscriptFrame({ t: "event", ev: { type: "compaction_end" } }), false);
+		assert.equal(isTranscriptFrame({ t: "snapshot" }), false);
+		assert.equal(isTranscriptFrame(null), false);
+	});
+
+	it("copies the live tail into the cached snapshot", () => {
+		const tail = { frames: [], bytes: 0, overflow: false };
+		appendFrameLog(tail, { t: "event", ev: { type: "message_end" } });
+		const cached = snapshotSession({ entries: [], tail });
+		appendFrameLog(tail, { t: "event", ev: { type: "message_end" } });
+		assert.equal(cached.tail.frames.length, 1, "cache and live log cannot alias");
+		assert.deepEqual(logFrames(cached.tail), [{ t: "event", ev: { type: "message_end" } }]);
+	});
+
+	it("stays cold when the tail overflowed so the delta repaints the pane", () => {
+		const cache = createSessionCache(2);
+		const tail = { frames: [], bytes: 0, overflow: false };
+		assert.equal(appendFrameLog(tail, { t: "a" }, { maxFrames: 1, maxBytes: 1024 }), true);
+		assert.equal(appendFrameLog(tail, { t: "b" }, { maxFrames: 1, maxBytes: 1024 }), false);
+		assert.equal(tail.overflow, true);
+		cache.set("s1", snapshotSession({ entries: [], tail }));
+		assert.equal(markSessionWarm(cache, "s1"), false);
+		assert.equal(isWarm(cache.get("s1")), false);
+	});
+
+	it("resets a log so a route change cannot duplicate the tail", () => {
+		const log = { frames: [], bytes: 0, overflow: true };
+		appendFrameLog(log, { t: "event", ev: { type: "message_end" } });
+		resetFrameLog(log);
+		assert.deepEqual(log, { frames: [], bytes: 0, overflow: false });
 	});
 });

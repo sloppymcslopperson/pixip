@@ -8,7 +8,14 @@ import { handleOpened, handleRestarting, handleSnapshot, handleStatus } from "./
 import { failPendingSession } from "./session.js";
 import { renderFooter } from "./sessionView.js";
 import { closeSession, connectionState } from "./transport.js";
-import { backgroundGap, bufferBackgroundFrame, markSessionCold } from "./backgroundStore.js";
+import {
+	appendFrameLog,
+	backgroundGap,
+	bufferBackgroundFrame,
+	isTranscriptFrame,
+	markSessionCold,
+	resetFrameLog,
+} from "./backgroundStore.js";
 import { listSessions } from "./dashboardApi.js";
 import { decorateUserRefs } from "./reftagActions.js";
 import { renderList } from "./dashboardList.js";
@@ -101,6 +108,14 @@ export function handleFrame(fromSessionId, frame) {
 	if (fromSessionId && fromSessionId !== state.sessionId) {
 		handleBackgroundFrame(fromSessionId, frame);
 		return;
+	}
+	// A snapshot replaces the entries base, so nothing before it is DOM-only; a
+	// rekey starts a new transcript. Everything else that paints the active pane
+	// joins the tail that a warm return replays.
+	if (fromSessionId && fromSessionId === state.sessionId) {
+		if (frame.t === "snapshot" || (frame.t === "opened" && frame.rekey === true)) {
+			resetFrameLog(state.liveLog);
+		} else if (isTranscriptFrame(frame)) appendFrameLog(state.liveLog, frame);
 	}
 	switch (frame.t) {
 		case "inbox":

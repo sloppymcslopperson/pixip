@@ -268,7 +268,7 @@ sends one cursorless `resume` and nothing else: the client replays the store's
 buffered frames through the same protocol adapter (one render path, no second
 implementation of Pi's JSONL semantics) and the server answers a green-parked
 wake with silence, so there is no round trip and no snapshot. The frame log is
-bounded (200 frames / 64 KB); overflow, a socket close, parked-pool eviction, a
+bounded (600 frames / 256 KB); overflow, a socket close, parked-pool eviction, a
 rekey, a daemon restart or any status that leaves `idle` marks the store cold
 and falls back to the bounded resume delta. The tradeoff is spelled out under
 [background session state](#background-session-state). The client
@@ -305,14 +305,20 @@ The cost side, per parked green session:
 - A busy session is muted at the first frame that leaves `idle`, so a streaming
   turn (the only unbounded traffic) never reaches a parked phone. Background-busy
   would need an explicit opt-in for cell data and is not implemented.
-- The client keeps the frames verbatim in a bounded log (200 frames / 64 KB per
+- The client keeps the frames verbatim in a bounded log (600 frames / 256 KB per
   session, at most 8 cached sessions). Overflow marks the store cold and clears
   the log rather than applying a partial delta, so the cost stays bounded no
   matter how long the tab sits on the dashboard.
-- The store's `entries` are the last painted window, not a re-derived JSONL:
-  background frames are replayed through the normal protocol adapter on
-  activation, so Pi's event semantics have exactly one implementation and the
-  event→paint budget is unchanged for the active route.
+- The store's `entries` are the last painted window, not a re-derived JSONL.
+  The live turn is painted from events on top of those entries, so the cache
+  also keeps a bounded tail of the transcript frames since the last snapshot
+  (`isTranscriptFrame` in `backgroundStore.js`); a warm return replays the tail
+  and then the background frames through the normal protocol adapter, so Pi's
+  event semantics have exactly one implementation and the event→paint budget is
+  unchanged for the active route. Frames with side effects (a UI dialog
+  request, `compaction_end`) stay out of the tail so a replay cannot re-open or
+  re-request anything. Without the tail a warm return would paint only the last
+  snapshot and show a blank pane after a live turn.
 
 Latency after the change: a green return replays the buffered frames in the same
 task as the route change and sends one cursorless `resume` that the server
