@@ -25,7 +25,7 @@ import {
 import { resolveSessionPolicy, type CommandLayer } from "./commands.ts";
 import type { ReloadBlocker, ReloadChildResult } from "./reload.ts";
 import { isSlashPrompt } from "./titles.ts";
-import { framePolicy } from "./wire.ts";
+import { framePolicy, frameQueueState } from "./wire.ts";
 import type { BashResult, CommandPolicy, SessionInfo } from "./wire.ts";
 
 const run = promisify(execFile);
@@ -104,6 +104,8 @@ interface LiveSession {
 	pendingUi?: Map<string, PendingUiRequest>;
 	/** Consumed `hello` from `pixip-pi-host`; never forwarded as a transcript event. */
 	host?: { protocol?: number; piVersion?: string; capabilities?: string[] };
+	/** Latest complete `queue_update`, replayed to a late subscriber and on resume. */
+	queue?: import("./wire.ts").QueueState;
 	idleTimer?: NodeJS.Timeout;
 	branch?: string;
 	footerTimer?: NodeJS.Timeout;
@@ -440,6 +442,10 @@ export async function clearQueue(this: any, id: string): Promise<{ steering: str
 	} | null;
 	const texts = (value: unknown): string[] =>
 		Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+	// Pi is the authority for what it removed, but the hub cache must converge on
+	// the same empty state even if the child skipped its own queue_update.
+	live.queue = { steering: [], followUp: [] };
+	this.broadcast(live, frameQueueState(live.queue));
 	return { steering: texts(data?.steering), followUp: texts(data?.followUp) };
 }
 

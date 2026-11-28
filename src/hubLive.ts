@@ -46,10 +46,11 @@ import {
 	frameRestarting,
 	frameSessions,
 	frameNeedTime,
+	frameQueueState,
 	frameStatus,
 	frameUiTimeout,
 } from "./wire.ts";
-import type { CommandPolicy, FooterData, SessionInfo, WorktreeInfo } from "./wire.ts";
+import type { CommandPolicy, FooterData, QueueState, SessionInfo, WorktreeInfo } from "./wire.ts";
 
 /**
  * The supervisor. One `pi --mode rpc` child per live session, nothing else.
@@ -140,6 +141,8 @@ interface LiveSession {
 	reaskAsk?: ReaskAsk;
 	/** Consumed `hello` from `pixip-pi-host`; never forwarded as a transcript event. */
 	host?: { protocol?: number; piVersion?: string; capabilities?: string[] };
+	/** Latest complete `queue_update`, replayed to a late subscriber and on resume. */
+	queue?: QueueState;
 	/** Effective backend for this child, used by `/reload` to migrate system-pi sessions. */
 	backend?: "host" | "system";
 	idleTimer?: NodeJS.Timeout;
@@ -461,6 +464,8 @@ export function onRecord(this: any, info: SessionInfo, raw: string, record: unkn
 		name?: string;
 		message?: unknown;
 		assistantMessageEvent?: LiveThinkingEvent;
+		steering?: unknown;
+		followUp?: unknown;
 		method?: string;
 		statusKey?: string;
 		statusText?: unknown;
@@ -553,6 +558,11 @@ export function onRecord(this: any, info: SessionInfo, raw: string, record: unkn
 			// response, so the footer has no other update path.
 			this.scheduleFooter(target);
 			break;
+		case "queue_update":
+			// Pi sends the complete queue on every change. Keep the last one so an
+			// attach/resume can correct a client that missed the drain while away.
+			target.queue = readQueue(typed);
+			break;
 		case "extension_ui_request":
 			this.cacheAddonUi(target, typed, raw);
 			this.cacheBlockingUi(target, typed, raw);
@@ -562,6 +572,22 @@ export function onRecord(this: any, info: SessionInfo, raw: string, record: unkn
 	}
 
 	this.broadcast(target, frameEvent(raw), key, noteLiveThinking(target, typed));
+}
+
+/** Normalise a `queue_update` payload to text-only arrays. */
+export function readQueue(record: { steering?: unknown; followUp?: unknown }): QueueState {
+	const texts = (value: unknown): string[] =>
+		Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+	return { steering: texts(record?.steering), followUp: texts(record?.followUp) };
+}
+
+/**
+ * Current queue for an attached session as `queue_state` frames. Always returns
+ * one frame, even for an empty or unknown session, so a resume can clear stale
+ * chips instead of leaving the client's cached copy in place.
+ */
+export function queueFrames(this: any, id: string): string[] {
+	return [frameQueueState(readQueue(this.live.get(id)?.queue ?? {}))];
 }
 
 /**

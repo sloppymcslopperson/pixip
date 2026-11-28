@@ -103,6 +103,6 @@ export function restoreClearedQueue(frame) {
 		ui.input.focus();
 		ui.input.setSelectionRange(text.length, text.length);
 	}
-	toast(count > 0 ? `restored ${count} queued message${count === 1 ? "" : "s"}` : "queue already empty");
+	if (count > 0) toast(`restored ${count} queued message${count === 1 ? "" : "s"}`);
 	scheduleScroll();
 }
