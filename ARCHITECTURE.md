@@ -29,7 +29,8 @@ remote terminal.
    and replayed to a reattaching client before its snapshot. Timeout is owned
    by the hub, not by A2UI or the extension: a request waits 5 hours with no
    browser attached and 10 hours while one is attached
-   (`--pending-ui-timeout-ms` / `--pending-ui-open-timeout-ms`, `0` disables).
+   (`--pending-ui-timeout-ms` / `--pending-ui-open-timeout-ms`, `0` disables;
+   `<data-dir>/pixip.toml` can set both, see Options file below).
    On timeout the hub sends `cancelled: true`, asks the agent whether the
    request should be offered again on resume, waits 60 seconds for a YES/NO
    (default yes), and records the raw request under
@@ -47,6 +48,26 @@ remote terminal.
    modal.
 6. **Isolation for development.** `--data-dir` sets `--session-dir`; nothing in
    `~/.pi/agent/sessions` is read or written by tests.
+
+## Options file
+
+`<data-dir>/pixip.toml` holds admin program defaults for one instance. It is not
+the command policy file (`pixip.json`): that one is per-session and restrict-only.
+`src/optionsFile.ts` parses the file with `smol-toml` and validates every key.
+
+- Supported keys: `host`, `port`, `idle_ms`, `title_model`, and the
+  `[pending_ui]` table (`timeout_ms`, `open_timeout_ms`, `more_time_ms`,
+  `reask_reply_ms`).
+- Read once at startup/restart (`run`, `daemon`, `restart`); no hot reload.
+- CLI flags win: `--host`, `--port`, `--idle-ms`, `--title-model`,
+  `--pending-ui-timeout-ms`, `--pending-ui-open-timeout-ms`,
+  `--pending-ui-more-time-ms`, `--pending-ui-reask-reply-ms`.
+- A missing file is filled with a commented example; a malformed file or an
+  unknown key fails startup with the file path, before the daemon binds, rather
+  than silently running on different timeouts.
+- A detached daemon stores only the flags that were actually passed in
+  `pixip.state.json`; `pixip restart` re-reads the file, so an edit applies on
+  the next restart without freezing file values into the state.
 
 ## Live thinking
 

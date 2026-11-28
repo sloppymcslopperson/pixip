@@ -40,6 +40,7 @@ import type { AgentInfo, AgentList, AgentSendAck } from "../src/agents.ts";
 import { resolveFilterPath } from "../src/agents.ts";
 import { frameNotice, type SessionInfo } from "../src/wire.ts";
 import type { InboxList, InboxView } from "../src/inbox.ts";
+import { OPTION_DEFAULTS, loadOptionsFile, withOptionsFile } from "../src/optionsFile.ts";
 import { RefResolutionError, formatRef, parseRefArg, resolveRef } from "../src/refResolve.ts";
 import { spawnEnv } from "../src/spawnEnv.ts";
 
@@ -105,6 +106,8 @@ interface Options {
 	pendingUiOpenTimeoutMs: number;
 	/** How long the "more time?" card waits; 0 disables. */
 	pendingUiMoreTimeMs: number;
+	/** How long the timeout re-ask prompt waits for YES/NO. */
+	reaskReplyMs: number;
 	titleModel: string;
 	dev: boolean;
 	/** `--watch`: reload after a debounced change in src/ or extensions/. */
@@ -126,6 +129,8 @@ interface Options {
 	whenIdle: boolean;
 	/** `restart --timeout <seconds>` */
 	timeoutS: number;
+	/** Serve flags present on this command line, so a detached child re-reads the file. */
+	explicitFlags: Set<string>;
 	/** Maximum retained inbox messages. */
 	inboxLimit: number;
 	/** Bearer token guarding the inbox API; empty means auth is off. */
@@ -174,46 +179,69 @@ interface WorktreeListingResult extends WorktreeListing {
 	source: "daemon" | "offline";
 }
 
-function parseArgs(argv: string[]): Options {
-	const options: Options = {
-		host: "127.0.0.1",
-		port: 8137,
-		dataDir: resolve(process.env["PIXIP_DATA_DIR"] ?? "tmp/dev"),
-		piBin: "pi",
-		useSystemPi: false,
-		piHost: undefined,
-		idleMs: 15 * 60_000,
-		pendingUiTimeoutMs: 5 * 60 * 60_000,
-		pendingUiOpenTimeoutMs: 10 * 60 * 60_000,
-		pendingUiMoreTimeMs: 2 * 60_000,
-		titleModel: process.env["PIXIP_TITLE_MODEL"] ?? "",
-		dev: true,
-		watch: false,
-		allowCommands: [],
-		denyCommands: [],
-		noBash: false,
-		json: false,
-		follow: false,
-		lines: 200,
-		force: false,
-		off: false,
-		whenIdle: false,
-		timeoutS: 300,
-		inboxLimit: 200,
-		inboxToken: process.env["PIXIP_INBOX_TOKEN"] ?? "",
-		subject: "",
-		purpose: "attention-needed",
-		quiet: false,
-		unread: false,
-		archived: false,
-		all: false,
-		cwd: "",
-		repo: "",
-		state: "",
-		query: "",
-		detached: false,
-		positionals: [],
-	};
+/** First `--data-dir` in argv, before the full parse, so the options file can be found. */
+function dataDirArg(argv: string[]): string | undefined {
+	for (let index = 0; index < argv.length; index += 1) {
+		if (argv[index] === "--data-dir") return argv[index + 1];
+	}
+	return undefined;
+}
+
+/**
+ * Parse the serve flags. When `serve` is true, `<data-dir>/pixip.toml` supplies
+ * defaults first; every explicit flag is applied afterwards and therefore wins.
+ */
+function parseArgs(argv: string[], serve = false): Options {
+	const explicitDataDir = dataDirArg(argv);
+	const dataDir = resolve(explicitDataDir ?? process.env["PIXIP_DATA_DIR"] ?? "tmp/dev");
+	const fromFile = serve ? loadOptionsFile(dataDir) : {};
+	const options: Options = withOptionsFile(
+		{
+			host: OPTION_DEFAULTS.host,
+			port: OPTION_DEFAULTS.port,
+			dataDir,
+			piBin: "pi",
+			useSystemPi: false,
+			piHost: undefined,
+			idleMs: OPTION_DEFAULTS.idleMs,
+			pendingUiTimeoutMs: OPTION_DEFAULTS.pendingUiTimeoutMs,
+			pendingUiOpenTimeoutMs: OPTION_DEFAULTS.pendingUiOpenTimeoutMs,
+			pendingUiMoreTimeMs: OPTION_DEFAULTS.pendingUiMoreTimeMs,
+			reaskReplyMs: OPTION_DEFAULTS.reaskReplyMs,
+			titleModel: OPTION_DEFAULTS.titleModel,
+			dev: true,
+			watch: false,
+			allowCommands: [],
+			denyCommands: [],
+			noBash: false,
+			json: false,
+			follow: false,
+			lines: 200,
+			force: false,
+			off: false,
+			whenIdle: false,
+			timeoutS: 300,
+			inboxLimit: 200,
+			inboxToken: process.env["PIXIP_INBOX_TOKEN"] ?? "",
+			subject: "",
+			purpose: "attention-needed",
+			quiet: false,
+			unread: false,
+			archived: false,
+			all: false,
+			cwd: "",
+			repo: "",
+			state: "",
+			query: "",
+			detached: false,
+			positionals: [],
+			explicitFlags: new Set<string>(),
+		},
+		fromFile,
+	);
+	// The environment is operator intent like a flag, so it beats the file too.
+	const envTitleModel = process.env["PIXIP_TITLE_MODEL"];
+	if (envTitleModel !== undefined) options.titleModel = envTitleModel;
 	let piFlag: string | undefined;
 	for (let index = 0; index < argv.length; index += 1) {
 		const arg = argv[index];
@@ -222,6 +250,7 @@ function parseArgs(argv: string[]): Options {
 			if (value === undefined) throw new Error(`${arg} needs a value`);
 			return value;
 		};
+		if (arg?.startsWith("-")) options.explicitFlags.add(arg);
 		switch (arg) {
 			case "--host":
 				options.host = next();
@@ -250,6 +279,9 @@ function parseArgs(argv: string[]): Options {
 				break;
 			case "--pending-ui-more-time-ms":
 				options.pendingUiMoreTimeMs = Number(next());
+				break;
+			case "--pending-ui-reask-reply-ms":
+				options.reaskReplyMs = Number(next());
 				break;
 			case "--title-model":
 				options.titleModel = next();
@@ -356,6 +388,9 @@ function parseArgs(argv: string[]): Options {
 	if (!Number.isFinite(options.pendingUiMoreTimeMs) || options.pendingUiMoreTimeMs < 0) {
 		throw new Error("--pending-ui-more-time-ms must be 0 or more");
 	}
+	if (!Number.isFinite(options.reaskReplyMs) || options.reaskReplyMs < 0) {
+		throw new Error("--pending-ui-reask-reply-ms must be 0 or more");
+	}
 	if (!Number.isInteger(options.lines) || options.lines < 1) throw new Error("--lines must be 1 or more");
 	if (!Number.isFinite(options.timeoutS) || options.timeoutS < 0) throw new Error("--timeout must be 0 or more");
 	if (!Number.isInteger(options.inboxLimit) || options.inboxLimit < 1) {
@@ -411,6 +446,9 @@ function printHelp(): void {
   --pending-ui-more-time-ms <ms>
                       how long the "more time?" card waits for an answer
                       (default 120000 = 2m; 0 disables)
+  --pending-ui-reask-reply-ms <ms>
+                      how long the timeout re-ask prompt waits for YES/NO
+                      (default 60000 = 1m)
   --title-model <p/id> model for the automatic 3-5 word session label
                       (default: the session's current model; env: PIXIP_TITLE_MODEL)
   --serious-mode      host pixip as a stable service: serve client assets from
@@ -566,26 +604,28 @@ function log(message: string): void {
 	process.stderr.write(`${stamp} ${message}\n`);
 }
 
-/** Serve flags, reproduced for a detached child and kept in the state file. */
+/**
+ * Serve flags for a detached child, also kept in the state file. Only flags
+ * that were actually on the command line are reproduced; file-backed values are
+ * left out so the child re-reads `pixip.toml` (restart picks up an edit).
+ */
 function serveArgs(options: Options): string[] {
-	const args = [
-		"--host",
-		options.host,
-		"--port",
-		String(options.port),
-		"--data-dir",
-		options.dataDir,
-		"--idle-ms",
-		String(options.idleMs),
-		"--pending-ui-timeout-ms",
-		String(options.pendingUiTimeoutMs),
-		"--pending-ui-open-timeout-ms",
-		String(options.pendingUiOpenTimeoutMs),
-		"--pending-ui-more-time-ms",
-		String(options.pendingUiMoreTimeMs),
-		"--inbox-limit",
-		String(options.inboxLimit),
-	];
+	const explicit = options.explicitFlags;
+	const args: string[] = [];
+	const flag = (name: string, value: string) => {
+		if (explicit.has(name)) args.push(name, value);
+	};
+	// Keep the historic prefix (host, port, data dir) when those were explicit.
+	flag("--host", options.host);
+	flag("--port", String(options.port));
+	args.push("--data-dir", options.dataDir);
+	flag("--idle-ms", String(options.idleMs));
+	flag("--pending-ui-timeout-ms", String(options.pendingUiTimeoutMs));
+	flag("--pending-ui-open-timeout-ms", String(options.pendingUiOpenTimeoutMs));
+	flag("--pending-ui-more-time-ms", String(options.pendingUiMoreTimeMs));
+	flag("--pending-ui-reask-reply-ms", String(options.reaskReplyMs));
+	flag("--title-model", options.titleModel);
+	args.push("--inbox-limit", String(options.inboxLimit));
 	if (options.inboxToken) args.push("--inbox-token", options.inboxToken);
 	if (options.useSystemPi) args.push("--use-system-pi", "--pi", options.piBin);
 	if (!options.dev) args.push("--serious-mode");
@@ -635,7 +675,8 @@ async function main(): Promise<void> {
 		const options = parseArgs(argv);
 		return await cmdAgents(action, options);
 	}
-	const options = parseArgs(argv);
+	const useOptionsFile = command === "run" || command === "daemon" || command === "restart";
+	const options = parseArgs(argv, useOptionsFile);
 	if (options.positionals.length > 0 && command !== "protect") {
 		throw new Error(`unknown argument ${options.positionals[0]}`);
 	}
@@ -724,6 +765,7 @@ async function serve(options: Options): Promise<void> {
 		pendingUiGraceMs: options.pendingUiTimeoutMs,
 		pendingUiOpenTimeoutMs: options.pendingUiOpenTimeoutMs,
 		pendingUiMoreTimeMs: options.pendingUiMoreTimeMs,
+		reaskReplyMs: options.reaskReplyMs,
 		titleModel: options.titleModel,
 		inboxLimit: options.inboxLimit,
 		...(options.inboxToken ? { inboxToken: options.inboxToken } : {}),
