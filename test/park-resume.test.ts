@@ -144,6 +144,53 @@ describe("park / resume", () => {
 		}
 	});
 
+	it("replays the hub-owned queue on resume so a drain while parked cannot leave stale chips", async () => {
+		const paths = await fixtureRoot("pixip-park-queue-", { logName: "rpc.jsonl" });
+		const entries = [entry("e1", "user", 101)];
+		await writeSession(paths, entries);
+		const { hub, server } = await boot(paths, {
+			FAKE_PI_ENTRIES: JSON.stringify(entries),
+			FAKE_PI_LEAF: "e1",
+		});
+		const inbox = await connect(`${server.url}ws?session=${SESSION_ID}`);
+		const queueFrame = () =>
+			JSON.parse(hub.queueFrames(SESSION_ID)[0] ?? "{}") as { t?: string; steering?: string[]; followUp?: string[] };
+		try {
+			await waitFor(() => inbox.frames.some((frame) => frame["t"] === "footer"));
+			assert.deepEqual(queueFrame().steering, [], "an empty queue is replayed on attach too");
+
+			inbox.send({ t: "steer", text: "change direction" });
+			await waitFor(() =>
+				inbox.frames.some(
+					(frame) =>
+						frame["t"] === "event" &&
+						(frame["ev"] as { type?: string; steering?: string[] })?.type === "queue_update" &&
+						(frame["ev"] as { steering?: string[] })?.steering?.[0] === "change direction",
+				),
+			);
+			inbox.send({ t: "park" });
+			await delay(50);
+
+			// Parked means no subscriber sees Pi's queue_update; the hub cache must
+			// already hold the latest complete queue.
+			assert.deepEqual(queueFrame().steering, ["change direction"]);
+			const cleared = await hub.clearQueue(SESSION_ID);
+			assert.deepEqual(cleared.steering, ["change direction"]);
+			assert.deepEqual(queueFrame().steering, [], "clear_queue empties the hub cache");
+
+			const beforeResume = inbox.frames.length;
+			inbox.send({ t: "resume" });
+			await waitFor(() => inbox.frames.slice(beforeResume).some((frame) => frame["t"] === "queue_state"));
+			const resumed = inbox.frames.slice(beforeResume).find((frame) => frame["t"] === "queue_state");
+			assert.deepEqual(resumed?.["steering"], []);
+			assert.deepEqual(resumed?.["followUp"], []);
+		} finally {
+			inbox.close();
+			await server.close();
+			await hub.shutdown();
+		}
+	});
+
 	it("tells a parked socket when another tab rekeys the session", async () => {
 		const paths = await fixtureRoot("pixip-park-rekey-", { logName: "rpc.jsonl" });
 		const entries = [entry("e1", "user", 101)];

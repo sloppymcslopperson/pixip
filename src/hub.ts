@@ -146,6 +146,8 @@ interface LiveSession {
 	idleTimer?: NodeJS.Timeout;
 	branch?: string;
 	footerTimer?: NodeJS.Timeout;
+	/** Latest complete `queue_update`, replayed to a late subscriber and on resume. */
+	queue?: import("./wire.ts").QueueState;
 	/** Effective command policy, resolved once at attach (or on soft refresh). */
 	policy?: CommandPolicy;
 	/** Id of the bash command currently running, if any (one at a time per session). */
@@ -535,6 +537,15 @@ export class Hub {
 	 */
 	async bash(id: string, bashId: string, command: string, excludeFromContext: boolean): Promise<BashResult> {
 		return await hubControl.bash.apply(this, arguments as any);
+	}
+
+	/**
+	 * Current pending steering/follow-up queue for an attached session, as a
+	 * `queue_state` frame. Sent on every attach/resume even when empty so a stale
+	 * client chip set is corrected. Persistence (A2) extends the cache behind this.
+	 */
+	queueFrames(id: string): string[] {
+		return hubLive.queueFrames.apply(this, arguments as any);
 	}
 
 	/** Effective per-session command policy (resolved at attach). */

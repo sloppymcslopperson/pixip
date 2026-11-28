@@ -867,6 +867,10 @@ async function handleSocket(
 			// Addon status/widgets are fire-and-forget: replay the current cache so a
 			// late tab sees the same footer without waiting for the extension to emit.
 			for (const frame of hub.addonUiFrames(info.id)) send(frame);
+			// The pending queue is hub-owned: replay it on every attach/resume, even
+			// when empty, so a client that missed the drain while parked cannot keep
+			// stale chips. A2 persists this same cache, not a second channel.
+			for (const frame of hub.queueFrames(info.id)) send(frame);
 
 			// Subscribe *before* `get_entries` and buffer what the child emits in
 			// between, so a client connecting mid-turn cannot miss the start of a

@@ -14,6 +14,8 @@ import { renderList } from "./dashboardList.js";
 import { state } from "./kernel/state.js";
 import { ui } from "./kernel/ui.js";
 import { renderMenu, restoreClearedQueue } from "./menu.js";
+import { queueCount, queueFromEvent } from "./queue.js";
+import { renderQueue } from "./queueView.js";
 import { applyInboxFrame } from "./inbox.js";
 import { handleNotice } from "./reload.js";
 import { handleRestartNotice, markRestartPending } from "./restart.js";
@@ -91,6 +93,7 @@ function handleBackgroundFrame(sessionId, frame) {
 			handleNotice(frame, { row: false });
 			break;
 		case "queue":
+		case "queue_state":
 			cached.queue = {
 				steering: Array.isArray(frame.steering) ? [...frame.steering] : [],
 				followUp: Array.isArray(frame.followUp) ? [...frame.followUp] : [],
@@ -207,6 +210,16 @@ export function handleFrame(fromSessionId, frame) {
 			break;
 		case "queue":
 			restoreClearedQueue(frame);
+			break;
+		case "queue_state":
+			// Hub-replayed authority: replace the chips on every attach/resume, so a
+			// queue that drained while this tab was parked cannot stay stale.
+			state.queue = queueFromEvent(frame);
+			if (queueCount(state.queue) > 0) {
+				state.pendingUser?.remove();
+				state.pendingUser = null;
+			}
+			renderQueue();
 			break;
 		case "tree":
 			openTreeSheet(

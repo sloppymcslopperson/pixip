@@ -97,6 +97,8 @@ interface LiveSession {
 	addonUi?: AddonUiCache;
 	/** Unanswered select/confirm/input/editor requests, replayed on reattach. */
 	pendingUi?: Map<string, PendingUiRequest>;
+	/** Latest complete `queue_update`, replayed to a late subscriber and on resume. */
+	queue?: import("./wire.ts").QueueState;
 	idleTimer?: NodeJS.Timeout;
 	branch?: string;
 	footerTimer?: NodeJS.Timeout;

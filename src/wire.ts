@@ -279,6 +279,12 @@ export function frameOpened(session: SessionInfo, rekey = false): string {
 	return JSON.stringify({ t: "opened", session, ...(rekey ? { rekey: true } : {}) });
 }
 
+/** Text-only pending steering/follow-up queue, as Pi reports it. */
+export interface QueueState {
+	steering: string[];
+	followUp: string[];
+}
+
 /** Answer to a `copy` frame: the last assistant text (Pi may return `null`). */
 export function frameCopy(text: string | null): string {
 	return JSON.stringify({ t: "copy", text });
@@ -294,6 +300,15 @@ export function framePolicy(policy: CommandPolicy): string {
  */
 export function frameQueue(steering: string[], followUp: string[]): string {
 	return JSON.stringify({ t: "queue", steering, followUp });
+}
+
+/**
+ * Authoritative pending queue for the session, replayed on every attach/resume.
+ * Distinct from the `queue` clear answer: this frame never restores composer
+ * text, it only replaces the chips.
+ */
+export function frameQueueState(queue: QueueState): string {
+	return JSON.stringify({ t: "queue_state", steering: [...queue.steering], followUp: [...queue.followUp] });
 }
 
 /**
