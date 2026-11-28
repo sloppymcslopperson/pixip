@@ -22,6 +22,7 @@ import {
 import { moveFile, nameFromLines, pathExists, readFromEnd, readHead, uniquePath, SYMBOL_PENDING } from "./jsonl.ts";
 import { type CommandLayer } from "./commands.ts";
 import { clearPendingReasks, pendingUiKey, readPendingReasks } from "./pendingReask.ts";
+import { removeStoredQueue } from "./queueStore.ts";
 import { detectRepo, realCwd } from "./worktree.ts";
 import type { CommandPolicy, SessionInfo } from "./wire.ts";
 
@@ -473,6 +474,10 @@ export async function storeSession(
 		throw error;
 	}
 	await this.clearUploads(target.record.logicalId);
+	// The stored session is leaving the active board: its pending queue dies with
+	// it, so a later restore cannot resurrect texts that were never attached.
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	await removeStoredQueue(this.pendingWrites, dataDir, target.record.logicalId);
 	await this.removeRecord(target.record);
 	this.files.clear();
 	for (const piId of target.record.piIds) this.exported.delete(piId);

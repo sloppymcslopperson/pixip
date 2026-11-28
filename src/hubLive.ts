@@ -38,6 +38,7 @@ import {
 	timeoutQuestionPrompt,
 	type PendingUiRecord,
 } from "./pendingReask.ts";
+import { queueKey, readStoredQueue, settledQueueWrite, writeStoredQueue } from "./queueStore.ts";
 import {
 	frameError,
 	frameEvent,
@@ -558,11 +559,22 @@ export function onRecord(this: any, info: SessionInfo, raw: string, record: unkn
 			// response, so the footer has no other update path.
 			this.scheduleFooter(target);
 			break;
-		case "queue_update":
+		case "queue_update": {
 			// Pi sends the complete queue on every change. Keep the last one so an
-			// attach/resume can correct a client that missed the drain while away.
+			// attach/resume can correct a client that missed the drain while away,
+			// and mirror it to the data dir so a respawn or hub restart can restore
+			// texts the user already sent. An empty queue removes the record.
 			target.queue = readQueue(typed);
+			const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+			void writeStoredQueue(this.pendingWrites, dataDir, queueKey(target.info), target.queue).catch(
+				(error: unknown) => {
+					this.options.log(
+						`queue persistence failed for ${target.info.id || target.info.logicalId}: ${(error as Error).message}`,
+					);
+				},
+			);
 			break;
+		}
 		case "extension_ui_request":
 			this.cacheAddonUi(target, typed, raw);
 			this.cacheBlockingUi(target, typed, raw);
@@ -585,9 +597,24 @@ export function readQueue(record: { steering?: unknown; followUp?: unknown }): Q
  * Current queue for an attached session as `queue_state` frames. Always returns
  * one frame, even for an empty or unknown session, so a resume can clear stale
  * chips instead of leaving the client's cached copy in place.
+ *
+ * A live child that reports an empty queue is not the whole story after a
+ * respawn or hub restart: the persisted record holds the texts Pi never ran. It
+ * is loaded into the same cache so the clear (X) answer can still restore them.
  */
-export function queueFrames(this: any, id: string): string[] {
-	return [frameQueueState(readQueue(this.live.get(id)?.queue ?? {}))];
+export async function queueFrames(this: any, id: string): Promise<string[]> {
+	const live = this.live.get(id) ?? [...this.live.values()].find((entry: LiveSession) => entry.info.logicalId === id);
+	if (!live) return [frameQueueState({ steering: [], followUp: [] })];
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	const key = queueKey(live.info);
+	// A queue_update may still be landing on disk; read after that write so an
+	// attach cannot resurrect an older record.
+	await settledQueueWrite(this.pendingWrites, dataDir, key);
+	if (!live.queue || (live.queue.steering.length === 0 && live.queue.followUp.length === 0)) {
+		const stored = await readStoredQueue(dataDir, key);
+		if (stored && (stored.steering.length > 0 || stored.followUp.length > 0)) live.queue = stored;
+	}
+	return [frameQueueState(readQueue(live.queue ?? {}))];
 }
 
 /**

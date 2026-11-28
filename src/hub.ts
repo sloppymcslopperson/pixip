@@ -542,10 +542,11 @@ export class Hub {
 	/**
 	 * Current pending steering/follow-up queue for an attached session, as a
 	 * `queue_state` frame. Sent on every attach/resume even when empty so a stale
-	 * client chip set is corrected. Persistence (A2) extends the cache behind this.
+	 * client chip set is corrected. A queue Pi already lost is restored from the
+	 * `<data-dir>/queue` record through this same replay.
 	 */
-	queueFrames(id: string): string[] {
-		return hubLive.queueFrames.apply(this, arguments as any);
+	async queueFrames(id: string): Promise<string[]> {
+		return await hubLive.queueFrames.apply(this, arguments as any);
 	}
 
 	/** Effective per-session command policy (resolved at attach). */

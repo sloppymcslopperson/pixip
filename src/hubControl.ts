@@ -25,6 +25,7 @@ import {
 import { resolveSessionPolicy, type CommandLayer } from "./commands.ts";
 import type { ReloadBlocker, ReloadChildResult } from "./reload.ts";
 import { isSlashPrompt } from "./titles.ts";
+import { queueKey, removeStoredQueue } from "./queueStore.ts";
 import { framePolicy, frameQueueState } from "./wire.ts";
 import type { BashResult, CommandPolicy, SessionInfo } from "./wire.ts";
 
@@ -436,6 +437,9 @@ export async function uploadFile(
 
 export async function clearQueue(this: any, id: string): Promise<{ steering: string[]; followUp: string[] }> {
 	const live = this.require(id);
+	// Capture before the RPC: Pi emits its own empty `queue_update` alongside the
+	// answer, and that event already clears the live cache by the time we resume.
+	const queued = live.queue ?? { steering: [], followUp: [] };
 	const data = (await live.proc.command({ type: "clear_queue" })) as {
 		steering?: unknown;
 		followUp?: unknown;
@@ -443,10 +447,21 @@ export async function clearQueue(this: any, id: string): Promise<{ steering: str
 	const texts = (value: unknown): string[] =>
 		Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 	// Pi is the authority for what it removed, but the hub cache must converge on
-	// the same empty state even if the child skipped its own queue_update.
+	// the same empty state even if the child skipped its own queue_update. The
+	// persisted record goes with it: a cleared queue must not come back on attach.
 	live.queue = { steering: [], followUp: [] };
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	await removeStoredQueue(this.pendingWrites, dataDir, queueKey(live.info));
 	this.broadcast(live, frameQueueState(live.queue));
-	return { steering: texts(data?.steering), followUp: texts(data?.followUp) };
+	const steering = texts(data?.steering);
+	const followUp = texts(data?.followUp);
+	// After a respawn the restored texts never reached Pi, so Pi answers empty
+	// while the hub cache still holds them. Returning the cache keeps the
+	// existing non-empty clear path (restore to composer, never auto-send).
+	if (steering.length === 0 && followUp.length === 0) {
+		return { steering: [...queued.steering], followUp: [...queued.followUp] };
+	}
+	return { steering, followUp };
 }
 
 export async function bash(
