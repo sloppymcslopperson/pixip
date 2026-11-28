@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, describe, it } from "node:test";
 
 import type { Hub } from "../src/hub.ts";
@@ -309,5 +310,100 @@ describe("archive REST routes", () => {
 			await server?.close();
 			await hub.shutdown();
 		}
+	});
+});
+
+describe("archive and logical identity", () => {
+	const NEXT_ID = "01a1fb3f-bbbb-7664-b952-f6673a2c7a8c";
+	const ARCHIVED_ID = "11111111-1111-4111-8111-111111111111";
+	const FRESH_ID = "22222222-2222-4222-8222-222222222222";
+
+	it("closes the child of the whole logical session before archiving a rekeyed id", async () => {
+		const paths = await fixtureRoot("pixip-archive-");
+		const hub = harnessHubFor(paths, {}, { FAKE_PI_NEW_SESSION_ID_AFTER: NEXT_ID });
+		const created = await hub.create(paths.dir, "rekey me");
+		// `/new` rekeys the live child to a fresh Pi id; the index still lists the
+		// old id as one this logical session ran as.
+		const next = await hub.newSession(created.id);
+		assert.equal(next.id, NEXT_ID);
+		await writeSession(paths, next.id, "rekey me");
+
+		// Archiving by the old Pi id must still find and close the running child.
+		const archived = await hub.archive(created.id);
+		assert.equal(archived.state, "stopped");
+		assert.equal((hub as unknown as { live: Map<string, unknown> }).live.size, 0);
+		assert.deepEqual(await hub.list(), []);
+		const items = await hub.listArchived();
+		assert.equal(items.length, 1);
+		assert.equal(items[0]?.logicalId, created.logicalId);
+		await hub.shutdown();
+	});
+
+	it("allocate a fresh logical id that no archived record holds", async () => {
+		const paths = await fixtureRoot("pixip-archive-");
+		const queue: string[] = [ARCHIVED_ID];
+		const hub = harnessHubFor(paths, { newLogicalId: () => queue.shift() ?? randomUUID() });
+		const created = await hub.create(paths.dir, "first");
+		assert.equal(created.logicalId, ARCHIVED_ID);
+		await writeSession(paths, created.id, "first");
+		await hub.stop(created.id);
+		await hub.archive(created.id);
+		assert.equal((await hub.listArchived())[0]?.logicalId, ARCHIVED_ID);
+
+		// The generator tries the archived id first; allocation must skip it.
+		queue.push(ARCHIVED_ID, FRESH_ID);
+		const second = await hub.create(paths.dir, "second");
+		assert.equal(second.logicalId, FRESH_ID);
+		assert.notEqual(second.logicalId, ARCHIVED_ID);
+		assert.equal((await hub.listArchived())[0]?.logicalId, ARCHIVED_ID);
+		await hub.shutdown();
+	});
+
+	it("restores a reused id in parallel under a fresh logical id", async () => {
+		const paths = await fixtureRoot("pixip-archive-");
+		const queue: string[] = [ARCHIVED_ID];
+		const hub = harnessHubFor(paths, { newLogicalId: () => queue.shift() ?? randomUUID() });
+		const created = await hub.create(paths.dir, "archived");
+		await writeSession(paths, created.id, "archived");
+		await hub.stop(created.id);
+		await hub.archive(created.id);
+
+		// A legacy active record that reused the id without sharing its history.
+		await (hub as unknown as { putRecord: (record: Record<string, unknown>) => Promise<void> }).putRecord({
+			logicalId: ARCHIVED_ID,
+			piId: "legacy-pi-id",
+			piIds: ["legacy-pi-id"],
+			cwd: paths.dir,
+			createdAt: new Date().toISOString(),
+		});
+		queue.push(FRESH_ID);
+		const restored = await hub.restoreArchived(ARCHIVED_ID);
+		assert.equal(restored.logicalId, FRESH_ID);
+		const listed = await hub.list();
+		const logicalIds = listed.map((session) => session.logicalId).filter((id): id is string => Boolean(id));
+		assert.equal(new Set(logicalIds).size, logicalIds.length);
+		assert.deepEqual(new Set(logicalIds), new Set([ARCHIVED_ID, FRESH_ID]));
+		assert.deepEqual(await hub.listArchived(), []);
+		await hub.shutdown();
+	});
+
+	it("refuses to restore when an active session continues the same history", async () => {
+		const paths = await fixtureRoot("pixip-archive-");
+		const hub = harnessHubFor(paths);
+		const created = await hub.create(paths.dir, "same history");
+		await writeSession(paths, created.id, "same history");
+		await hub.stop(created.id);
+		await hub.archive(created.id);
+
+		await (hub as unknown as { putRecord: (record: Record<string, unknown>) => Promise<void> }).putRecord({
+			logicalId: created.logicalId,
+			piId: created.id,
+			piIds: [created.id],
+			cwd: paths.dir,
+			createdAt: new Date().toISOString(),
+		});
+		await assert.rejects(hub.restoreArchived(created.logicalId ?? created.id), /continues the same history/);
+		assert.equal((await hub.listArchived()).length, 1);
+		await hub.shutdown();
 	});
 });

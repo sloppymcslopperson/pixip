@@ -1,6 +1,5 @@
 // @ts-nocheck -- these methods are written against the Hub instance as `this`; the public Hub declarations and tests are typed.
 // Hub methods split by concern; each function runs with the Hub instance as `this`.
-import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 
 import type { RpcChild } from "./rpc.ts";
@@ -189,7 +188,6 @@ export async function create(
 	const created = requested ? await createWorktree(cwd, requested) : undefined;
 	return await this.spawn({
 		cwd: created?.path ?? cwd,
-		logicalId: randomUUID(),
 		worktree: created,
 		args: ["--mode", "rpc", "--session-dir", this.options.sessionsDir, ...(name ? ["--name", name] : [])],
 	});
@@ -321,7 +319,7 @@ export async function spawn(
 	},
 ): Promise<SessionInfo> {
 	const started = Date.now();
-	const logicalId = input.logicalId ?? randomUUID();
+	const logicalId = input.logicalId ?? (await this.freshLogicalId());
 	let resolveState!: (info: SessionInfo) => void;
 	let rejectState!: (error: Error) => void;
 	const ready = new Promise<SessionInfo>((resolve, reject) => {

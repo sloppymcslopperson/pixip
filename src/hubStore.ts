@@ -406,6 +406,13 @@ export async function upsertIndex(
 	nameSource?: NameSource,
 ): Promise<void> {
 	if (!info.id) return;
+	// Defense in depth: a late write-back from a child that outlived its archive
+	// must not resurrect an active record for an id that is already stored.
+	const records = await this.readIndex();
+	if (!records.some((record) => record.logicalId === logicalId) && (await this.isStoredId(logicalId))) {
+		this.options.log(`refusing to recreate stored logical session ${logicalId} (${info.id})`);
+		return;
+	}
 	await this.mutateIndex((records) => {
 		const existing = records.find((record) => record.logicalId === logicalId);
 		const piIds = existing ? [...existing.piIds] : [];
@@ -439,13 +446,17 @@ export async function storeSession(
 	id: string,
 	root: string,
 ): Promise<{ info: SessionInfo; record: SessionIndexRecord; dir: string }> {
-	const live = this.findLive(id);
-	if (live) {
+	const target = await this.resolveTarget(id);
+	// A child can outlive the id it was created under: a `/new` rekey, an
+	// index-only reattach, or a stale live entry can leave the child running
+	// under a different Pi id than the one this call names. Resolve the logical
+	// session first, then close every child that belongs to it.
+	const children = this.liveChildren(target.record);
+	for (const live of children) {
 		const state = live.info.state;
 		if (state === "busy" || state === "starting") throw new Error(`session ${id} is ${state}; stop it first`);
-		await this.stop(live.info.id);
 	}
-	const target = await this.resolveTarget(id);
+	for (const live of children) await this.stopLiveChild(live);
 	const dir = join(root, `${safeName(target.record.logicalId)}-${randomUUID().slice(0, 8)}`);
 	const files = await this.moveSessionFiles(target.files, dir);
 	const record: StoredSessionRecord = {
@@ -477,6 +488,81 @@ export function findLive(this: any, id: string): LiveSession | undefined {
 		if (live.info.logicalId === id) return live;
 	}
 	return undefined;
+}
+
+/**
+ * Every live child that belongs to one logical session, including a stale entry
+ * under an older Pi id and a spawn still parked under `SYMBOL_PENDING`.
+ */
+export function liveChildren(this: any, record: SessionIndexRecord): LiveSession[] {
+	const ids = new Set([record.logicalId, record.piId, ...record.piIds]);
+	const children: LiveSession[] = [];
+	for (const live of this.live.values()) {
+		if (ids.has(live.info.id) || (live.info.logicalId !== undefined && ids.has(live.info.logicalId))) {
+			children.push(live);
+		}
+	}
+	return children;
+}
+
+/** Close one child found by `liveChildren`; a spawn with no Pi id yet has none to stop. */
+export async function stopLiveChild(this: any, live: LiveSession): Promise<void> {
+	const id = live.info.id;
+	if (!id) {
+		for (const [key, entry] of this.live) {
+			if (entry === live) this.live.delete(key);
+		}
+		this.clearIdle(live);
+		this.clearPendingUi(live);
+		live.info.state = "stopped";
+		await live.proc.close().catch(() => {});
+		return;
+	}
+	try {
+		await this.stop(id);
+	} catch (error) {
+		// Losing the race with onExit is fine: the child is already gone.
+		if (this.live.get(id) === live) throw error;
+	}
+}
+
+/**
+ * Logical ids already held by an archive/trash record. Stored directories are
+ * named `safeName(logicalId)-<8 hex>`, so one listing answers this without
+ * reading every `meta.json`; `isStoredId` also handles a sanitized name.
+ */
+export async function storedIds(this: any): Promise<string[]> {
+	const names: string[] = [];
+	for (const root of [this.archiveRoot, this.trashRoot]) {
+		for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+			if (entry.isDirectory()) names.push(entry.name);
+		}
+	}
+	return names;
+}
+
+/** True when `logicalId` is already stored under archive/ or trash/. */
+export async function isStoredId(this: any, logicalId: string): Promise<boolean> {
+	const prefix = `${safeName(logicalId)}-`;
+	for (const name of await storedIds.call(this)) {
+		if (name.startsWith(prefix)) return true;
+	}
+	return false;
+}
+
+/**
+ * Allocate a logical id that no active, archived or trashed record owns. Fresh
+ * sessions use this so an archived identity can never come back as a new one.
+ */
+export async function freshLogicalId(this: any): Promise<string> {
+	const claimed = new Set((await this.readIndex()).map((record) => record.logicalId));
+	const generate: () => string = this.options.newLogicalId ?? randomUUID;
+	for (let attempt = 0; attempt < 100; attempt += 1) {
+		const candidate = generate();
+		if (claimed.has(candidate) || (await this.isStoredId(candidate))) continue;
+		return candidate;
+	}
+	throw new Error("could not allocate a unique logical session id");
 }
 
 export async function resolveTarget(this: any, id: string): Promise<SessionTarget> {
@@ -591,8 +677,22 @@ export async function restoreStored(this: any, root: string, id: string): Promis
 	const found = await this.findStored(root, id);
 	if (!found) throw new Error(`unknown stored session ${id}`);
 	const { record, dir } = found;
+	// An active record with the same logical id is either the same history
+	// (refuse: the user must resolve it) or a different session that reused the
+	// id (restore in parallel under a fresh one).
+	const active = await this.findRecord(record.logicalId);
+	let logicalId = record.logicalId;
+	if (active) {
+		const history = new Set([active.piId, ...active.piIds]);
+		if ([record.piId, ...record.piIds].some((piId) => history.has(piId))) {
+			throw new Error(
+				`cannot restore ${record.logicalId}: active session ${active.piId} continues the same history; resolve the duplicate first`,
+			);
+		}
+		logicalId = await this.freshLogicalId();
+	}
 	const restored: SessionIndexRecord = {
-		logicalId: record.logicalId,
+		logicalId,
 		piId: record.piId,
 		piIds: [...record.piIds],
 		cwd: record.cwd,
