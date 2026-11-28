@@ -137,6 +137,8 @@ interface LiveSession {
 	addonUi?: AddonUiCache;
 	/** Unanswered select/confirm/input/editor/panel requests, replayed on reattach. */
 	pendingUi?: Map<string, PendingUiRequest>;
+	/** Raw `tool_execution_start` frames for tools with no `end` yet, replayed on attach. */
+	runningTools?: Map<string, string>;
 	/** A timeout prompt is waiting for the agent's YES/NO reply. */
 	reaskAsk?: ReaskAsk;
 	/** Consumed `hello` from `pixip-pi-host`; never forwarded as a transcript event. */
@@ -547,6 +549,11 @@ export class Hub {
 	 */
 	async queueFrames(id: string): Promise<string[]> {
 		return await hubLive.queueFrames.apply(this, arguments as any);
+	}
+
+	/** Raw `tool_execution_start` frames for tools still running, replayed on attach. */
+	toolFrames(id: string): string[] {
+		return hubLive.toolFrames.apply(this, arguments as any);
 	}
 
 	/** Effective per-session command policy (resolved at attach). */

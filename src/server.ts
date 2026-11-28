@@ -907,6 +907,18 @@ async function handleSocket(
 				if (hasBase && base) snapshot.covered = [...new Set([...coverageKeys(base.entries), ...snapshot.covered])];
 				const more = snapshot.resume ? snapshot.more : Boolean((hasBase && base?.more) || snapshot.more);
 				send(frameSnapshot(snapshot.info, snapshot.entries, snapshot.leafId, more, snapshot.resume));
+				// A tool that started before this socket subscribed is not in the snapshot:
+				// a running call has no JSONL entry yet, and its original
+				// `tool_execution_start` predates the socket. Replay the unresolved raw
+				// start frames now, after the snapshot (which repaints the transcript) and
+				// before the buffered deltas, so the first paint carries the running card
+				// and a buffered `update`/`end` lands on it. Frames stay verbatim and the
+				// map is bounded by the concurrently running tools, so this is O(running)
+				// and stays on the Rust-port boundary; the client keeps one card per
+				// `toolCallId`, so a start that also sits in the buffer cannot duplicate.
+				// Only the first pass replays: a retry after buffer overflow re-sends the
+				// snapshot for the same socket, not a second card.
+				if (attempt === 0) for (const frame of hub.toolFrames(info.id)) send(frame);
 				const covered = new Set(snapshot.covered);
 				const deferredThinking: typeof buffer = [];
 				// Non-thinking frames go first: a buffered `message_start` resets the

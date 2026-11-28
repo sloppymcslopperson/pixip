@@ -90,6 +90,25 @@ function trackTools() {
 	for (const node of ui.log.querySelectorAll(".tool[data-call]")) state.tools.set(node.dataset.call, node);
 }
 
+/**
+ * A `tool_execution_end` whose start this client never saw: the call began
+ * before the socket attached, or the hub's unresolved-start replay raced the
+ * snapshot and the call ended in between. Paint the finished card from the end
+ * frame (args from the assistant toolCall if the window has it) so the result is
+ * not silently dropped. Returns null when the frame carries no call id.
+ */
+function appendToolEndCard(event) {
+	if (!event.toolCallId) return null;
+	const call = callsFromEntries(state.entries).get(event.toolCallId);
+	const summary = call ? summarizeArgs(call.name, call.arguments) : "";
+	const html = toolBlock(event.toolName ?? call?.name ?? "tool", summary, "", "", null, event.toolCallId);
+	const host = appendBlock("", html, true);
+	host.classList.add("tool-host");
+	const card = host.firstElementChild;
+	if (card) state.tools.set(event.toolCallId, card);
+	return card;
+}
+
 /** Every bounded-window block gets a visible way to ask for its full text. */
 function trackTruncated() {
 	for (const block of ui.log.querySelectorAll('[data-truncated="1"]')) {
@@ -507,6 +526,14 @@ export function handleEvent(event) {
 			}
 			const summary = summarizeArgs(event.toolName, event.args);
 			if (!event.toolName && !summary) break;
+			// Exactly one card per `toolCallId`: a replayed start can race the buffered
+			// original of the same frame, and a snapshot can already carry the result.
+			// Refresh the label instead of painting a second card.
+			const existing = event.toolCallId ? state.tools.get(event.toolCallId) : undefined;
+			if (existing) {
+				if (event.toolName) existing.setAttribute("data-name", event.toolName);
+				break;
+			}
 			const html = toolBlock(event.toolName, summary, "", "", null, event.toolCallId);
 			const el = appendBlock("", html, true);
 			el.classList.add("tool-host");
@@ -533,7 +560,7 @@ export function handleEvent(event) {
 				};
 				showThinkingIndicator();
 			}
-			const el = state.tools.get(event.toolCallId);
+			const el = state.tools.get(event.toolCallId) ?? appendToolEndCard(event);
 			if (!el) break;
 			const result = event.result ?? {};
 			const { output, image } = toolResultParts(

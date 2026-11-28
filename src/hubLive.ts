@@ -138,6 +138,14 @@ interface LiveSession {
 	addonUi?: AddonUiCache;
 	/** Unanswered select/confirm/input/editor/panel requests, replayed on reattach. */
 	pendingUi?: Map<string, PendingUiRequest>;
+	/**
+	 * Raw `tool_execution_start` frames for calls with no `end` yet, keyed by
+	 * `toolCallId` in start order. A client that attaches mid-tool never saw the
+	 * original start, and it is not in the JSONL until the result lands, so the
+	 * attach path replays these verbatim after the snapshot. Bounded by the number
+	 * of concurrently running tools and cleared when the run settles.
+	 */
+	runningTools?: Map<string, string>;
 	/** A timeout prompt is waiting for the agent's YES/NO reply. */
 	reaskAsk?: ReaskAsk;
 	/** Consumed `hello` from `pixip-pi-host`; never forwarded as a transcript event. */
@@ -465,6 +473,8 @@ export function onRecord(this: any, info: SessionInfo, raw: string, record: unkn
 		name?: string;
 		message?: unknown;
 		assistantMessageEvent?: LiveThinkingEvent;
+		toolCallId?: unknown;
+		toolName?: unknown;
 		steering?: unknown;
 		followUp?: unknown;
 		method?: string;
@@ -496,11 +506,17 @@ export function onRecord(this: any, info: SessionInfo, raw: string, record: unkn
 			);
 			return;
 		case "agent_start":
+			// A new run cannot inherit a tool from an aborted turn; a stale start
+			// would otherwise replay as a phantom running card.
+			target.runningTools?.clear();
 			target.info.state = "busy";
 			this.clearIdle(target);
 			this.emitStatus(target);
 			break;
 		case "agent_settled":
+			// No tool survives its run: drop unresolved starts so an idle or stopped
+			// session never replays a card for a call that is no longer running.
+			target.runningTools?.clear();
 			target.info.state = "idle";
 			target.info.lastActivity = Date.now();
 			this.emitStatus(target);
@@ -573,6 +589,21 @@ export function onRecord(this: any, info: SessionInfo, raw: string, record: unkn
 					);
 				},
 			);
+			break;
+		}
+		case "tool_execution_start": {
+			// Remember the frame verbatim for the attach replay; the original still
+			// broadcasts below, so an already-attached client sees exactly one start.
+			const callId = typeof typed.toolCallId === "string" ? typed.toolCallId : "";
+			if (callId) {
+				target.runningTools ??= new Map();
+				target.runningTools.set(callId, frameEvent(raw));
+			}
+			break;
+		}
+		case "tool_execution_end": {
+			const callId = typeof typed.toolCallId === "string" ? typed.toolCallId : "";
+			if (callId) target.runningTools?.delete(callId);
 			break;
 		}
 		case "extension_ui_request":
@@ -662,6 +693,17 @@ export function noteLiveThinking(
 		default:
 			return undefined;
 	}
+}
+
+/**
+ * Raw `tool_execution_start` frames for tools still running in this session, in
+ * start order. The attach/resume path replays them after the snapshot so the
+ * first paint carries the running card; an unknown or stopped session has none.
+ * Frames are the original strings, so this adds no encode/decode to the path.
+ */
+export function toolFrames(this: any, id: string): string[] {
+	const live = this.live.get(id) ?? [...this.live.values()].find((entry: LiveSession) => entry.info.logicalId === id);
+	return live?.runningTools ? [...live.runningTools.values()] : [];
 }
 
 /** Current live thinking state for a reattaching client, or null before any turn. */
