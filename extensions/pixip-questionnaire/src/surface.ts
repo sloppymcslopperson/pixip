@@ -32,8 +32,8 @@ function button(id: string, labelId: string, label: string, variant: string, act
 
 /**
  * One createSurface message: title, one tab per question, and a footer with
- * Cancel and Submit. Choice questions bind both a ChoicePicker and a free-form
- * TextField; text questions bind only the TextField.
+ * Cancel and Submit all. Choice questions bind both a ChoicePicker and a
+ * free-form TextField; text questions bind only the TextField.
  */
 export function buildSurface(questions: Question[], options: SurfaceOptions = {}): PanelPayload {
 	const surfaceId = options.surfaceId ?? DEFAULT_SURFACE_ID;
@@ -99,7 +99,7 @@ export function buildSurface(questions: Question[], options: SurfaceOptions = {}
 		...button("cancel_btn", "cancel_label", "Cancel", "borderless", {
 			event: { name: "cancel" },
 		}),
-		...button("submit_btn", "submit_label", "Submit", "primary", {
+		...button("submit_btn", "submit_label", "Submit all", "primary", {
 			event: { name: "submit", context: { answers: { "@path": "/answers" } } },
 		}),
 	);

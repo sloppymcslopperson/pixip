@@ -52,9 +52,9 @@ A cancel is a decision, not a timeout. The result says the user dismissed the qu
 
 When the host offers a blocking panel, the questionnaire is drawn as an A2UI v1.0 surface in the inline panel between the transcript and the composer. It is not a modal. The panel is collapsible, the composer is hidden while it is open, and a draft typed before the question is kept and restored afterwards.
 
-The surface has a title, a tab per question with the prompt at the top, a `ChoicePicker` for choices, a `TextField` labelled "Type your own answer" for every question, and a per-question "I need more information" checkbox. A footer row holds **Cancel** and **Submit**. On a phone that is one scrollable card with real buttons.
+The surface has a title, a tab per question with the prompt at the top, a `ChoicePicker` for choices, a `TextField` labelled "Type your own answer" for every question, and a per-question "I need more information" checkbox. A footer row holds **Cancel** and **Submit all**. On a phone that is one scrollable card with real buttons.
 
-**Cancel** closes the panel and returns a dismissal. **Submit** returns every answer, including typed text and `moreInfo` marks. The agent's tool result repeats the answers one line per question (`Scope: user selected: 2. Later`), so the conversation shows what was answered even if the panel is gone.
+**Cancel** closes the panel and returns a dismissal. **Submit all** returns every answer, including typed text and `moreInfo` marks. The agent's tool result repeats the answers one line per question (`Scope: user selected: 2. Later`), so the conversation shows what was answered even if the panel is gone.
 
 The surface is not written to session history. Only a still-pending panel is replayed from the hub's cache when a client attaches; a completed one leaves just the answer in the tool result.
 
