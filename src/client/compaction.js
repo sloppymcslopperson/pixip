@@ -1,6 +1,7 @@
 // Compaction progress and the success metadata that decorates the boundary.
 // The event path stays verbatim: this module only reads Pi's compaction fields.
-import { compactionStatusText } from "./render.js";
+import { compactionCancelLabel, compactionCancelNeedsConfirm, compactionStatusText } from "./render.js";
+import { send } from "./transport.js";
 import { refreshComposerState } from "./sendState.js";
 import { scheduleScroll } from "./scroll.js";
 import { toast } from "./toast.js";
@@ -30,14 +31,49 @@ function stopTimer() {
 	timer = null;
 }
 
+/**
+ * Paint the row with the control that belongs to this compaction. An automatic
+ * (threshold/overflow) compaction asks once before taking the turn with it; a
+ * manual one is idle, so its cancel takes effect immediately.
+ */
+function paintControl() {
+	const active = state.compacting;
+	if (!active) return;
+	const label = compactionCancelLabel(active.reason);
+	const confirm = active.confirm === true && compactionCancelNeedsConfirm(active.reason);
+	showCompactionIndicator(statusText(), { label, confirm });
+}
+
+function cancelCompaction() {
+	const active = state.compacting;
+	if (!active || active.cancelling) return;
+	if (compactionCancelNeedsConfirm(active.reason) && active.confirm !== true) {
+		active.confirm = true;
+		paintControl();
+		return;
+	}
+	// `abort` is the only compaction verb Pi has: it cancels the summarizer and
+	// ends the turn if one is running. No new wire frame, no version bump.
+	active.cancelling = true;
+	updateCompactionIndicator("cancelling compaction…");
+	ui.log.querySelector(".compaction-control")?.remove();
+	send({ t: "abort" });
+}
+
+/**
+ * Transient events start and end a compaction; a later `compaction_start`
+ * (for example the overflow retry) always resets the confirm/cancel state.
+ */
 export function startCompaction(reason) {
 	stopTimer();
 	state.compacting = {
 		reason: typeof reason === "string" && reason ? reason : "manual",
 		startedAt: Date.now(),
+		confirm: false,
+		cancelling: false,
 	};
 	state.compactionResult = null;
-	showCompactionIndicator(statusText());
+	paintControl();
 	refreshComposerState();
 	timer = setInterval(tick, 1000);
 	scheduleScroll();
@@ -84,3 +120,18 @@ export function clearCompaction() {
 	hideCompactionIndicator();
 	refreshComposerState();
 }
+
+// Delegated so the buttons survive the per-second text repaint: the row is
+// rebuilt only when the confirm step changes.
+ui.log.addEventListener("click", (event) => {
+	const target = event.target instanceof Element ? event.target : null;
+	if (!target || !state.compacting) return;
+	if (target.closest(".compaction-cancel") || target.closest(".compaction-cancel-confirm")) {
+		cancelCompaction();
+		return;
+	}
+	if (target.closest(".compaction-cancel-dismiss")) {
+		state.compacting.confirm = false;
+		paintControl();
+	}
+});

@@ -204,6 +204,20 @@ export function compactionStatusText(reason, elapsedMs, hasDraft = false) {
 	return `compacting context (${phase})… ${formatDuration(elapsedMs)}${draft}`;
 }
 
+/**
+ * Cancel control label. `abort` is Pi's only compaction verb, so an automatic
+ * (threshold/overflow) compaction also stops the running turn; the label has to
+ * say that instead of implying the turn survives.
+ */
+export function compactionCancelLabel(reason) {
+	return reason === "manual" ? "cancel" : "cancel compaction and stop turn";
+}
+
+/** A manual compaction is idle, so cancelling it has no second effect. */
+export function compactionCancelNeedsConfirm(reason) {
+	return reason !== "manual";
+}
+
 /** One-line boundary label; `meta` is only known for the just-finished compaction. */
 export function compactionBoundaryLabel(entry, meta) {
 	const parts = ["compacted"];
