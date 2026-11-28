@@ -982,6 +982,14 @@ async function handleSocket(
 			}
 			buffering = false;
 
+			// Converge pending echoes on a reconnect: one reset replaces whatever the
+			// client cached, so it cannot resurrect a delivered input. A fresh attach
+			// (no cursor, no resume) has no cache to correct; replaying a prompt that
+			// a test/fixture never echoes would paint a stale block on a new page. Sent
+			// after the subscription exists and the snapshot/queue are on the wire; an
+			// accept that lands after this point broadcasts its own add.
+			if (resuming || cursor) send(hub.pendingInputFrames(info.id));
+
 			// Requests that timed out while this browser was away: offer the recorded
 			// re-ask card without pretending Pi is still waiting.
 			for (const request of await hub.pendingReasks(info.id)) {
@@ -1239,12 +1247,27 @@ async function handleCommand(
 						: message["streamingBehavior"] === "followUp"
 							? "followUp"
 							: undefined;
-				await hub.prompt(sessionId, String(message["text"] ?? ""), behavior, message["images"]);
+				const requestId = typeof message["requestId"] === "string" ? message["requestId"] : undefined;
+				try {
+					await hub.prompt(sessionId, String(message["text"] ?? ""), behavior, message["images"], requestId);
+				} catch (error) {
+					// The session may have detached before registration; make sure no tab
+					// keeps a pending block the hub never accepted.
+					if (requestId) hub.dropPendingInput(sessionId, requestId);
+					throw error;
+				}
 				break;
 			}
-			case "steer":
-				await hub.steer(sessionId, String(message["text"] ?? ""), message["images"]);
+			case "steer": {
+				const requestId = typeof message["requestId"] === "string" ? message["requestId"] : undefined;
+				try {
+					await hub.steer(sessionId, String(message["text"] ?? ""), message["images"], requestId);
+				} catch (error) {
+					if (requestId) hub.dropPendingInput(sessionId, requestId);
+					throw error;
+				}
 				break;
+			}
 			case "clear_queue": {
 				const texts = await hub.clearQueue(sessionId);
 				send(frameQueue(texts.steering, texts.followUp));

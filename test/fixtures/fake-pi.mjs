@@ -348,7 +348,11 @@ function handle(line) {
 			}
 			// A slow handler stands in for an extension command blocked on a dialog.
 			const promptDelay = Number(env.FAKE_PI_PROMPT_DELAY_MS ?? 0);
-			const prompt = () => ok(command.id, "prompt", { disposition: "started" });
+			const promptFail = env.FAKE_PI_PROMPT_RESPONSE_FAIL === "1";
+			const prompt = () =>
+				promptFail
+					? fail(command.id, "prompt", "prompt rejected by test fixture")
+					: ok(command.id, "prompt", { disposition: "started" });
 			if (promptDelay > 0) return void setTimeout(prompt, promptDelay);
 			return prompt();
 		}

@@ -74,22 +74,24 @@ export function imageBlocks(attachment) {
 }
 
 /** Payload for an unknown/extension slash command. */
-export function slashPayload(text, attachment, busy) {
+export function slashPayload(text, attachment, busy, requestId = null) {
 	const images = imageBlocks(attachment);
 	return {
 		t: "prompt",
 		text: outgoingText(text, attachment),
+		...(typeof requestId === "string" && requestId ? { requestId } : {}),
 		...(busy ? { streamingBehavior: "steer" } : {}),
 		...(images ? { images } : {}),
 	};
 }
 
 /** Payload for typed text: steer while busy, prompt when idle. */
-export function textPayload(text, attachment, busy) {
+export function textPayload(text, attachment, busy, requestId = null) {
 	const images = imageBlocks(attachment);
 	return {
 		t: busy ? "steer" : "prompt",
 		text: outgoingText(text, attachment),
+		...(typeof requestId === "string" && requestId ? { requestId } : {}),
 		...(images ? { images } : {}),
 	};
 }

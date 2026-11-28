@@ -7,6 +7,8 @@
 // second implementation of Pi's JSONL semantics. Pure so node --test can cover
 // the buffering, bounds and gap rules without a browser or a socket.
 
+import { applyPendingFrame } from "./pendingInput.js";
+
 /**
  * Frame log bounds. A single message frame can be tens of KB (the expanded user
  * message), so the byte bound has to cover a normal turn; overflow is not fatal,
@@ -130,6 +132,16 @@ export function bufferBackgroundFrame(cached, frame, limits = {}) {
 		return false;
 	}
 	return true;
+}
+
+/**
+ * Keep a cached parked store's pending list current even while it is cold. A
+ * pending echo is hub-owned control state, not a Pi event to replay, so it is
+ * applied to the cache directly and activation restores it locally.
+ */
+export function applyCachedPending(cached, frame) {
+	if (!cached || frame?.t !== "pending_input") return;
+	cached.pending = applyPendingFrame(cached.pending, frame);
 }
 
 /** Drop the frame log and the warm flag while keeping the repaint snapshot. */

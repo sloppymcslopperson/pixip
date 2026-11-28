@@ -9,6 +9,7 @@ import { pendingErrorHtml, pendingSessionHtml } from "./render.js";
 import { updateJump } from "./scroll.js";
 import { applyInfo, renderFooter, resetPeerNotice } from "./sessionView.js";
 import { readingDistance, restoreSession, snapshotSession } from "./sessionCache.js";
+import { clearPendingInputs, restorePendingInputs } from "./pendingView.js";
 import { restoreSurface, surfaceStatus } from "./surface.js";
 import { closeSession, connect, park, resume, send } from "./transport.js";
 import {
@@ -55,7 +56,7 @@ export function showPendingSession() {
 	state.tools.clear();
 	state.streaming = null;
 	state.liveThought = null;
-	state.pendingUser = null;
+	clearPendingInputs();
 	deps.clearPendingAttachment();
 	resetPeerNotice();
 	state.entries = [];
@@ -129,7 +130,7 @@ export function openSession(id) {
 	state.tools.clear();
 	state.streaming = null;
 	state.liveThought = null;
-	state.pendingUser = null;
+	clearPendingInputs();
 	deps.clearPendingAttachment();
 	resetPeerNotice();
 	state.policy = null;
@@ -222,6 +223,7 @@ export function cacheCurrentSession() {
 			lastEntryId: lastEntryId(state.entries),
 			surface: surfaceStatus(),
 			tail: state.liveLog,
+			pendingInputs: state.pendingInputs,
 		}),
 	);
 }
@@ -239,6 +241,9 @@ export function restoreCachedSession(cached) {
 	state.queue = restored.queue;
 	ui.input.value = restored.input;
 	deps.renderTranscript(restored.distance ?? (state.stick ? ui.log.clientHeight : null));
+	// A warm return restores accepted-but-not-echoed blocks locally; a cold
+	// attach replaces them with the hub's reset frame.
+	restorePendingInputs(restored.pendingInputs);
 	renderQueue();
 	renderFooter();
 	restoreSurface(restored.surface);

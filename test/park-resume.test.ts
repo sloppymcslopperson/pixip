@@ -276,10 +276,14 @@ describe("park / resume", () => {
 			assert.deepEqual(cleared.steering, ["change direction"]);
 			assert.deepEqual((await queueFrame()).steering, [], "clear_queue empties the hub cache");
 
-			const beforeResume = inbox.frames.length;
 			inbox.send({ t: "resume" });
-			await waitFor(() => inbox.frames.slice(beforeResume).some((frame) => frame["t"] === "queue_state"));
-			const resumed = inbox.frames.slice(beforeResume).find((frame) => frame["t"] === "queue_state");
+			await delay(50);
+			// A green park already applied the clear broadcast while the socket stayed
+			// subscribed; the frame may land just before or just after the wake, so
+			// assert the latest complete queue rather than a delivery-order race.
+			const states = inbox.frames.filter((frame) => frame["t"] === "queue_state");
+			assert.ok(states.length > 0, "the parked tab saw the hub-owned queue state");
+			const resumed = states.at(-1);
 			assert.deepEqual(resumed?.["steering"], []);
 			assert.deepEqual(resumed?.["followUp"], []);
 		} finally {

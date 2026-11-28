@@ -10,19 +10,21 @@ import { renderFooter } from "./sessionView.js";
 import { closeSession, connectionState } from "./transport.js";
 import {
 	appendFrameLog,
+	applyCachedPending,
 	backgroundGap,
 	bufferBackgroundFrame,
 	isTranscriptFrame,
 	markSessionCold,
 	resetFrameLog,
 } from "./backgroundStore.js";
+import { applyPendingFrameToView, reconcilePendingQueue } from "./pendingView.js";
 import { listSessions } from "./dashboardApi.js";
 import { decorateUserRefs } from "./reftagActions.js";
 import { renderList } from "./dashboardList.js";
 import { state } from "./kernel/state.js";
 import { ui } from "./kernel/ui.js";
 import { renderMenu, restoreClearedQueue } from "./menu.js";
-import { queueCount, queueFromEvent } from "./queue.js";
+import { queueFromEvent } from "./queue.js";
 import { renderQueue } from "./queueView.js";
 import { applyInboxFrame } from "./inbox.js";
 import { handleNotice } from "./reload.js";
@@ -85,6 +87,13 @@ function handleBackgroundFrame(sessionId, frame) {
 	}
 	const cached = state.sessionCache.get(sessionId);
 	if (!cached) return;
+	// Pending input is hub control state, not a Pi event: apply it to the cached
+	// session directly so a warm return already has the block, and a cold one
+	// gets the attach reset. It never joins the frame log.
+	if (frame.t === "pending_input") {
+		applyCachedPending(cached, frame);
+		return;
+	}
 	if (backgroundGap(frame)) {
 		if (frame.t === "opened") {
 			// `/new` moved this Pi id: the warm socket is stale, so drop it and let
@@ -217,14 +226,16 @@ export function handleFrame(fromSessionId, frame) {
 		case "queue":
 			restoreClearedQueue(frame);
 			break;
+		case "pending_input":
+			// Hub-owned accepted echo: add/replace/reset this tab's pending blocks.
+			applyPendingFrameToView(frame);
+			break;
 		case "queue_state":
 			// Hub-replayed authority: replace the chips on every attach/resume, so a
-			// queue that drained while this tab was parked cannot stay stale.
+			// queue that drained while this tab was parked cannot stay stale. A steer
+			// that is now a chip drops its pending block (one representation).
 			state.queue = queueFromEvent(frame);
-			if (queueCount(state.queue) > 0) {
-				state.pendingUser?.remove();
-				state.pendingUser = null;
-			}
+			reconcilePendingQueue(state.queue);
 			renderQueue();
 			break;
 		case "tree":

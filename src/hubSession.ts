@@ -506,6 +506,9 @@ export async function rekeyFromState(this: any, live: LiveSession): Promise<Sess
 	info.lastActivity = Date.now();
 	if (info.name !== previousName) live.nameSource = info.name ? "manual" : undefined;
 	if (previous !== info.id) live.titleAttempted = false;
+	// A rekey starts a new transcript: an accepted input from the old one can
+	// never be reconciled by an echo, so the attach reset must not replay it.
+	live.pendingInputs?.clear();
 	this.live.delete(previous);
 	this.live.set(info.id, live);
 

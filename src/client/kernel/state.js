@@ -48,7 +48,10 @@ export const state = {
 	stick: true,
 	streaming: null, // { section, text }
 	liveThought: null, // { text, active, expanded } for the current assistant message
-	pendingUser: null,
+	// Hub-owned accepted prompts/steers not echoed yet: one block per request id.
+	// Mirrored into `sessionCache` on a route change so a warm return restores it.
+	pendingInputs: [],
+	pendingNodes: new Map(), // request id -> optimistic <section>
 	tools: new Map(), // toolCallId -> <details>
 	renderQueued: false,
 	footer: null,

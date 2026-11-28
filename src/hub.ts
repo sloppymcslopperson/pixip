@@ -497,7 +497,13 @@ export class Hub {
 	 * means a message sent in the settle race starts a turn instead of sitting in
 	 * Pi's steering queue until some later prompt happens to drain it.
 	 */
-	async prompt(id: string, text: string, streamingBehavior?: "steer" | "followUp", images?: unknown): Promise<void> {
+	async prompt(
+		id: string,
+		text: string,
+		streamingBehavior?: "steer" | "followUp",
+		images?: unknown,
+		requestId?: string,
+	): Promise<void> {
 		return await hubControl.prompt.apply(this, arguments as any);
 	}
 
@@ -507,7 +513,7 @@ export class Hub {
 	 * would never run, and the hub would stay "busy" forever because no
 	 * `agent_start`/`agent_settled` ever follows.
 	 */
-	async steer(id: string, text: string, images?: unknown): Promise<void> {
+	async steer(id: string, text: string, images?: unknown, requestId?: string): Promise<void> {
 		return await hubControl.steer.apply(this, arguments as any);
 	}
 
@@ -549,6 +555,21 @@ export class Hub {
 	 */
 	async queueFrames(id: string): Promise<string[]> {
 		return await hubLive.queueFrames.apply(this, arguments as any);
+	}
+
+	/** Register an accepted prompt/steer and broadcast its pending echo. */
+	acceptPendingInput(id: string, input: { id?: unknown; text?: unknown; kind?: unknown }): unknown {
+		return hubLive.acceptPendingInput.apply(this, arguments as any);
+	}
+
+	/** Retire one accepted input; no-op when Pi/echo/queue already did. */
+	dropPendingInput(id: string, requestId: string): boolean {
+		return hubLive.dropPendingInput.apply(this, arguments as any);
+	}
+
+	/** Reset frame for attach: the current accepted inputs replace client cache. */
+	pendingInputFrames(id: string): string {
+		return hubLive.pendingInputFrames.apply(this, arguments as any);
 	}
 
 	/** Raw `tool_execution_start` frames for tools still running, replayed on attach. */
@@ -1034,6 +1055,14 @@ export class Hub {
 
 	private broadcast(live: LiveSession, frame: string, key?: string): void {
 		hubLive.broadcast.apply(this, arguments as any);
+	}
+
+	private reconcilePendingEcho(live: LiveSession, text: string): void {
+		hubLive.reconcilePendingEcho.apply(this, arguments as any);
+	}
+
+	private reconcilePendingQueue(live: LiveSession, queue: { steering: string[]; followUp: string[] }): void {
+		hubLive.reconcilePendingQueue.apply(this, arguments as any);
 	}
 
 	private emitStatus(live: LiveSession): void {
