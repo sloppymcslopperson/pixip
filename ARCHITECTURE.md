@@ -271,7 +271,7 @@ Hub → client:
 | `policy`   | `policy` (`allow`, `deny`, `bash`)                                                                                 | effective per-session command policy                                                                                                                                                         |
 | `commands` | `commands` (`name`, `description?`, `source`)                                                                      | live `get_commands` entries for the `/` menu; sent once per attach, cached by the client                                                                                                     |
 | `queue`    | `steering`, `followUp`                                                                                             | answer to `clear_queue`: the texts Pi removed, restored into the composer unsent                                                                                                             |
-| `queue_state` | `steering`, `followUp`                                                                                          | hub-owned latest queue, replayed on every attach/resume (even empty) so a drain while parked cannot leave stale chips                                                                            |
+| `queue_state` | `steering`, `followUp`                                                                                          | hub-owned latest queue, replayed on every attach/resume (even empty) so a drain while parked cannot leave stale chips; also carries a queue restored from `<data-dir>/queue/` after a respawn                                                                                                         |
 | `tree`     | `tree`, `leafId`                                                                                                   | answer to `/tree`: Pi's read-only session tree                                                                                                                                               |
 | `fork`     | `text`, `cancelled`                                                                                                | answer to `/fork`; the new session itself arrives as `opened` with `rekey`                                                                                                                   |
 | `clone`    | `cancelled`                                                                                                        | answer to `/clone`; same re-key path                                                                                                                                                         |
@@ -286,8 +286,8 @@ Client → hub:
 | ---------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `create`                                 | `cwd`, `name?`                              | spawn a new session                                                                                                                                          |
 | `prompt`                                 | `text`, `streamingBehavior?`                | `prompt` (`"steer"` while busy: extension commands must still execute)                                                                                       |
-| `steer`                                  | `text`                                      | `prompt` with `streamingBehavior: "steer"` (RPC `steer` only queues, so an idle steer would never run); the hub caches and replays each complete `queue_update` as `queue_state` |
-| `clear_queue`                            | –                                           | `clear_queue`; answered with a `queue` frame carrying the restored texts                                                                                     |
+| `steer`                                  | `text`                                      | `prompt` with `streamingBehavior: "steer"` (RPC `steer` only queues, so an idle steer would never run); the hub caches and replays each complete `queue_update` as `queue_state` and mirrors it to `<data-dir>/queue/` |
+| `clear_queue`                            | –                                           | `clear_queue`; answered with a `queue` frame carrying the restored texts, and removes the persisted record                                                                                     |
 | `tree`                                   | –                                           | `get_tree`, answered with a `tree` frame                                                                                                                     |
 | `fork`                                   | `entryId`                                   | `fork`; the hub re-reads `get_state`, re-keys and the socket sends `opened` with `rekey`                                                                     |
 | `clone`                                  | –                                           | `clone`; same re-key path                                                                                                                                    |
@@ -722,6 +722,15 @@ The composer classifies a submitted line in one pure module
   `steer` also never executes an extension command). `streamingBehavior` is
   additive — Pi ignores it when idle and starts a normal turn.
 
+The pending queue itself is hub-owned: the latest complete `queue_update` is
+cached on the live session and mirrored to `<data-dir>/queue/<logical-id>.json`
+(text only, no images). `clear_queue`, an empty `queue_update`, archive and
+delete remove the record. On attach/resume the hub replays one `queue_state`
+frame; when the live child reports nothing but a record exists (respawn, forced
+restart or hub reload), the restored texts come back as the same chips. They are
+never put into the composer and never sent automatically, so `Pi` cannot run
+them twice. A later complete `queue_update` replaces the restored queue.
+
 `prompt` and `bash` are exempt from the 20 s RPC response timeout (extension
 handlers block on user dialogs; a build can run for minutes), and a late or
 failed prompt response is advisory — logged, never an error toast.
@@ -955,6 +964,7 @@ protocol path is still one obvious place to start:
 | `src/hub.ts`                                                                | public `Hub` facade and shared state; one method per operation                                                                         |
 | `src/hubLive.ts`                                                            | one child: spawn, records/events, pending UI timers, footer, idle detach                                                               |
 | `src/hubStore.ts`                                                           | `sessions.json`, JSONL disk scan, archive/trash store, restore                                                                         |
+| `src/queueStore.ts`                                                         | durable `<data-dir>/queue/<logical-id>.json` record for the hub-owned pending queue (replace, read, remove)                            |
 | `src/hubControl.ts`                                                         | snapshot/history, prompt/steer, queue/bash, policy, soft refresh                                                                       |
 | `src/hubSession.ts`                                                         | model/thinking/name, tree/fork/clone/import, `/new` re-key, UI replay                                                                  |
 | `src/jsonl.ts`                                                              | pure parse/window/truncate/coverage helpers (unit-tested)                                                                              |

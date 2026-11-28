@@ -153,11 +153,15 @@ describe("park / resume", () => {
 			FAKE_PI_LEAF: "e1",
 		});
 		const inbox = await connect(`${server.url}ws?session=${SESSION_ID}`);
-		const queueFrame = () =>
-			JSON.parse(hub.queueFrames(SESSION_ID)[0] ?? "{}") as { t?: string; steering?: string[]; followUp?: string[] };
+		const queueFrame = async () =>
+			JSON.parse((await hub.queueFrames(SESSION_ID))[0] ?? "{}") as {
+				t?: string;
+				steering?: string[];
+				followUp?: string[];
+			};
 		try {
 			await waitFor(() => inbox.frames.some((frame) => frame["t"] === "footer"));
-			assert.deepEqual(queueFrame().steering, [], "an empty queue is replayed on attach too");
+			assert.deepEqual((await queueFrame()).steering, [], "an empty queue is replayed on attach too");
 
 			inbox.send({ t: "steer", text: "change direction" });
 			await waitFor(() =>
@@ -173,10 +177,10 @@ describe("park / resume", () => {
 
 			// Parked means no subscriber sees Pi's queue_update; the hub cache must
 			// already hold the latest complete queue.
-			assert.deepEqual(queueFrame().steering, ["change direction"]);
+			assert.deepEqual((await queueFrame()).steering, ["change direction"]);
 			const cleared = await hub.clearQueue(SESSION_ID);
 			assert.deepEqual(cleared.steering, ["change direction"]);
-			assert.deepEqual(queueFrame().steering, [], "clear_queue empties the hub cache");
+			assert.deepEqual((await queueFrame()).steering, [], "clear_queue empties the hub cache");
 
 			const beforeResume = inbox.frames.length;
 			inbox.send({ t: "resume" });
