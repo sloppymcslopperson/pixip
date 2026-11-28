@@ -209,7 +209,7 @@ pixip protect [<session-id>] [--off]      # exclude a session from bulk archive
 pixip stop
 ```
 
-`--data-dir` owns everything (`pixip.pid`, `pixip.state.json`, `pixip.log`,
+`--data-dir` owns everything (`pixip.toml`, `pixip.pid`, `pixip.state.json`, `pixip.log`,
 `sessions/`, `inbox.json`), so parallel instances on another `--port`/`--data-dir` never
 collide. One process owns a data dir at a time: the bare foreground command
 refuses to start when a daemon already owns it. Soft refresh (`pixip refresh` or `POST /api/refresh`) keeps children and
@@ -230,6 +230,17 @@ session: use the browser's `/pixup-restart` card, which is user-gated and can
 pause sessions first. `--when-idle` waits up to `--timeout` seconds (default
 300, exit 2). `SIGHUP` is logged and ignored, and no reload or restart happens
 unless the user explicitly asks.
+
+## Options file
+
+`<data-dir>/pixip.toml` sets program defaults for that data dir: `host`, `port`,
+`idle_ms`, `title_model`, and the `[pending_ui]` timeouts (`timeout_ms`,
+`open_timeout_ms`, `more_time_ms`, `reask_reply_ms`). It is unrelated to
+`pixip.json`, the per-session command policy. The file is read once at startup
+(`run`, `daemon`, `restart`), so restart the daemon after an edit, and CLI flags
+always win. A missing file is created with a commented example; a malformed file
+or an unknown key refuses startup and names the path instead of quietly using
+different defaults.
 
 `pixip protect` marks one session as excluded from the dashboard's bulk archive
 (the protected row shows a purple dot). With no id it uses the caller's
