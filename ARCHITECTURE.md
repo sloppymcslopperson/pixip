@@ -237,18 +237,41 @@ Switching away from a live green/yellow session **parks** its socket instead of
 closing it. The client keeps keyed connections: the session-less dashboard key
 stays separate, and the active session plus up to two parked sessions
 (`PARKED_LIMIT = 2` in `src/client/transport.js`) are live WebSockets. `park`
-removes that socket's session subscription and list watcher but keeps the
-WebSocket and its rekey listener; no event, list, status, footer or policy frame
-reaches a parked socket. `resume {since}` replays policy and addon frames,
-re-subscribes (which also replays unanswered UI requests), requests
-`snapshot(since=<lastEntryId>)` through the same buffer/coverage path used by
-attach, then sends footer and commands. A parked socket that dies is evicted
-silently: only the active socket owns the reconnect/backoff path. A `/new` in
-another tab still reaches a parked socket as `opened` with `rekey`; the client
-closes it, drops the cache entry, and activation reconnects normally. Returning
-repaints the cached transcript synchronously and sends `resume` on the warm
-socket, so the network cost is one round trip plus the delta rather than a
-WebSocket handshake. The client
+always keeps the WebSocket and its rekey listener and always drops the list
+watcher, but the session subscription depends on the colour:
+
+- **Yellow (busy): muted.** The session subscription goes too, so no event,
+  status, footer or policy frame reaches a parked phone. A streaming turn is
+  exactly the traffic that must not be pushed to a parked device.
+- **Green (idle): kept.** The session subscription stays, so the rare, small
+  idle frames (status, footer, a queue or name change, a pending UI request)
+  keep arriving. The client files them, verbatim, in the per-session store
+  (`src/client/backgroundStore.js` over `state.sessionCache`) instead of the
+  DOM. The server mutes the socket the moment the session leaves `idle`: the
+  busy status frame is the last one forwarded, and it is what tells the client
+  its store is now cold. If the user already woke the socket it keeps the
+  subscription and the turn continues normally.
+
+`resume {since}` replays policy and addon frames, re-subscribes (which also
+replays unanswered UI requests), requests `snapshot(since=<lastEntryId>)`
+through the same buffer/coverage path used by attach, then sends footer and
+commands. A parked socket that dies is evicted silently: only the active socket
+owns the reconnect/backoff path, and a parked close or parked-pool eviction
+marks that session's store cold. A `/new` in another tab still reaches a parked
+socket as `opened` with `rekey`; the client closes it, drops the cache entry, and
+activation reconnects normally.
+
+Returning to a **cold** session repaints the cached transcript synchronously and
+sends `resume` on the warm socket, so the network cost is one round trip plus the
+delta rather than a WebSocket handshake. Returning to a **warm** green session
+sends one cursorless `resume` and nothing else: the client replays the store's
+buffered frames through the same protocol adapter (one render path, no second
+implementation of Pi's JSONL semantics) and the server answers a green-parked
+wake with silence, so there is no round trip and no snapshot. The frame log is
+bounded (200 frames / 64 KB); overflow, a socket close, parked-pool eviction, a
+rekey, a daemon restart or any status that leaves `idle` marks the store cold
+and falls back to the bounded resume delta. The tradeoff is spelled out under
+[background session state](#background-session-state). The client
 keeps windows the user already loaded, dedupes by entry id and holds
 `scrollHeight - scrollTop` constant so a prepend never moves the view. Expanding
 a truncated block asks for that one full entry (`entry` frame), read backwards
@@ -262,6 +285,41 @@ A stopped session keeps its name: the disk scan reads the JSONL header (first
 line) plus `session_info` records from the first ~20 lines and from a bounded
 16 KB tail, so a rename late in the session still shows. Header and name share
 one mtime-cached entry per file; no whole-file read is needed to list.
+
+## Background session state
+
+This is the data/one-RTT tradeoff behind a warm green park. On the owner's cell
+link an HTTP round trip is 123 ms median / 266 ms p95, and a WebSocket
+handshake is 239 ms median; a return that still sends `resume` pays one RTT plus
+the delta even though the page already holds the transcript. Parking green
+sessions with their subscription alive removes that RTT for the common case.
+
+The cost side, per parked green session:
+
+- The session subscription keeps a `Set` entry and delivers whatever an idle
+  session emits. In practice that is a `status` frame on a state change, the
+  150 ms-debounced `footer`, a `queue_state`/`queue_update` from another device,
+  a rename, or an extension `ui` request. These are tens to hundreds of bytes
+  and rare; the list watcher (the `sessions` fan-out) is still dropped, so a
+  dashboard change never multiplies across parked sockets.
+- A busy session is muted at the first frame that leaves `idle`, so a streaming
+  turn (the only unbounded traffic) never reaches a parked phone. Background-busy
+  would need an explicit opt-in for cell data and is not implemented.
+- The client keeps the frames verbatim in a bounded log (200 frames / 64 KB per
+  session, at most 8 cached sessions). Overflow marks the store cold and clears
+  the log rather than applying a partial delta, so the cost stays bounded no
+  matter how long the tab sits on the dashboard.
+- The store's `entries` are the last painted window, not a re-derived JSONL:
+  background frames are replayed through the normal protocol adapter on
+  activation, so Pi's event semantics have exactly one implementation and the
+  event→paint budget is unchanged for the active route.
+
+Latency after the change: a green return replays the buffered frames in the same
+task as the route change and sends one cursorless `resume` that the server
+answers with silence, so the transcript is local and the RTT is zero (a one-way
+frame, no response). A cold return is unchanged: cached paint plus `resume`
+delta. The warm path is what makes the 123 ms median RTT disappear from a
+switch-back; if the store is cold for any reason the old path is still there.
 
 ## Wire protocol v1
 
@@ -309,8 +367,8 @@ Client → hub:
 | `compact`                                | `instructions?`                             | `compact` (`customInstructions`)                                                                                                                             |
 | `set_session_name`                       | `name`                                      | `set_session_name`                                                                                                                                           |
 | `new_session`                            | –                                           | `new_session`; the hub re-keys and sends `opened` with `rekey`                                                                                               |
-| `park`                                   | –                                           | keep the WebSocket open, remove the session subscription and list watcher; the socket stays eligible for `resume`                                            |
-| `resume`                                 | `since` (entry id, optional)                | re-subscribe, replay policy/addon/pending UI, then send a `resume` snapshot with the cursor delta; footer and commands follow                                |
+| `park`                                   | –                                           | keep the WebSocket open and drop the list watcher; a busy session also drops its session subscription (muted), a green one keeps it so the client store can apply frames; the socket stays eligible for `resume` |
+| `resume`                                 | `since` (entry id, optional)                | re-subscribe, replay policy/addon/pending UI, then send a `resume` snapshot with the cursor delta; footer and commands follow. A wake of a green-parked socket with no `since` is answered with silence (nothing was missed) |
 | `resnapshot`                             | –                                           | full `snapshot` with `replace: true`                                                                                                                         |
 | `copy`                                   | –                                           | `get_last_assistant_text`, answered with a `copy` frame                                                                                                      |
 | `set_model_query` / `set_thinking_query` | `query`                                     | resolve against `get_available_models` / levels, then set                                                                                                    |
@@ -879,6 +937,7 @@ label is never applied over a name that appeared while the one-shot call ran.
 | switch green/yellow → window + resume delta                     | **7–43 ms**                       |
 | reconnect with durable cursor → delta                           | **5–24 ms**                       |
 | park/resume on one warm socket → delta (loopback)               | **~3 ms**                         |
+| warm green return (buffered frames, cursorless wake; loopback)  | **local paint, no response**      |
 | soft refresh (`POST /api/refresh`, idle daemon)                 | **15.8 ms** median / 20.1 p95     |
 | `/reload` including daemon code generation swap                 | **152 ms** median / 152.6 p95     |
 | create → composer ready, alone                                  | **0.94–1.05 s**                   |
@@ -890,7 +949,11 @@ label is never applied over a name that appeared while the one-shot call ran.
 The owner's phone over cell measured HTTP RTT median **123 ms** (p95 266, max 490) and a WebSocket handshake median **239 ms**, against a loopback baseline of
 4.7 ms and 13.6 ms. Park/resume removes the handshake from a switch-away/back, so
 that return is roughly one RTT plus the delta instead of a handshake plus the
-window.
+window; a warm green return (background session state) removes that RTT too, so
+only a cold return still pays it. The warm-return row was not re-timed on a cell
+link in this checkout; it is zero-response by construction (local replay plus a
+cursorless `resume` that the server answers with silence), so the remaining cost
+is the browser paint of the cached window.
 
 The reconnect/create rows are from `tools/reconnect-bench.mjs` on an 11 MB
 synthetic session, median of five socket runs against a local daemon with a real
@@ -1019,6 +1082,7 @@ protocol path is still one obvious place to start:
 | `src/client/configure.js`                                                   | `installDeps` for the per-module `configureX({ ...callbacks })` boundaries                                                             |
 | `src/client/{addonUi,transcriptScale,transcriptScroll,transcriptWindow}.js` | addon status/widget cache, transcript text scale, pure scroll math, window planning                                                    |
 | `src/client/{directoryPicker,sessionCache,sessionInfo,sessionGroups}.js`    | pure path math, session cache persistence, session info, cwd grouping                                                                  |
+| `src/client/backgroundStore.js`                                             | pure warm/cold rules and the bounded frame log for a parked green session's store                                                      |
 | `src/client/{markdown,render,attachments,commands,tree,footer}.js`          | pure/markup helpers: markdown, HTML painting, attachment encoding, command catalog, session tree, footer formatting                    |     | `src/client/{menu,controls,toast,transport}.js` | menus/queue, scale/refresh controls, notices, keyed websocket manager with park/resume |
 | `tools/check-client-imports.mjs`                                            | client import-graph guard: cycles, `app.js` imports and feature-cluster boundaries                                                     |
 | `tools/browser-check.mjs`                                                   | scripted client flows at 390x844 and 1280x900 against an in-process fixture Hub                                                        |

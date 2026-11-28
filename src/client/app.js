@@ -43,6 +43,7 @@ import { DEFAULT_PERCENT, nextPercent, previousPercent } from "./transcriptScale
 import { configureTranscript, lastEntryId, renderResume, renderSnapshot, renderTranscript } from "./transcript.js";
 import { distanceFromBottom, shouldStick } from "./transcriptScroll.js";
 import { configureTransport, send } from "./transport.js";
+import { configureBackgroundStore, markSessionCold } from "./backgroundStore.js";
 
 // ------------------------------------------------------------------ transport
 
@@ -404,7 +405,15 @@ configureSessionEffects({
 });
 configureSheets({ openSurfaceRequest });
 configureTranscript({ handleUiRequest });
-configureTransport({ onFrame: handleFrame, onClose: handleTransportClose });
+configureTransport({
+	onFrame: handleFrame,
+	onClose: handleTransportClose,
+	// A background socket that dies or is evicted loses its event stream: the
+	// store goes cold so activation resumes from the durable cursor instead.
+	onGap: (id) => markSessionCold(state.sessionCache, id),
+});
+// Activation replays a green park's buffered frames through the one frame path.
+configureBackgroundStore({ dispatch: (id, frame) => handleFrame(id, frame) });
 configureNavigation({
 	openSession,
 	showList,

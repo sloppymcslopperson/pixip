@@ -772,6 +772,15 @@ export class Hub {
 		return hubSession.subscribe.apply(this, arguments as any);
 	}
 
+	/**
+	 * Live state of an attached session, or null when it has no child. Cheap
+	 * in-memory read used by the socket layer's park decision: only a green
+	 * (`idle`) session keeps streaming to a parked phone.
+	 */
+	liveState(id: string): SessionInfo["state"] | null {
+		return hubLive.liveState.apply(this, arguments as any);
+	}
+
 	/** Volatile live thinking for a reattaching client, or null before any turn. */
 	liveThinking(id: string): import("./liveThinking.ts").LiveThinkingSnapshot | null {
 		return hubLive.liveThinking.apply(this, arguments as any);

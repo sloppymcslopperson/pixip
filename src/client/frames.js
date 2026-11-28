@@ -8,6 +8,7 @@ import { handleOpened, handleRestarting, handleSnapshot, handleStatus } from "./
 import { failPendingSession } from "./session.js";
 import { renderFooter } from "./sessionView.js";
 import { closeSession, connectionState } from "./transport.js";
+import { backgroundGap, bufferBackgroundFrame, markSessionCold } from "./backgroundStore.js";
 import { listSessions } from "./dashboardApi.js";
 import { decorateUserRefs } from "./reftagActions.js";
 import { renderList } from "./dashboardList.js";
@@ -63,45 +64,35 @@ function evictStoppedParked(sessions) {
 	}
 }
 
-/** Frames from a parked/background session update its cache, never this route. */
+/**
+ * Frames from a parked/background session feed its store, never this route. An
+ * idle park keeps the server subscription, so the frames are kept verbatim and
+ * replayed through this adapter when the session is activated (see
+ * `backgroundStore.js`); nothing here renders off-screen.
+ */
 function handleBackgroundFrame(sessionId, frame) {
-	if (frame.t === "opened" && frame.rekey === true) {
-		// `/new` moved this Pi id: the warm socket is stale, so drop it and let
-		// activation reconnect through the normal path.
-		closeSession(sessionId);
-		state.sessionCache.delete(sessionId);
+	// A reload/asset notice is global: it must land even for a parked socket.
+	if (frame.t === "notice") {
+		handleNotice(frame, { row: false });
 		return;
 	}
 	const cached = state.sessionCache.get(sessionId);
 	if (!cached) return;
-	switch (frame.t) {
-		case "status":
-			if (frame.session) cached.info = frame.session;
-			break;
-		case "footer":
-			cached.footer = frame.footer;
-			break;
-		case "policy":
-			cached.policy = frame.policy;
-			break;
-		case "commands":
-			cached.commands = Array.isArray(frame.commands) ? [...frame.commands] : [];
-			break;
-		case "notice":
-			// A parked tab still reloads for the new assets/nonce, but the row belongs
-			// to the session that is actually on screen.
-			handleNotice(frame, { row: false });
-			break;
-		case "queue":
-		case "queue_state":
-			cached.queue = {
-				steering: Array.isArray(frame.steering) ? [...frame.steering] : [],
-				followUp: Array.isArray(frame.followUp) ? [...frame.followUp] : [],
-			};
-			break;
-		default:
-			break;
+	if (backgroundGap(frame)) {
+		if (frame.t === "opened") {
+			// `/new` moved this Pi id: the warm socket is stale, so drop it and let
+			// activation reconnect through the normal path.
+			closeSession(sessionId);
+			state.sessionCache.delete(sessionId);
+			return;
+		}
+		// The status that leaves idle is the last frame the hub forwards to a
+		// green-parked socket; from here the store is cold and activation resumes.
+		markSessionCold(state.sessionCache, sessionId);
+		return;
 	}
+	if (cached.warm !== true) return;
+	bufferBackgroundFrame(cached, frame);
 }
 
 export function handleFrame(fromSessionId, frame) {

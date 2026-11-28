@@ -58,9 +58,15 @@ export function copySurface(surface) {
 	};
 }
 
-/** Normalise the per-session view snapshot before it goes into the cache. */
+/**
+ * Normalise the per-session view snapshot before it goes into the cache. A
+ * fresh entry starts cold: only an idle park marks it warm (`backgroundStore.js`).
+ */
 export function snapshotSession(view) {
 	return {
+		warm: false,
+		frames: [],
+		bytes: 0,
 		entries: Array.isArray(view?.entries) ? [...view.entries] : [],
 		more: Boolean(view?.more),
 		distance: Number.isFinite(view?.distance) ? view.distance : null,

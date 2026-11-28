@@ -11,6 +11,7 @@ import { applyInfo, renderFooter, resetPeerNotice } from "./sessionView.js";
 import { readingDistance, restoreSession, snapshotSession } from "./sessionCache.js";
 import { restoreSurface, surfaceStatus } from "./surface.js";
 import { closeSession, connect, park, resume, send } from "./transport.js";
+import { isWarm, markSessionWarm, replayBackgroundFrames, takeBackgroundFrames } from "./backgroundStore.js";
 import { lastEntryId } from "./transcriptWindow.js";
 import { updateComposerRefTags } from "./reftagResolve.js";
 import { state } from "./kernel/state.js";
@@ -159,6 +160,16 @@ export function openSession(id) {
 		cursor = cached.lastEntryId ?? lastEntryId(state.entries);
 	} else ui.input.value = "";
 	void updateComposerRefTags();
+	// A green park kept the socket subscription, so the store already holds what
+	// happened while this tab was away: replay the buffered frames through the
+	// normal adapter, then send one `resume` with no cursor. The server answers a
+	// green-parked wake with silence, so the return costs no round trip and no
+	// snapshot. Replaying first means a server that disagrees (it muted in the
+	// race) still delivers its bounded window over a correct base.
+	if (isWarm(cached) && cached.info) {
+		replayBackgroundFrames(id, takeBackgroundFrames(cached));
+		if (resume(id)) return;
+	}
 	// A warm parked socket needs only `resume`; anything else reconnects (or
 	// attaches a stopped/cold session) through the normal path.
 	if (!resume(id, cursor)) connect(id, cursor);
@@ -169,7 +180,12 @@ export function parkCurrentSession() {
 	const id = state.sessionId;
 	if (!id) return;
 	const kind = state.info?.state;
-	if ((kind === "idle" || kind === "busy") && park(id)) return;
+	if ((kind === "idle" || kind === "busy") && park(id)) {
+		// Only an idle park stays subscribed server-side (`src/server.ts`): that is
+		// what makes the per-session store warm, so a return needs no round trip.
+		if (kind === "idle") markSessionWarm(state.sessionCache, id);
+		return;
+	}
 	closeSession(id);
 }
 

@@ -95,6 +95,9 @@ describe("park / resume", () => {
 		const { hub, server } = await boot(paths, {
 			FAKE_PI_ENTRIES: JSON.stringify(entries),
 			FAKE_PI_LEAF: "e2",
+			// Real Pi starts the turn before any delta; the fixture needs to say so or
+			// the hub cannot know the session is yellow when the park lands.
+			FAKE_PI_ON_PROMPT: JSON.stringify([{ type: "agent_start" }]),
 			FAKE_PI_SETTLE: JSON.stringify([messageEnd(444)]),
 			FAKE_PI_SETTLE_DELAY_MS: "150",
 		});
@@ -137,6 +140,97 @@ describe("park / resume", () => {
 			assert.equal(spawnsAfter, spawnsBefore, "resume reuses the attached child");
 			assert.ok(inbox.frames.some((frame) => frame["t"] === "policy"));
 			assert.ok(inbox.frames.some((frame) => frame["t"] === "commands"));
+		} finally {
+			inbox.close();
+			await server.close();
+			await hub.shutdown();
+		}
+	});
+
+	it("keeps a green park subscribed so the client store can apply frames with no resume", async () => {
+		const paths = await fixtureRoot("pixip-park-green-", { logName: "rpc.jsonl" });
+		const entries = [entry("e1", "user", 101)];
+		await writeSession(paths, entries);
+		const { hub, server } = await boot(paths, {
+			FAKE_PI_ENTRIES: JSON.stringify(entries),
+			FAKE_PI_LEAF: "e1",
+		});
+		const inbox = await connect(`${server.url}ws?session=${SESSION_ID}`);
+		try {
+			await waitFor(() => inbox.frames.some((frame) => frame["t"] === "footer"));
+			inbox.send({ t: "park" });
+			await delay(50);
+
+			// A green (idle) park keeps the session subscription: a status change
+			// reaches the parked socket so its per-session store stays current.
+			const before = inbox.frames.length;
+			await hub.setName(SESSION_ID, "green parked", "manual");
+			await waitFor(() => inbox.frames.slice(before).some((frame) => frame["t"] === "status" && frame["session"]));
+
+			// No snapshot is needed to switch back: a cursorless resume is the wake
+			// signal for a green park, and the server answers it with nothing because
+			// the client already applied every frame. The socket accepts commands again.
+			const wakeAt = inbox.frames.length;
+			inbox.send({ t: "resume" });
+			inbox.send({ t: "copy" });
+			await delay(80);
+			const afterWake = inbox.frames.slice(wakeAt);
+			assert.equal(
+				afterWake.some((frame) => frame["t"] === "snapshot"),
+				false,
+				"a green wake requests no snapshot",
+			);
+			assert.equal(
+				afterWake.some((frame) => frame["t"] === "error" && /parked/.test(String(frame["message"]))),
+				false,
+				"the woken socket accepts commands again",
+			);
+		} finally {
+			inbox.close();
+			await server.close();
+			await hub.shutdown();
+		}
+	});
+
+	it("mutes a green park as soon as the session leaves idle", async () => {
+		const paths = await fixtureRoot("pixip-park-mute-", { logName: "rpc.jsonl" });
+		const entries = [entry("e1", "user", 101)];
+		await writeSession(paths, entries);
+		const { hub, server } = await boot(paths, {
+			FAKE_PI_ENTRIES: JSON.stringify(entries),
+			FAKE_PI_LEAF: "e1",
+			FAKE_PI_ON_PROMPT: JSON.stringify([{ type: "agent_start" }]),
+			FAKE_PI_SETTLE: JSON.stringify([messageEnd(555)]),
+			FAKE_PI_SETTLE_DELAY_MS: "300",
+		});
+		const inbox = await connect(`${server.url}ws?session=${SESSION_ID}`);
+		try {
+			await waitFor(() => inbox.frames.some((frame) => frame["t"] === "footer"));
+			inbox.send({ t: "park" });
+			await delay(50);
+
+			// This tab is parked, but another client can still prompt the session.
+			// The busy status is the last frame the parked socket gets, then the
+			// streaming turn stays off the parked phone.
+			await hub.prompt(SESSION_ID, "go");
+			await waitFor(() =>
+				inbox.frames.some(
+					(frame) => frame["t"] === "status" && (frame["session"] as { state?: string })?.state === "busy",
+				),
+			);
+			await delay(450);
+			assert.equal(
+				inbox.frames.some(
+					(frame) =>
+						frame["t"] === "event" &&
+						(frame["ev"] as { type?: string })?.type === "message_end" &&
+						String(
+							(frame["ev"] as { message?: { content?: Array<{ text?: string }> } })?.message?.content?.[0]?.text,
+						) === "late",
+				),
+				false,
+				"a streamed turn never reaches a parked socket",
+			);
 		} finally {
 			inbox.close();
 			await server.close();
