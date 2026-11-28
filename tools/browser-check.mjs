@@ -112,7 +112,7 @@ async function bootFixture() {
 	await run("git", ["-C", repo, "add", "file.txt"], { env: gitEnv });
 	await run("git", ["-C", repo, "commit", "-m", "init"], { env: gitEnv });
 
-	const hub = hubFor(paths, {}, { FAKE_PI_ENTRIES: JSON.stringify(entries), FAKE_PI_COMPACTION_DURATION_MS: "600" });
+	const hub = hubFor(paths, {}, { FAKE_PI_ENTRIES: JSON.stringify(entries), FAKE_PI_COMPACTION_DURATION_MS: "1200" });
 	const server = await startServer({
 		host: "127.0.0.1",
 		port: 0,
@@ -1074,7 +1074,13 @@ async function transcriptDistance(page) {
 	});
 }
 
-async function runCompactionFlow(page, base, sessionId) {
+async function clickCompactionControl(page, selector) {
+	// A toast can sit over the row; a DOM click still exercises the delegated
+	// handler without depending on hit-testing the overlay.
+	await page.evaluate((target) => document.querySelector(`#log ${target}`)?.click(), selector);
+}
+
+async function runCompactionFlow(page, base, sessionId, hub) {
 	await page.goto(`${base}?flow=compaction#s=${sessionId}`, {
 		waitUntil: "domcontentloaded",
 		timeout: FLOW_TIMEOUT,
@@ -1086,6 +1092,11 @@ async function runCompactionFlow(page, base, sessionId) {
 		timeout: FLOW_TIMEOUT,
 	});
 	assert.equal(await page.$eval("#input", (element) => element.disabled), true, "composer locks while compacting");
+	assert.equal(
+		await page.$eval("#log .compaction-cancel", (element) => element.textContent),
+		"cancel",
+		"manual compaction offers a plain cancel",
+	);
 	await page.waitForFunction(() => Boolean(document.querySelector("#log details.compact-boundary")), {
 		timeout: FLOW_TIMEOUT,
 	});
@@ -1103,6 +1114,50 @@ async function runCompactionFlow(page, base, sessionId) {
 		() => [...document.querySelectorAll("#log details.compact-boundary .meta-body")].at(-1)?.textContent ?? "",
 	);
 	assert.equal(body, "compacted");
+
+	// Cancelling a manual compaction: one tap sends abort, nothing is written.
+	const boundaries = await page.$$eval("#log details.compact-boundary", (nodes) => nodes.length);
+	await page.type("#input", "/compact keep the API notes");
+	await page.click("#send");
+	await page.waitForSelector("#log .compaction-cancel", { timeout: FLOW_TIMEOUT });
+	await clickCompactionControl(page, ".compaction-cancel");
+	await page.waitForFunction(() => !document.querySelector("#log .compaction-indicator"), {
+		timeout: FLOW_TIMEOUT,
+	});
+	assert.equal(await page.$eval("#input", (element) => !element.disabled), true, "cancel restores the composer");
+	assert.equal(
+		await page.$$eval("#log details.compact-boundary", (nodes) => nodes.length),
+		boundaries,
+		"a cancelled compaction writes no boundary",
+	);
+
+	// An automatic compaction also ends the turn, so its control confirms first.
+	await inject(hub, sessionId, { type: "compaction_start", reason: "threshold" });
+	await page.waitForSelector("#log .compaction-cancel", { timeout: FLOW_TIMEOUT });
+	assert.equal(
+		await page.$eval("#log .compaction-cancel", (element) => element.textContent),
+		"cancel compaction and stop turn",
+		"automatic compaction spells out the turn abort",
+	);
+	await clickCompactionControl(page, ".compaction-cancel");
+	await page.waitForSelector("#log .compaction-cancel-confirm", { timeout: FLOW_TIMEOUT });
+	assert.equal(await page.$("#log .compaction-cancel"), null, "the first tap only asks");
+	await clickCompactionControl(page, ".compaction-cancel-dismiss");
+	await page.waitForSelector("#log .compaction-cancel", { timeout: FLOW_TIMEOUT });
+	assert.equal(await page.$("#log .compaction-cancel-confirm"), null, "keep compacting backs out of the confirm");
+	await clickCompactionControl(page, ".compaction-cancel");
+	await page.waitForSelector("#log .compaction-cancel-confirm", { timeout: FLOW_TIMEOUT });
+	await clickCompactionControl(page, ".compaction-cancel-confirm");
+	await inject(hub, sessionId, { type: "compaction_end", reason: "threshold", aborted: true });
+	await page.waitForFunction(() => !document.querySelector("#log .compaction-indicator"), {
+		timeout: FLOW_TIMEOUT,
+	});
+	assert.equal(await page.$eval("#input", (element) => !element.disabled), true, "auto cancel restores the composer");
+	assert.equal(
+		await page.$$eval("#log details.compact-boundary", (nodes) => nodes.length),
+		boundaries,
+		"a cancelled auto compaction writes no boundary",
+	);
 	await checkNoOverflow(page, "compaction");
 }
 
@@ -1496,7 +1551,7 @@ async function runViewport(browser, base, fixture, viewport) {
 		await runSelectFlow(page, base, fixture.sessionId, fixture.hub, fixture.paths);
 		await runPanelFlow(page, base, fixture.sessionId);
 		await runHistoryFlow(page, base, fixture.sessionId);
-		await runCompactionFlow(page, base, fixture.sessionId);
+		await runCompactionFlow(page, base, fixture.sessionId, fixture.hub);
 		await runParkFlow(page, base, fixture.sessionId);
 		await delay(50);
 		assert.deepEqual(problems, [], `${viewport.width}px browser problems`);

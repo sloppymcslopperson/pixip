@@ -7,6 +7,8 @@ import {
 	bashCardHtml,
 	bashStartCard,
 	compactionBoundaryLabel,
+	compactionCancelLabel,
+	compactionCancelNeedsConfirm,
 	compactionStatusText,
 	escapeHtml,
 	formatDuration,
@@ -432,6 +434,15 @@ describe("compaction", () => {
 	it("describes the running phase, elapsed time and a kept draft", () => {
 		assert.equal(compactionStatusText("manual", 3_000), "compacting context (manual)… 3s");
 		assert.equal(compactionStatusText("threshold", 61_000, true), "compacting context (threshold)… 1m 1s · draft kept");
+	});
+
+	it("names the cancel action by what cancelling actually does", () => {
+		assert.equal(compactionCancelLabel("manual"), "cancel");
+		assert.equal(compactionCancelLabel("threshold"), "cancel compaction and stop turn");
+		assert.equal(compactionCancelLabel("overflow"), "cancel compaction and stop turn");
+		assert.equal(compactionCancelNeedsConfirm("manual"), false);
+		assert.equal(compactionCancelNeedsConfirm("threshold"), true);
+		assert.equal(compactionCancelNeedsConfirm("overflow"), true);
 	});
 
 	it("labels the boundary with tokens, duration and clock time", () => {

@@ -69,8 +69,35 @@ export function hideThinkingIndicator() {
 	ui.log.querySelector(LIVE_THINKING_SELECTOR)?.remove();
 }
 
+/** The cancel buttons live inside the row so the action stays next to its status. */
+function compactionControl({ label, confirm }) {
+	const holder = document.createElement("div");
+	holder.className = "compaction-control";
+	if (confirm) {
+		const note = document.createElement("span");
+		note.className = "compaction-confirm";
+		note.textContent = "cancelling also stops the running turn.";
+		const stop = document.createElement("button");
+		stop.type = "button";
+		stop.className = "compaction-cancel-confirm";
+		stop.textContent = "stop turn";
+		const back = document.createElement("button");
+		back.type = "button";
+		back.className = "compaction-cancel-dismiss";
+		back.textContent = "keep compacting";
+		holder.append(note, stop, back);
+		return holder;
+	}
+	const cancel = document.createElement("button");
+	cancel.type = "button";
+	cancel.className = "compaction-cancel";
+	cancel.textContent = label;
+	holder.append(cancel);
+	return holder;
+}
+
 /** Persistent progress for compaction, separate from the turn's thinking row. */
-export function showCompactionIndicator(text) {
+export function showCompactionIndicator(text, control) {
 	if (ui.session.hidden) return;
 	let section = ui.log.querySelector(".compaction-indicator");
 	if (!section) {
@@ -79,12 +106,16 @@ export function showCompactionIndicator(text) {
 		ui.log.append(section);
 		scheduleScroll();
 	}
-	section.textContent = text;
+	const status = document.createElement("span");
+	status.className = "compaction-status";
+	status.textContent = text;
+	section.replaceChildren(status);
+	if (control) section.append(compactionControl(control));
 }
 
 export function updateCompactionIndicator(text) {
-	const section = ui.log.querySelector(".compaction-indicator");
-	if (section) section.textContent = text;
+	const status = ui.log.querySelector(".compaction-indicator .compaction-status");
+	if (status) status.textContent = text;
 }
 
 export function hideCompactionIndicator() {

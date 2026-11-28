@@ -308,6 +308,42 @@ button.agent-sender:focus-visible {
 	border-left-color: var(--warn);
 	color: var(--fg-dim);
 	font-variant-numeric: tabular-nums;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 10px;
+}
+.compaction-status {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.compaction-control {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 8px;
+}
+.compaction-control button {
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--bg-soft);
+	color: var(--fg-dim);
+	font-size: 0.8em;
+	line-height: 1.5;
+	padding: 2px 10px;
+	cursor: pointer;
+}
+.compaction-control button:hover,
+.compaction-control button:focus-visible {
+	border-color: var(--accent);
+	color: var(--fg);
+}
+.compaction-control .compaction-cancel-confirm {
+	border-color: var(--warn);
+	color: var(--warn);
+}
+.compaction-confirm {
+	color: var(--warn);
 }
 /* Full history is kept; the boundary is a collapsed marker in the timeline. */
 details.compact-boundary {

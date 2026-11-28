@@ -109,6 +109,9 @@ const ok = (id, command, data) => send({ type: "response", id, command, success:
 const fail = (id, command, error) => send({ type: "response", id, command, success: false, error });
 
 let duringSent = false;
+// A delayed compaction keeps its command id so `abort` can cancel it and answer
+// the still-pending `compact` the way Pi does (an error response, no boundary).
+let pendingCompaction = null;
 
 function handle(line) {
 	let command;
@@ -287,7 +290,7 @@ function handle(line) {
 				if (env.FAKE_PI_COMPACTION !== "0") {
 					send({ type: "compaction_start", reason: "manual" });
 					if (durationMs > 0) {
-						setTimeout(finish, durationMs);
+						pendingCompaction = { id: command.id, timer: setTimeout(finish, durationMs) };
 						return;
 					}
 				}
@@ -298,6 +301,17 @@ function handle(line) {
 				return;
 			}
 			return compaction();
+		}
+		case "abort": {
+			logRecord({ type: "abort" });
+			if (pendingCompaction) {
+				clearTimeout(pendingCompaction.timer);
+				const { id } = pendingCompaction;
+				pendingCompaction = null;
+				send({ type: "compaction_end", reason: "manual", aborted: true, result: undefined });
+				return fail(id, "compact", "Compaction cancelled");
+			}
+			return ok(command.id, "abort", {});
 		}
 		case "prompt": {
 			logRecord({

@@ -1,6 +1,6 @@
 # Session control
 
-Session control is everything that changes what a session *is* rather than how its transcript reads: which model and thinking level it uses, the name it carries, and the Pi session id it points at. The footer is the always-visible instrument panel for those facts, and one tap on it opens the only per-session picker. Renaming, titling, tree/fork/clone/import/export, copy and compaction are the operations that move identity, history or context; new and resume move the user between sessions.
+Session control is everything that changes what a session _is_ rather than how its transcript reads: which model and thinking level it uses, the name it carries, and the Pi session id it points at. The footer is the always-visible instrument panel for those facts, and one tap on it opens the only per-session picker. Renaming, titling, tree/fork/clone/import/export, copy and compaction are the operations that move identity, history or context; new and resume move the user between sessions.
 
 ## Contents
 
@@ -95,7 +95,7 @@ On success the client requests a replacement snapshot. Old windows are dropped a
 
 Automatic compaction shows `(auto)` in the footer; the agent may compact mid-turn, and the same refresh applies with no request. The replacement frame invalidates pre-compaction windows, so old and new context never mix.
 
-Cancelling a running compaction is **not shipped**. The `abort` frame exists and Pi supports aborting, but no client control sends it, so the only exit is waiting or stopping. `10-cancel-compaction` records the desired state: a cancel control on the status block; manual idle compaction returns to the unchanged transcript as though `/compact` was never called, while threshold/overflow cancellation also aborts the turn (Pi has no compaction-only verb) and must say so. Until it lands, no cancel affordance is described here.
+Cancelling a running compaction is shipped through the existing `abort` frame: the status block carries a cancel control. Manual idle compaction cancels immediately and returns to the unchanged transcript as though `/compact` was never called, with the composer and draft restored. Threshold/overflow compaction also aborts the running turn (Pi has no compaction-only verb), so its control reads `cancel compaction and stop turn` and asks once more before taking the turn; `keep compacting` backs out. A cancelled compaction writes no boundary, adds no history and sends no `resnapshot`.
 
 ## What a control changes
 
@@ -272,7 +272,7 @@ A **transform** (`/compact`) rewrites the working context and paints a boundary 
   <text x="380" y="296" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">while running: persistent row + elapsed, composer locked,</text>
   <text x="380" y="310" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">draft kept. success → replace snapshot + footer refresh;</text>
   <text x="380" y="324" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">failure/cancel → toast, no boundary, unchanged history.</text>
-  <text x="380" y="344" font-family="ui-monospace, monospace" font-size="8" fill="#f7768e">no cancel control yet · open 10-cancel-compaction</text>
+  <text x="380" y="344" font-family="ui-monospace, monospace" font-size="8" fill="#f7768e">cancel control on the running compaction row · auto also stops the turn</text>
 </svg>
 ```
 
@@ -298,7 +298,7 @@ Model and thinking are real RPC; `_query` frames resolve server-side with the sa
 
 `exportHtml` asks Pi for `export_html` into `<data-dir>/exports/<slug>-<8-char-id>.html` and caches it; `exportedHtml` regenerates on a miss. `GET /api/sessions/:id/export.html` serves that file, `export.jsonl` serves `sessionFile(id)`, both as `attachment` with `no-store`.
 
-`compact` sends RPC `compact` with `customInstructions` and no timeout, then the footer. Compaction events are forwarded verbatim; `src/client/compaction.js` holds the progress timer and the estimate carried until the replacement snapshot. `compaction_end`, including automatic threshold/overflow, calls `scheduleFooter`. A successful flow sends `resnapshot`; `replace: true` drops pre-compaction windows, and `state.compactionMeta` attaches to the `compaction` entry. `abort` exists on the wire but no compaction control sends it.
+`compact` sends RPC `compact` with `customInstructions` and no timeout, then the footer. Compaction events are forwarded verbatim; `src/client/compaction.js` holds the progress timer, the cancel control and the estimate carried until the replacement snapshot. Cancelling sends the existing `abort` frame with no new frame or version bump; a manual compaction is idle so one tap is enough, while threshold/overflow asks once because abort also ends the turn. `compaction_end`, including automatic threshold/overflow, calls `scheduleFooter`. A successful flow sends `resnapshot`; `replace: true` drops pre-compaction windows, and `state.compactionMeta` attaches to the `compaction` entry. An aborted flow only toasts `compaction cancelled` and leaves history and the composer unchanged.
 
 ### Client state
 
@@ -310,4 +310,4 @@ The dashboard owns discovery, grouping, stop/wake entry points, archive and tras
 
 ## Sources
 
-`src/client/footer.js`, `sessionInfo.js`, `tree.js`, `sheets.js`, `composer.js`, `commands.js`, `compaction.js`, `sessionEffects.js`, `sessionPlan.js`, `sessionView.js`, `clipboard.js`, `frames.js`, `src/titles.ts`, `src/commands.ts`, `src/hubSession.ts`, `src/hubLive.ts`, `src/hubControl.ts`, `src/wire.ts`, `src/server.ts` (export route), `test/footer.test.js`, `test/titles.test.ts`, `test/tree.test.js`, `test/commands.test.js`, `README.md` (what works), `docs/TUI-parity.md`, `ARCHITECTURE.md` (status line and session controls, built-in slash commands, sessions and naming), `fit/open/10-cancel-compaction.md`, and `fit/open/06-archive-session-identity.md`.
+`src/client/footer.js`, `sessionInfo.js`, `tree.js`, `sheets.js`, `composer.js`, `commands.js`, `compaction.js`, `sessionEffects.js`, `sessionPlan.js`, `sessionView.js`, `clipboard.js`, `frames.js`, `src/titles.ts`, `src/commands.ts`, `src/hubSession.ts`, `src/hubLive.ts`, `src/hubControl.ts`, `src/wire.ts`, `src/server.ts` (export route), `test/footer.test.js`, `test/titles.test.ts`, `test/tree.test.js`, `test/commands.test.js`, `README.md` (what works), `docs/TUI-parity.md`, `ARCHITECTURE.md` (status line and session controls, built-in slash commands, sessions and naming), `fit/closed/10-cancel-compaction.md`, and `fit/open/06-archive-session-identity.md`.
