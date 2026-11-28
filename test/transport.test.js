@@ -110,12 +110,36 @@ describe("keyed transport", () => {
 
 	it("evicts a parked socket that drops without reconnecting", () => {
 		const closes = [];
-		configureTransport({ onClose: (id) => closes.push(id) });
+		const gaps = [];
+		configureTransport({ onClose: (id) => closes.push(id), onGap: (id) => gaps.push(id) });
 		const ws = open("s1");
 		park("s1");
 		ws.drop();
 		assert.deepEqual(closes, []);
+		assert.deepEqual(gaps, ["s1"], "a dead background socket makes its store cold");
 		assert.deepEqual(connectionState(), { active: null, connections: [], parked: [] });
+	});
+
+	it("reports a gap when the parked pool evicts a socket", () => {
+		const gaps = [];
+		configureTransport({ onGap: (id) => gaps.push(id) });
+		open("a");
+		park("a");
+		open("b");
+		park("b");
+		open("c");
+		park("c");
+		assert.deepEqual(gaps, ["a"]);
+	});
+
+	it("wakes a green park with a cursorless resume, which is the zero-round-trip path", () => {
+		const ws = open("s1");
+		park("s1");
+		assert.equal(resume("s1"), true);
+		assert.deepEqual(ws.sent, [{ t: "park" }, { t: "resume" }]);
+		assert.deepEqual(connectionState(), { active: "s1", connections: ["s1"], parked: [] });
+		send({ t: "prompt", text: "go" });
+		assert.deepEqual(ws.sent.at(-1), { t: "prompt", text: "go" });
 	});
 
 	it("only the active socket reports a transport close", () => {

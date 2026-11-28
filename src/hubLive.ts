@@ -706,6 +706,16 @@ export function toolFrames(this: any, id: string): string[] {
 	return live?.runningTools ? [...live.runningTools.values()] : [];
 }
 
+/**
+ * Live state for an attached session, or null when there is no child. A pure
+ * in-memory lookup: the server uses it to decide whether a parked socket keeps
+ * its event subscription (`idle` only) and to mute one that just went busy.
+ */
+export function liveState(this: any, id: string): SessionInfo["state"] | null {
+	const live = this.live.get(id) ?? [...this.live.values()].find((entry: LiveSession) => entry.info.logicalId === id);
+	return live?.info.state ?? null;
+}
+
 /** Current live thinking state for a reattaching client, or null before any turn. */
 export function liveThinking(this: any, id: string): LiveThinkingSnapshot | null {
 	const live = this.live.get(id);

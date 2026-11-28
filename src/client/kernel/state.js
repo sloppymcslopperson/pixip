@@ -56,6 +56,10 @@ export const state = {
 	quitting: false,
 	bash: new Map(), // bash id -> optimistic card, matched by event id
 	entries: [], // what the client currently knows, oldest first
+	// Transcript frames painted from live events on top of `entries` (the live
+	// turn is not in `entries` until Pi flushes it to the JSONL). Kept so a warm
+	// return can rebuild the pane from the cache; bounded and reset by a snapshot.
+	liveLog: { frames: [], bytes: 0, overflow: false },
 	more: false, // older entries exist before entries[0]
 	loadingEarlier: false,
 	compacting: null, // { reason, startedAt } while Pi reports compaction_start

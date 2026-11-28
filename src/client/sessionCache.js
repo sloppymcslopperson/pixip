@@ -1,6 +1,7 @@
 // Bounded in-page cache for recently viewed sessions. Keeping the last window
 // plus the reading distance lets a route change repaint before the socket
 // snapshot arrives. Pure so node --test can cover the eviction rules.
+import { copyFrameLog } from "./backgroundStore.js";
 
 export function createSessionCache(limit = 8) {
 	const max = Math.max(1, Math.floor(Number(limit) || 1));
@@ -58,9 +59,18 @@ export function copySurface(surface) {
 	};
 }
 
-/** Normalise the per-session view snapshot before it goes into the cache. */
+/**
+ * Normalise the per-session view snapshot before it goes into the cache. A
+ * fresh entry starts cold: only an idle park marks it warm (`backgroundStore.js`).
+ * `tail` is the live transcript frames the entries window cannot carry (the live
+ * turn is painted from events), so a warm return can rebuild the pane.
+ */
 export function snapshotSession(view) {
 	return {
+		warm: false,
+		frames: [],
+		bytes: 0,
+		tail: copyFrameLog(view?.tail),
 		entries: Array.isArray(view?.entries) ? [...view.entries] : [],
 		more: Boolean(view?.more),
 		distance: Number.isFinite(view?.distance) ? view.distance : null,

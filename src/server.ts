@@ -808,18 +808,31 @@ async function handleSocket(
 	}
 
 	const sessionKey = sessionId;
-	// A session socket can be parked: the WebSocket stays open, but its session
-	// subscription and list watcher are removed so a busy session sends nothing.
-	let sessionSubs: Array<() => void> = [];
+	// A session socket can be parked. A busy/yellow session drops its session
+	// subscription and list watcher entirely so a streaming turn sends nothing to
+	// a parked phone. A green (`idle`) session keeps the session subscription so
+	// the client's per-session store can apply the rare small frames and switch
+	// back with no resume round trip; only the list watcher is dropped.
+	let eventSubs: Array<() => void> = [];
+	let watchSubs: Array<() => void> = [];
 	let parked = false;
+	let greenParked = false;
 	let closed = false;
 	let generation = 0;
 	// The socket starts on the URL's id; an index-only session reattaches under a
 	// fresh Pi id, and every later command must follow that id instead.
 	const active: { id: string | null } = { id: sessionKey };
+	const clearEvents = () => {
+		for (const unsubscribe of eventSubs) unsubscribe();
+		eventSubs = [];
+	};
+	const clearWatch = () => {
+		for (const unsubscribe of watchSubs) unsubscribe();
+		watchSubs = [];
+	};
 	const clearSubs = () => {
-		for (const unsubscribe of sessionSubs) unsubscribe();
-		sessionSubs = [];
+		clearEvents();
+		clearWatch();
 	};
 	// A `/new` in any tab re-keys the session; even a parked socket keeps this
 	// listener so it can tell the client to invalidate and reconnect.
@@ -838,6 +851,7 @@ async function handleSocket(
 	/** Attach (or re-attach) and send the snapshot; `wake` is a park resume. */
 	async function attach(since: string | undefined, resuming: boolean, notifyOpened: boolean): Promise<void> {
 		const gen = ++generation;
+		greenParked = false;
 		clearSubs();
 		try {
 			const cursor = typeof since === "string" && since.length > 0 ? since : undefined;
@@ -880,8 +894,21 @@ async function handleSocket(
 			let bytes = 0;
 			let overflowed = false;
 			let buffering = true;
-			sessionSubs.push(
+			eventSubs.push(
 				hub.subscribe(info.id, (frame, key, seq) => {
+					if (greenParked) {
+						// Parked green: keep forwarding, then stop once the frame that leaves
+						// idle arrives. That status frame is what tells the client its store is
+						// cold, so activation falls back to the resume delta instead of a stale
+						// paint. A socket the user already woke keeps its subscription and sees
+						// the turn normally.
+						send(frame);
+						if (hub.liveState(info.id) !== "idle") {
+							greenParked = false;
+							if (parked) clearEvents();
+						}
+						return;
+					}
 					if (!key || !buffering) {
 						send(frame);
 						return;
@@ -897,7 +924,7 @@ async function handleSocket(
 					}
 				}),
 			);
-			sessionSubs.push(hub.watch((frame) => send(frame)));
+			watchSubs.push(hub.watch((frame) => send(frame)));
 
 			let resumeFrom = cursor ?? (hasBase ? (base?.leafId ?? undefined) : undefined);
 			const piWindow = !cursor && !hasBase;
@@ -999,15 +1026,33 @@ async function handleSocket(
 		}
 		if (message["t"] === "park") {
 			if (closed || parked) return;
+			// Green sessions keep their session subscription (see the park comment
+			// above); the list watcher is dropped either way. The socket is still
+			// parked: only a `resume` wake makes it command-capable again.
+			const green = hub.liveState(active.id ?? sessionKey) === "idle";
+			clearWatch();
 			parked = true;
+			if (green) {
+				greenParked = true;
+				return;
+			}
 			generation += 1;
-			clearSubs();
+			clearEvents();
 			return;
 		}
 		if (message["t"] === "resume") {
 			if (closed) return;
+			const since = typeof message["since"] === "string" ? message["since"] : undefined;
+			if (greenParked && !since) {
+				// Warm wake: the subscription was never dropped and the client already
+				// applied every frame to its store, so there is nothing to replay and no
+				// snapshot to request. This is the zero-round-trip return.
+				greenParked = false;
+				parked = false;
+				return;
+			}
 			parked = false;
-			void attach(typeof message["since"] === "string" ? message["since"] : undefined, true, false);
+			void attach(since, true, false);
 			return;
 		}
 		if (parked) {

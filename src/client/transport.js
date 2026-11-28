@@ -15,6 +15,7 @@ export const PARKED_LIMIT = 2;
 
 let onFrame = () => {};
 let onClose = () => {};
+let onGap = () => {};
 
 /** key -> { key, sessionId, ws, parked } */
 const connections = new Map();
@@ -69,6 +70,9 @@ function evictParked() {
 			parked.shift();
 			continue;
 		}
+		// An evicted parked socket loses its event stream: the client's background
+		// store is now cold and activation must resume from the durable cursor.
+		onGap(conn.sessionId);
 		closeConnection(conn);
 	}
 }
@@ -76,6 +80,7 @@ function evictParked() {
 export function configureTransport(handlers) {
 	onFrame = typeof handlers?.onFrame === "function" ? handlers.onFrame : () => {};
 	onClose = typeof handlers?.onClose === "function" ? handlers.onClose : () => {};
+	onGap = typeof handlers?.onGap === "function" ? handlers.onGap : () => {};
 }
 
 export function socketUrl(sessionId, cursor = null) {
@@ -125,8 +130,11 @@ export function connect(sessionId, cursor = null) {
 		connections.delete(key);
 		removeParked(key);
 		// A parked socket that dies is evicted silently; only the active socket
-		// owns the reconnect/backoff path.
-		if (conn.parked || activeKey !== key) return;
+		// owns the reconnect/backoff path. Its background store must go cold.
+		if (conn.parked || activeKey !== key) {
+			onGap(conn.sessionId);
+			return;
+		}
 		setActive(null);
 		// A dropped socket does not kill the child, but this page no longer tracks
 		// the card or the one-at-a-time guard; the snapshot restores the transcript.
