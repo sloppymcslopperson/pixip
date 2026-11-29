@@ -126,6 +126,10 @@ interface PendingUiRequest {
 	request: Record<string, unknown>;
 	raw: string;
 	startedAt: number;
+	/** ISO arrival time, kept in the persisted record. */
+	arrivedAt: string;
+	/** Latest unsent panel draft the browser reported (or that was shelved). */
+	draft?: unknown;
 	timer?: NodeJS.Timeout;
 	moreTimer?: NodeJS.Timeout;
 }
@@ -143,6 +147,8 @@ interface LiveSession {
 	addonUi?: AddonUiCache;
 	/** Unanswered select/confirm/input/editor/panel requests, replayed on reattach. */
 	pendingUi?: Map<string, PendingUiRequest>;
+	/** Request ids answered or cancelled on this child; a late timeout must not re-add them. */
+	resolvedUi?: Set<string>;
 	/** Raw `tool_execution_start` frames for tools with no `end` yet, replayed on attach. */
 	runningTools?: Map<string, string>;
 	/** A timeout prompt is waiting for the agent's YES/NO reply. */
@@ -827,8 +833,13 @@ export class Hub {
 	}
 
 	/** Answer an extension dialog (`ctx.ui.confirm` and friends) from the phone. */
-	uiResponse(id: string, requestId: string, fields: Record<string, unknown>): void {
-		hubSession.uiResponse.apply(this, arguments as any);
+	uiResponse(id: string, requestId: string, fields: Record<string, unknown>): Promise<void> {
+		return hubSession.uiResponse.apply(this, arguments as any);
+	}
+
+	/** Keep an in-progress panel draft with the persisted pending request. */
+	uiDraft(id: string, requestId: string, draft: unknown): void {
+		hubLive.uiDraft.apply(this, arguments as any);
 	}
 
 	/**
@@ -901,6 +912,10 @@ export class Hub {
 
 	private armPendingUiTimers(live: LiveSession): void {
 		hubLive.armPendingUiTimers.apply(this, arguments as any);
+	}
+
+	private persistLiveUi(live: LiveSession, pending: PendingUiRequest): void {
+		hubLive.persistLiveUi.apply(this, arguments as any);
 	}
 
 	private armPendingUiTimer(live: LiveSession, pending: PendingUiRequest): void {

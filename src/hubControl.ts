@@ -92,6 +92,8 @@ interface PendingUiRequest {
 	request: Record<string, unknown>;
 	raw: string;
 	startedAt: number;
+	arrivedAt: string;
+	draft?: unknown;
 	timer?: NodeJS.Timeout;
 }
 

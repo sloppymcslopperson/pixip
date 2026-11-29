@@ -1391,7 +1391,12 @@ async function handleCommand(
 				for (const key of ["value", "confirmed", "cancelled"]) {
 					if (key in message) fields[key] = message[key];
 				}
-				hub.uiResponse(sessionId, requestId, fields);
+				await hub.uiResponse(sessionId, requestId, fields);
+				break;
+			}
+			case "ui_draft": {
+				const requestId = String(message["id"] ?? "");
+				hub.uiDraft(sessionId, requestId, message["draft"]);
 				break;
 			}
 			case "ui_more_time": {

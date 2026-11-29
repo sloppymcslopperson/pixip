@@ -35,6 +35,7 @@ import {
 	readPendingReasks,
 	reaskPrompt,
 	removePendingReask,
+	setPendingReaskDraft,
 	timeoutQuestionPrompt,
 	type PendingUiRecord,
 } from "./pendingReask.ts";
@@ -137,6 +138,8 @@ interface PendingUiRequest {
 	request: Record<string, unknown>;
 	raw: string;
 	startedAt: number;
+	arrivedAt: string;
+	draft?: unknown;
 	timer?: NodeJS.Timeout;
 	moreTimer?: NodeJS.Timeout;
 }
@@ -154,6 +157,8 @@ interface LiveSession {
 	addonUi?: AddonUiCache;
 	/** Unanswered select/confirm/input/editor/panel requests, replayed on reattach. */
 	pendingUi?: Map<string, PendingUiRequest>;
+	/** Request ids answered or cancelled on this child; a late timeout must not re-add them. */
+	resolvedUi?: Set<string>;
 	/**
 	 * Raw `tool_execution_start` frames for calls with no `end` yet, keyed by
 	 * `toolCallId` in start order. A client that attaches mid-tool never saw the
@@ -1136,10 +1141,70 @@ export function cacheBlockingUi(
 		request: parsed,
 		raw,
 		startedAt: Date.now(),
+		arrivedAt: new Date().toISOString(),
 	};
 	live.pendingUi.set(id, pending);
 	this.armPendingUiTimer(live, pending);
+	// Persist immediately so a hard restart can still offer the question. The
+	// write is fire-and-forget: it must not delay the frame or the first paint.
+	this.persistLiveUi(live, pending);
 	void this.refreshAwaitingUser(live);
+}
+
+/**
+ * The on-disk `live` record for one unanswered request. Kept in the existing
+ * pending-ui array so the timeout path can replace the same id in place.
+ */
+function liveUiRecord(live: LiveSession, pending: PendingUiRequest): PendingUiRecord {
+	return {
+		id: String(pending.request.id ?? ""),
+		method: pending.method,
+		state: "live",
+		sessionId: live.info.id,
+		...(live.info.logicalId ? { logicalId: live.info.logicalId } : {}),
+		cwd: live.info.cwd,
+		request: pending.request,
+		...(pending.draft !== undefined ? { draft: pending.draft } : {}),
+		raw: pending.raw,
+		startedAt: pending.arrivedAt,
+	};
+}
+
+/** Bound for an in-progress panel draft; a huge draft must not bloat the record. */
+export const MAX_UI_DRAFT_CHARS = 256_000;
+
+/** Write (or refresh) the `live` record for a request that is still unanswered. */
+export function persistLiveUi(this: any, live: LiveSession, pending: PendingUiRequest): void {
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	const id = String(pending.request.id ?? "");
+	void addPendingReask(this.pendingWrites, dataDir, pendingUiKey(live.info), liveUiRecord(live, pending)).catch(
+		(error: unknown) => {
+			this.options.log(`ui request ${id} could not be persisted: ${(error as Error).message}`);
+		},
+	);
+}
+
+/**
+ * Keep a browser-reported panel draft on the live request and its record. Only
+ * an existing record is updated, so a draft arriving after an answer cannot
+ * bring the request back.
+ */
+export function uiDraft(this: any, id: string, requestId: string, draft: unknown): void {
+	const live = this.live.get(id) ?? [...this.live.values()].find((entry: LiveSession) => entry.info.logicalId === id);
+	const pending = live?.pendingUi?.get(requestId);
+	if (!live || !pending) return;
+	try {
+		if (JSON.stringify(draft ?? null).length > MAX_UI_DRAFT_CHARS) return;
+	} catch {
+		return;
+	}
+	pending.draft = draft;
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	void setPendingReaskDraft(this.pendingWrites, dataDir, pendingUiKey(live.info), requestId, draft).catch(
+		(error: unknown) => {
+			this.options.log(`ui request ${requestId} draft could not be persisted: ${(error as Error).message}`);
+		},
+	);
 }
 
 export function armPendingUiTimers(this: any, live: LiveSession): void {
@@ -1202,6 +1267,8 @@ export function finishMoreTime(
 	if (live.pendingUi?.get(String(pending.request.id ?? "")) !== pending) return;
 	if (more) {
 		pending.startedAt = Date.now();
+		pending.arrivedAt = new Date().toISOString();
+		this.persistLiveUi(live, pending);
 		this.armPendingUiTimer(live, pending);
 		this.options.log(`ui request ${String(pending.request.id ?? "")} given more time`);
 		return;
@@ -1218,20 +1285,35 @@ export async function expirePendingUi(
 	attached: boolean,
 	draft?: unknown,
 ): Promise<void> {
+	const id = String(pending.request.id ?? "");
+	// The user answered between the timer firing and this call: the record is
+	// already gone and a timed-out copy would resurrect an answered request.
+	if (live.resolvedUi?.has(id)) return;
 	const record: PendingUiRecord = {
-		id: String(pending.request.id ?? ""),
+		id,
 		method: pending.method,
+		state: "timedOut",
 		sessionId: live.info.id,
 		...(live.info.logicalId ? { logicalId: live.info.logicalId } : {}),
 		cwd: live.info.cwd,
 		request: pending.request,
-		...(draft !== undefined ? { draft } : {}),
+		...(draft !== undefined ? { draft } : pending.draft !== undefined ? { draft: pending.draft } : {}),
 		raw: pending.raw,
+		startedAt: pending.arrivedAt,
 		timedOutAt: new Date().toISOString(),
 		timeoutMs,
 		attached,
 	};
 	this.options.log(`ui request ${record.id} timed out after ${timeoutMs}ms; cancelling it so pi can settle`);
+	// Replace the live record before asking the agent: a crash during the YES/NO
+	// window must still recover the question as a re-ask.
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	try {
+		await addPendingReask(this.pendingWrites, dataDir, pendingUiKey(live.info), record);
+	} catch (error) {
+		this.options.log(`ui request ${record.id} timeout record failed: ${(error as Error).message}`);
+	}
+	if (live.resolvedUi?.has(record.id)) return;
 	this.broadcast(live, frameUiTimeout(record.id));
 	try {
 		live.proc.send({ type: "extension_ui_response", id: record.id, cancelled: true });
@@ -1266,14 +1348,27 @@ export function noteReaskReply(this: any, live: LiveSession, message: unknown): 
 export async function finishReaskAsk(this: any, live: LiveSession, ask: ReaskAsk, accepted: boolean): Promise<void> {
 	if (live.reaskAsk !== ask) return;
 	this.clearReaskAsk(live);
-	if (!accepted) {
-		this.options.log(`ui request ${ask.record.id} will not be re-offered on resume`);
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	const key = pendingUiKey(live.info);
+	if (live.resolvedUi?.has(ask.record.id)) {
+		// The user answered while the timeout question was pending. The answer path
+		// already removed the record; re-adding it here would resurrect it.
+		this.options.log(`ui request ${ask.record.id} was answered; no re-ask recorded`);
 		void this.refreshAwaitingUser(live);
 		return;
 	}
-	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	if (!accepted) {
+		this.options.log(`ui request ${ask.record.id} will not be re-offered on resume`);
+		try {
+			await removePendingReask(this.pendingWrites, dataDir, key, ask.record.id);
+		} catch (error) {
+			this.options.log(`ui request ${ask.record.id} record removal failed: ${(error as Error).message}`);
+		}
+		void this.refreshAwaitingUser(live);
+		return;
+	}
 	try {
-		await addPendingReask(this.pendingWrites, dataDir, pendingUiKey(live.info), ask.record);
+		await addPendingReask(this.pendingWrites, dataDir, key, ask.record);
 		this.broadcast(live, frameReask(publicReask(ask.record)));
 		void this.refreshAwaitingUser(live);
 		this.options.log(`ui request ${ask.record.id} recorded for re-ask on resume`);
@@ -1293,7 +1388,9 @@ export async function pendingReasks(this: any, id: string): Promise<ReturnType<t
 	if (!live) return [];
 	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
 	const records = await readPendingReasks(dataDir, pendingUiKey(live.info));
-	return records.map(publicReask);
+	// A request the live child still holds is replayed from `pendingUi` on
+	// subscribe; offering its record too would double-show the same dialog.
+	return records.filter((record) => !live.pendingUi?.has(record.id)).map(publicReask);
 }
 
 export function moreTime(this: any, id: string, requestId: string, more: boolean, draft?: unknown): void {

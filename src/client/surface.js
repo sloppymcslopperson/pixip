@@ -15,6 +15,7 @@ import {
 	savePanelDraft,
 	setPanelDraft,
 } from "./panelHost.js";
+import { reaskHint, reaskTitle } from "./reaskView.js";
 
 // Claim the "a2ui" mode at startup without loading the bundle: the lazy
 // adapter imports it when the first A2UI panel arrives.
@@ -27,6 +28,21 @@ let lastShell = null;
 let observer = null;
 let composerBeforeSurface = null;
 let pendingReaskDraft;
+
+// Panel drafts reach the hub after a short pause: a hub restart keeps the
+// in-progress answer, and typing does not put a frame on the wire per keystroke.
+const DRAFT_SYNC_MS = 400;
+const draftTimers = new Map();
+
+function sendPanelDraft(id, draft) {
+	if (typeof id !== "string" || !id || draft === undefined) return;
+	clearTimeout(draftTimers.get(id));
+	const timer = setTimeout(() => {
+		draftTimers.delete(id);
+		send({ t: "ui_draft", id, draft });
+	}, DRAFT_SYNC_MS);
+	draftTimers.set(id, timer);
+}
 
 let lastSurfaceHeight = 0;
 
@@ -65,9 +81,7 @@ function titleOf(request) {
 		return panelTitles.get(request.id) ?? panelTitle(request.payload);
 	}
 	if (request?.method === "reask") {
-		const original = request.reask?.request ?? {};
-		const label = original.title ?? original.message ?? original.payload?.title ?? request.reask?.method ?? "request";
-		return `Re-ask: ${String(label).trim()}`;
+		return reaskTitle(request.reask ?? {});
 	}
 	if (request?.method === "more_time") return "Need more time?";
 	const title = request?.title ?? request?.message;
@@ -160,21 +174,13 @@ function addButton(actions, label, fields, className = "") {
 	actions.append(button);
 }
 
-function formatAge(ms) {
-	const hours = Math.round(ms / 3_600_000);
-	if (hours >= 1) return `${hours}h`;
-	return `${Math.max(1, Math.round(ms / 60_000))}m`;
-}
-
 function mountReask(request) {
 	const { body } = shell();
 	body.textContent = "";
 	const record = request.reask ?? {};
-	const original = record.request ?? {};
 	const note = document.createElement("div");
 	note.className = "surface-hint";
-	const label = original.title ?? original.message ?? original.payload?.title ?? record.method ?? "request";
-	note.textContent = `${String(label)} timed out after ${formatAge(Number(record.timeoutMs) || 0)} with no answer. Ask the agent to show it again?`;
+	note.textContent = reaskHint(record);
 	body.append(note);
 	const actions = actionRow();
 	const ask = document.createElement("button");
@@ -231,6 +237,7 @@ function mountBody(request) {
 		openPanel(request, body, {
 			submit: (value) => finishSurface({ value: typeof value === "string" ? value : JSON.stringify(value) }),
 			cancel: () => finishSurface({ cancelled: true }),
+			draft: (value) => sendPanelDraft(id, value),
 			setTitle: (text) => {
 				if (typeof text !== "string" || !text.trim()) return;
 				panelTitles.set(id, text.trim());

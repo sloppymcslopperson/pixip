@@ -16,6 +16,7 @@ import { fallbackTitle, normalizeTitle, titlePrompt } from "./titles.ts";
 import { spawnEnv } from "./spawnEnv.ts";
 import { detectRepo, detectWorktree } from "./worktree.ts";
 import { frameEvent } from "./wire.ts";
+import { pendingUiKey, removePendingReask } from "./pendingReask.ts";
 import type { CommandPolicy, DynamicCommand, ModelSummary, SessionInfo } from "./wire.ts";
 
 const run = promisify(execFile);
@@ -81,6 +82,8 @@ interface PendingUiRequest {
 	request: Record<string, unknown>;
 	raw: string;
 	startedAt: number;
+	arrivedAt: string;
+	draft?: unknown;
 	timer?: NodeJS.Timeout;
 }
 
@@ -535,9 +538,28 @@ export function onRekey(this: any, listener: (from: string, info: SessionInfo) =
 	return () => this.rekeyListeners.delete(listener);
 }
 
-export function uiResponse(this: any, id: string, requestId: string, fields: Record<string, unknown>): void {
+export async function uiResponse(
+	this: any,
+	id: string,
+	requestId: string,
+	fields: Record<string, unknown>,
+): Promise<void> {
 	const live = this.require(id);
 	this.clearPendingUi(live, requestId);
+	// Remember the answer before the removal is written: a timeout that fired in
+	// the same tick must not record or re-broadcast an answered request.
+	live.resolvedUi ??= new Set();
+	live.resolvedUi.add(requestId);
+	// Bounded guard: only a request whose timeout callback is still in flight matters.
+	while (live.resolvedUi.size > 64) live.resolvedUi.delete(live.resolvedUi.values().next().value);
+	// Remove the recovery record before Pi sees the answer, so a crash right after
+	// the answer cannot bring the question back as a re-ask.
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	try {
+		await removePendingReask(this.pendingWrites, dataDir, pendingUiKey(live.info), requestId);
+	} catch (error) {
+		this.options.log(`ui request ${requestId} record removal failed: ${(error as Error).message}`);
+	}
 	live.proc.send({ type: "extension_ui_response", id: requestId, ...fields });
 	void this.refreshAwaitingUser(live);
 }
