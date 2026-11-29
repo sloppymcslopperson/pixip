@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import WebSocket from "ws";
@@ -79,6 +80,17 @@ const uiRequests = (inbox: Inbox) =>
 
 const loggedResponses = async (paths: TestPaths) =>
 	(await spawns(paths)).filter((record) => record["type"] === "extension_ui_response");
+
+const recordFileFor = (paths: TestPaths, logicalId: string) => join(paths.dataDir, "pending-ui", `${logicalId}.json`);
+
+async function readRecords(paths: TestPaths, logicalId: string): Promise<Array<Record<string, unknown>>> {
+	try {
+		const raw = JSON.parse(await readFile(recordFileFor(paths, logicalId), "utf8"));
+		return Array.isArray(raw) ? raw : [];
+	} catch {
+		return [];
+	}
+}
 
 after(async () => {
 	await cleanupRoots();
@@ -311,6 +323,149 @@ describe("pending extension UI", () => {
 			inbox.send({ t: "ui_more_time", id: "ui-1", more: true });
 			await new Promise((resolve) => setTimeout(resolve, 120));
 			assert.equal((await loggedResponses(paths)).length, 0);
+		} finally {
+			inbox.close();
+			await server.close();
+			await hub.shutdown();
+		}
+	});
+
+	it("persists a live request on arrival and removes it when answered", async () => {
+		const paths = await fixtureRoot("pixip-pending-ui-", { logName: "rpc.jsonl" });
+		const { hub, server, id, logicalId, url } = await boot(paths);
+		const inbox = await connect(url, id);
+		try {
+			await waitFor(() => inbox.frames.some((frame) => frame["t"] === "snapshot"));
+			inbox.send({ t: "prompt", text: "go" });
+			await waitFor(() => uiRequests(inbox).length === 1);
+
+			await waitFor(async () => (await readRecords(paths, logicalId as string)).length === 1);
+			const [record] = await readRecords(paths, logicalId as string);
+			assert.equal(record?.["id"], "ui-1");
+			assert.equal(record?.["state"], "live");
+			assert.equal(typeof record?.["startedAt"], "string");
+
+			inbox.send({ t: "ui", id: "ui-1", value: "Beta" });
+			await waitFor(async () => (await loggedResponses(paths)).some((entry) => entry["id"] === "ui-1"));
+			await waitFor(async () => (await readRecords(paths, logicalId as string)).length === 0);
+		} finally {
+			inbox.close();
+			await server.close();
+			await hub.shutdown();
+		}
+	});
+
+	it("does not duplicate a still-live request with its persisted record", async () => {
+		const paths = await fixtureRoot("pixip-pending-ui-", { logName: "rpc.jsonl" });
+		const { hub, server, id, logicalId, url } = await boot(paths);
+		const first = await connect(url, id);
+		try {
+			await waitFor(() => first.frames.some((frame) => frame["t"] === "snapshot"));
+			first.send({ t: "prompt", text: "go" });
+			await waitFor(() => uiRequests(first).length === 1);
+			await waitFor(async () => (await readRecords(paths, logicalId as string)).length === 1);
+
+			// A second tab sees the live dialog from the subscriber replay, not a
+			// recovered re-ask card for the same request.
+			const second = await connect(url, id);
+			try {
+				await waitFor(() => uiRequests(second).length === 1);
+				await waitFor(() => second.frames.some((frame) => frame["t"] === "footer"));
+				await new Promise((resolve) => setTimeout(resolve, 100));
+				const reasked = second.frames
+					.filter((frame) => frame["t"] === "reasks")
+					.flatMap((frame) => (Array.isArray(frame["requests"]) ? (frame["requests"] as unknown[]) : []))
+					.map((entry) => (entry as Record<string, unknown>)["id"]);
+				assert.deepEqual(reasked, []);
+			} finally {
+				second.close();
+			}
+		} finally {
+			first.close();
+			await server.close();
+			await hub.shutdown();
+		}
+	});
+
+	it("recovers a still-waiting request, with its draft, after a hub restart", async () => {
+		const paths = await fixtureRoot("pixip-pending-restart-", { logName: "rpc.jsonl" });
+		const first = await boot(paths);
+		const inbox = await connect(first.url, first.id);
+		const draft = { answers: { pick: "Alpha" } };
+		try {
+			await waitFor(() => inbox.frames.some((frame) => frame["t"] === "snapshot"));
+			inbox.send({ t: "prompt", text: "go" });
+			await waitFor(() => uiRequests(inbox).length === 1);
+			inbox.send({ t: "ui_draft", id: "ui-1", draft });
+			await waitFor(async () => {
+				const [record] = await readRecords(paths, first.logicalId as string);
+				return record?.["draft"] !== undefined;
+			});
+		} finally {
+			inbox.close();
+			await first.server.close();
+			await first.hub.shutdown();
+		}
+
+		// A fresh Hub over the same data dir has no in-memory pending request: the
+		// attach path has to offer the record as a re-ask card.
+		const hub = hubFor(paths, { pendingUiGraceMs: 1000, reaskReplyMs: 1000 });
+		const server = await startServer({
+			host: "127.0.0.1",
+			port: 0,
+			hub,
+			clientDir: paths.clientDir,
+			log: () => {},
+		});
+		try {
+			const reconnected = await connect(server.url, first.logicalId as string);
+			try {
+				await waitFor(() => reconnected.frames.some((frame) => frame["t"] === "reasks"));
+				const frame = reconnected.frames.find((entry) => entry["t"] === "reasks");
+				const requests = frame?.["requests"] as Array<Record<string, unknown>>;
+				assert.equal(requests[0]?.["id"], "ui-1");
+				assert.equal(requests[0]?.["state"], "live");
+				assert.deepEqual(requests[0]?.["draft"], draft);
+
+				// Answering the recovered card re-asks through the agent and removes the record.
+				reconnected.send({ t: "reask", id: "ui-1", action: "ask" });
+				await waitFor(async () =>
+					(await spawns(paths)).some(
+						(entry) => entry["type"] === "prompt" && String(entry["text"] ?? "").includes("Re-issue this same call"),
+					),
+				);
+				await waitFor(async () => (await readRecords(paths, first.logicalId as string)).length === 0);
+			} finally {
+				reconnected.close();
+			}
+		} finally {
+			await server.close();
+			await hub.shutdown();
+		}
+	});
+
+	it("keeps several pending requests in arrival order", async () => {
+		const paths = await fixtureRoot("pixip-pending-ui-", { logName: "rpc.jsonl" });
+		const two = [
+			...REQUEST,
+			{ type: "extension_ui_request", id: "ui-2", method: "select", title: "Second", options: ["Go", "Stop"] },
+		];
+		const { hub, server, id, logicalId, url } = await boot(paths, 1000, { FAKE_PI_ON_PROMPT: JSON.stringify(two) });
+		const inbox = await connect(url, id);
+		try {
+			await waitFor(() => inbox.frames.some((frame) => frame["t"] === "snapshot"));
+			inbox.send({ t: "prompt", text: "go" });
+			await waitFor(() => uiRequests(inbox).length === 2);
+			await waitFor(async () => (await readRecords(paths, logicalId as string)).length === 2);
+			const states = (await readRecords(paths, logicalId as string)).map((entry) => [entry["id"], entry["state"]]);
+			assert.deepEqual(states, [
+				["ui-1", "live"],
+				["ui-2", "live"],
+			]);
+
+			inbox.send({ t: "ui", id: "ui-1", value: "Alpha" });
+			await waitFor(async () => (await readRecords(paths, logicalId as string)).length === 1);
+			assert.equal((await readRecords(paths, logicalId as string))[0]?.["id"], "ui-2");
 		} finally {
 			inbox.close();
 			await server.close();

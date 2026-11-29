@@ -149,7 +149,14 @@ export function openPanel(request, body, api) {
 	};
 	entry.save = () => {
 		const draft = snapshot(entry);
-		if (draft !== undefined) writeDraft(id, draft);
+		if (draft === undefined) return;
+		writeDraft(id, draft);
+		// Report the draft to the hub so a hard restart keeps the in-progress answer.
+		try {
+			entry.api?.draft?.(draft);
+		} catch {
+			// a broken callback must not break the panel
+		}
 	};
 	entry.onInput = () => entry.save();
 	entry.api = { ...api, container: body, save: () => entry.save() };

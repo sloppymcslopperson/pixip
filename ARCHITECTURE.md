@@ -26,7 +26,16 @@ remote terminal.
    is exercised today (the smoke test observes extension UI requests arriving over
    the socket). Blocking UI requests (`select`, `confirm`, `input`, `editor`,
    and `panel` when the host backend is active) are cached on the live session
-   and replayed to a reattaching client before its snapshot. Timeout is owned
+   and replayed to a reattaching client before its snapshot, and written to
+   `<data-dir>/pending-ui/<logical-id>.json` the moment they arrive (atomic
+   temp file + rename). The record is removed when the request is answered,
+   cancelled, re-asked or dismissed; a stop, child exit, crash or hub restart
+   keeps it, because the question was never answered. After a hard restart an
+   unanswered request comes back as the same re-ask card, worded “still waiting”
+   instead of “timed out”; a request the live child still holds is replayed from
+   the in-memory cache only, never duplicated from the record. Panels report
+   their in-progress draft to the hub (`ui_draft`, debounced), so a recovered
+   card carries the unsent answer. Timeout is owned
    by the hub, not by A2UI or the extension: a request waits 5 hours with no
    browser attached and 10 hours while one is attached
    (`--pending-ui-timeout-ms` / `--pending-ui-open-timeout-ms`, `0` disables;
@@ -435,6 +444,7 @@ Client → hub:
 | `entry`                                  | `id` (entry id)                             | hub reads that one full entry from the JSONL and replies with `entry`, or an error while it is not on disk                                                                                                                                                           |
 | `stop`                                   | –                                           | detach process, keep JSONL                                                                                                                                                                                                                                           |
 | `ui`                                     | `id`, `value` \| `confirmed` \| `cancelled` | `extension_ui_response`                                                                                                                                                                                                                                              |
+| `ui_draft`                               | `id`, `draft`                               | keep the panel's in-progress draft on the live request and its persisted pending-UI record; never answers the request                                                                                                                                                |
 
 REST is only for discovery, process verbs and downloads: `GET /api/sessions`,
 `GET /api/agents?all=&cwd=&repo=&state=&query=&self=`,
