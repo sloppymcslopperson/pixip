@@ -108,6 +108,26 @@ const send = (record) => process.stdout.write(`${JSON.stringify(record)}\n`);
 const ok = (id, command, data) => send({ type: "response", id, command, success: true, data });
 const fail = (id, command, error) => send({ type: "response", id, command, success: false, error });
 
+// Crash/recovery knob, kept in its own block. FAKE_PI_CRASH=ready exits shortly
+// after the RPC loop starts; FAKE_PI_CRASH=prompt exits mid-turn after a prompt
+// (agent_start is emitted first so the hub sees an unsettled turn).
+// FAKE_PI_CRASH_ONCE names a marker file so only the first child crashes.
+const crashMode = env.FAKE_PI_CRASH;
+const crashOnce = env.FAKE_PI_CRASH_ONCE;
+const crashDelay = Number(env.FAKE_PI_CRASH_DELAY_MS ?? 40);
+const shouldCrash = () => {
+	if (!crashMode) return false;
+	if (crashOnce) {
+		if (existsSync(crashOnce)) return false;
+		writeFileSync(crashOnce, "1");
+	}
+	return true;
+};
+const crashSoon = () => {
+	logRecord({ type: "crash", mode: crashMode, pid: process.pid });
+	setTimeout(() => process.exit(1), crashDelay);
+};
+
 let duringSent = false;
 // A delayed compaction keeps its command id so `abort` can cancel it and answer
 // the still-pending `compact` the way Pi does (an error response, no boundary).
@@ -321,6 +341,10 @@ function handle(line) {
 				images: command.images ?? null,
 				streamingBehavior: command.streamingBehavior ?? null,
 			});
+			if (crashMode === "prompt" && shouldCrash()) {
+				send({ type: "agent_start" });
+				crashSoon();
+			}
 			const timeoutPrompt = String(command.message ?? "").includes("Should it be offered again");
 			// Fire-and-forget records a test wants to arrive while a subscriber is live.
 			// The hub's timeout follow-up is separate so it can answer YES/NO without
@@ -416,3 +440,7 @@ process.stdin.on("data", (chunk) => {
 	}
 });
 process.stdin.on("end", () => process.exit(0));
+
+// A ready child exits after the RPC loop is live, so attach/recovery sees a
+// normal spawn followed by an unexpected exit (never a startup failure).
+if (crashMode === "ready" && shouldCrash()) crashSoon();

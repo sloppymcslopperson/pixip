@@ -450,6 +450,9 @@ export async function storeSession(
 	root: string,
 ): Promise<{ info: SessionInfo; record: SessionIndexRecord; dir: string }> {
 	const target = await this.resolveTarget(id);
+	// Leaving the active board ends any interrupted-turn affordance: cancel a
+	// pending recovery first, before the files are moved.
+	await this.discardRecovery(target.record.logicalId);
 	// A child can outlive the id it was created under: a `/new` rekey, an
 	// index-only reattach, or a stale live entry can leave the child running
 	// under a different Pi id than the one this call names. Resolve the logical

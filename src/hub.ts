@@ -101,6 +101,12 @@ export interface HubOptions {
 	titleModel?: string;
 	/** One-shot title call timeout. Default 15 s. */
 	titleTimeoutMs?: number;
+	/** Automatic respawns after an unexpected child exit before giving up. Default 2. */
+	recoveryAttempts?: number;
+	/** Delay before each recovery attempt, in order; the last entry repeats. Default [500, 2000]. */
+	recoveryBackoffMs?: number[];
+	/** A child that ran this long before exiting resets the retry budget. Default 30 s. */
+	recoveryResetMs?: number;
 	/** Maximum retained inbox messages; archived then read are evicted first. */
 	inboxLimit?: number;
 	/** Bearer token for the inbox API; absent means the auth seam is off. */
@@ -235,6 +241,8 @@ export class Hub {
 
 	/** Serializes pending-UI re-ask file writes per session; hub-owned so reload cannot fork it. */
 	private readonly pendingWrites = new Map<string, Promise<void>>();
+	/** Bounded automatic-retry state per unexpectedly exited logical session. */
+	private readonly recoveries = new Map<string, import("./hubLive.ts").RecoveryState>();
 
 	// ---------------------------------------------------------------- listing
 
@@ -366,6 +374,49 @@ export class Hub {
 
 	async stop(id: string): Promise<SessionInfo> {
 		return await hubLive.stop.apply(this, arguments as any);
+	}
+
+	/**
+	 * User-gated continuation of an interrupted turn: exactly one prompt, then the
+	 * marker is gone. Attaches the session once if it is not live yet.
+	 */
+	async continueSession(id: string): Promise<void> {
+		return await hubLive.continueSession.apply(this, arguments as any);
+	}
+
+	/** Record an unexpected child exit and start the bounded automatic retry. */
+	private noteUnexpectedExit(live: any, unsettled: boolean, reason: string): void {
+		hubLive.noteUnexpectedExit.apply(this, [live, unsettled, reason]);
+	}
+
+	/** Put a persisted interrupted marker back on a newly attached child. */
+	private async applyStoredInterruption(live: any): Promise<void> {
+		return await hubLive.applyStoredInterruption.apply(this, [live]);
+	}
+
+	/** One automatic reattach from the session's JSONL, bounded by the retry budget. */
+	private async attemptRecovery(key: string): Promise<void> {
+		return await hubLive.attemptRecovery.call(this, key);
+	}
+
+	/** Start the next bounded recovery attempt, or stop when the budget is spent. */
+	private scheduleRecoveryAttempt(state: any): void {
+		hubLive.scheduleRecoveryAttempt.call(this, state);
+	}
+
+	/** Drop a pending automatic retry (intentional stop, user attach, shutdown). */
+	private cancelRecovery(id: string): void {
+		hubLive.cancelRecovery.call(this, id);
+	}
+
+	/** Clear the interrupted marker when a prompt or Continue settles the turn. */
+	private clearInterrupted(id: string): void {
+		hubLive.clearInterrupted.call(this, id);
+	}
+
+	/** Remove the marker when a session leaves the active board. */
+	private async discardRecovery(id: string): Promise<void> {
+		return await hubLive.discardRecovery.call(this, id);
 	}
 
 	/**

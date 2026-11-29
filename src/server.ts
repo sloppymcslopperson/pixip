@@ -1293,6 +1293,11 @@ async function handleCommand(
 			case "abort":
 				await hub.abort(sessionId);
 				break;
+			case "continue":
+				// Exactly one continuation prompt; the hub refuses a second one because
+				// the first clears the interrupted marker synchronously.
+				await hub.continueSession(active.id ?? sessionId);
+				break;
 			case "entry": {
 				const entryId = String(message["id"] ?? "");
 				const entry = entryId ? await hub.entry(sessionId, entryId) : undefined;

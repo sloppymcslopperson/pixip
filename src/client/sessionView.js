@@ -108,6 +108,7 @@ export function applyInfo() {
 	const wide = [info.model, info.thinkingLevel].filter(Boolean).map((part) => escapeHtml(part));
 	if (wide.length > 0) subtitle += ` · <span class="wide">${wide.join(" · ")}</span>`;
 	if (info.messageCount) subtitle += ` · ${info.messageCount} msg`;
+	if (info.interrupted === true) subtitle += " · interrupted";
 	ui.sub.innerHTML = subtitle;
 	ui.sub.title = [restarting ? "restarting" : stateLabel, info.model, info.thinkingLevel].filter(Boolean).join(" · ");
 	ui.dot.hidden = false;

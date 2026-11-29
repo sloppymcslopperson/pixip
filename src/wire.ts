@@ -105,6 +105,8 @@ export interface SessionInfo {
 	protected?: boolean;
 	/** A blocking UI request or a recorded re-ask card still needs a human answer. */
 	awaitingUser?: boolean;
+	/** The last turn never settled: the hub recovered the child and offers Continue. */
+	interrupted?: boolean;
 	lastActivity: number;
 }
 
