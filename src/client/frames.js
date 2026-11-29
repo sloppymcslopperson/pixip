@@ -26,7 +26,7 @@ import { ui } from "./kernel/ui.js";
 import { renderMenu, restoreClearedQueue } from "./menu.js";
 import { queueFromEvent } from "./queue.js";
 import { renderQueue } from "./queueView.js";
-import { applyInboxFrame } from "./inbox.js";
+import { applyInboxFrame, inboxSessionsChanged } from "./inbox.js";
 import { handleNotice } from "./reload.js";
 import { handleRestartNotice, markRestartPending } from "./restart.js";
 import { handleWatchNotice } from "./watch.js";
@@ -57,6 +57,7 @@ function ensureSessions() {
 			state.sessions = sessions;
 			decorateAgentSenders();
 			void decorateUserRefs();
+			inboxSessionsChanged();
 		})
 		.finally(() => {
 			sessionsLoading = false;
@@ -137,6 +138,7 @@ export function handleFrame(fromSessionId, frame) {
 				// carries the list, so cross-session refs can resolve here.
 				decorateAgentSenders();
 				void decorateUserRefs();
+				inboxSessionsChanged();
 			}
 			if (!state.sessionId) {
 				if (typeof frame.defaultCwd === "string") state.defaultCwd = frame.defaultCwd;
@@ -151,6 +153,7 @@ export function handleFrame(fromSessionId, frame) {
 			// sessions only resolve once their names and locations are here.
 			decorateAgentSenders();
 			void decorateUserRefs();
+			inboxSessionsChanged();
 			evictStoppedParked(sessions);
 			if (!state.sessionId) {
 				renderList(sessions, state.defaultCwd, state.home);

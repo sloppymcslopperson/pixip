@@ -1,6 +1,7 @@
 // Pure inbox model: the sheet's filters, badge count and cap thresholds.
 // The DOM lives in inbox.js; keeping these functions pure lets Node tests cover
 // them without a browser.
+import { formatRefTag } from "./reftags.js";
 
 export const PURPOSE_LABELS = {
 	"attention-needed": "attention",
@@ -143,7 +144,13 @@ export function replySession(sender, sessions) {
 	return list.find((session) => session.logicalId === logicalId || session.id === logicalId) ?? null;
 }
 
-/** The composer prefix that points the agent back at this message. */
+/**
+ * The composer prefix that points the agent back at this message. It is the
+ * shared ref grammar, not a second tag format: the composer renders it as the
+ * inbox chip, `pixip ref` resolves it offline, and the agent gets the source
+ * message's sender, purpose and subject without the user typing any of it.
+ */
 export function replyPrefix(id) {
-	return `[inbox ${shortId(id)}] `;
+	const tag = formatRefTag({ kind: "inbox", id });
+	return tag ? `${tag} ` : "";
 }

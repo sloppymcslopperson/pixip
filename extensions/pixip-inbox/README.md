@@ -15,6 +15,15 @@ Purposes are `attention-needed`, `deliverable`, `reports`, `extra-info` and `no-
 The message outlives the session and appears in the dashboard inbox sheet; the
 hub attributes it to the calling session through `PIXIP_SESSION_ID`.
 
+Use it for something worth surfacing outside ordinary session conversation — a
+result, a decision to weigh, or a time-sensitive question the user should see even
+after the session stops. It is **not** a replacement for a blocking questionnaire
+or dialog: if you need the answer to continue the current turn, ask in-turn and
+keep the session waiting. When the user does reply from the inbox, the sender link
+reopens this session with a `[pixip-ref=inbox/<id>]` chip in the composer, and the
+user's send is what resumes a stopped session — the message alone never wakes an
+agent.
+
 ## HTML reports
 
 `inbox_report` creates and edits an HTML report attached to an inbox message.

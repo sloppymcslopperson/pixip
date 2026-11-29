@@ -272,6 +272,20 @@ plain shell is labelled `local shell`. The CLI talks to `PIXIP_DAEMON_URL` when
 set, otherwise to the daemon running for `--data-dir`. Purposes are
 `attention-needed`, `deliverable`, `reports`, `extra-info` and `no-rush`.
 
+The inbox is for surfacing, not conversation: send something notable that
+belongs outside the transcript — a finished result, a decision to weigh, or a
+time-sensitive question the user should see even after the session stops. When
+the answer is needed to continue the current turn, ask in-turn with a blocking
+questionnaire/dialog instead; an inbox reply is only read after the agent has
+stopped.
+
+On the reading side a message's sender is the reply affordance: it opens the
+sender session (attaching it when it was stopped) and pre-fills the composer with
+the `[pixip-ref=inbox/<id>]` chip, so the agent sees which message is being
+answered without the user retyping anything. Sending that prompt is the only way
+an inbox reply resumes a stopped session: there is no wait record, expiry or
+hub-side resume, so a message can never wake an agent by itself.
+
 The REST surface is `POST/GET /api/inbox`, `POST /api/inbox/reports`,
 `POST /api/inbox/read-all`, `POST /api/inbox/:id/read|archive|restore`, and
 `DELETE /api/inbox/:id`; the dashboard socket receives an `inbox` frame with the
