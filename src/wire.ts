@@ -285,6 +285,20 @@ export interface QueueState {
 	followUp: string[];
 }
 
+/**
+ * A prompt/steer the hub accepted and Pi has not echoed yet. The request id is
+ * client-generated so the sending tab can dedupe its own optimistic block, and
+ * the logical session id keeps the contract stable across a Pi re-key. This is a
+ * hub-owned frame, not a Pi record; it never enters the verbatim event path.
+ */
+export interface PendingInput {
+	id: string;
+	session: string;
+	text: string;
+	kind: "prompt" | "steer";
+	at: number;
+}
+
 /** Answer to a `copy` frame: the last assistant text (Pi may return `null`). */
 export function frameCopy(text: string | null): string {
 	return JSON.stringify({ t: "copy", text });
@@ -309,6 +323,26 @@ export function frameQueue(steering: string[], followUp: string[]): string {
  */
 export function frameQueueState(queue: QueueState): string {
 	return JSON.stringify({ t: "queue_state", steering: [...queue.steering], followUp: [...queue.followUp] });
+}
+
+/** One accepted input, broadcast to every socket attached to the session. */
+export function framePendingInput(input: PendingInput): string {
+	return JSON.stringify({ t: "pending_input", op: "add", ...input });
+}
+
+/** An accepted input is delivered (echoed by Pi), queued, or rejected. */
+export function framePendingInputDone(id: string, session: string): string {
+	return JSON.stringify({ t: "pending_input", op: "remove", id, session });
+}
+
+/** Full current accepted list, sent on attach so a stale cached block is dropped. */
+export function framePendingInputs(session: string, inputs: PendingInput[]): string {
+	return JSON.stringify({
+		t: "pending_input",
+		op: "reset",
+		session,
+		inputs: inputs.map((input) => ({ ...input })),
+	});
 }
 
 /**

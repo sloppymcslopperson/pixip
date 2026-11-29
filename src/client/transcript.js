@@ -8,7 +8,8 @@ import { renderQueue } from "./queueView.js";
 import { decorateRefBlocks, decorateUserRefs, stampRef, tagForLiveMessage } from "./reftagActions.js";
 import { scheduleScroll, scrollToEnd } from "./scroll.js";
 import { applyInfo, renderPeerNotice, setBusy } from "./sessionView.js";
-import { queueCount, queueFromEvent } from "./queue.js";
+import { queueFromEvent } from "./queue.js";
+import { reconcilePendingEcho, reconcilePendingQueue } from "./pendingView.js";
 import {
 	escapeHtml,
 	renderAssistant,
@@ -452,8 +453,9 @@ export function handleEvent(event) {
 		case "message_start": {
 			const message = event.message ?? {};
 			if (message.role === "user") {
-				state.pendingUser?.remove();
-				state.pendingUser = null;
+				// Pi echoed a real user message: retire the matching pending block,
+				// not every block (another tab's accepted send can still be in flight).
+				reconcilePendingEcho(textOf(message?.content));
 				const content = renderUserContent(message, { sessions: state.sessions });
 				const section = appendBlock(content.className, content.html, true);
 				stampRef(section, tagForLiveMessage(message));
@@ -621,12 +623,9 @@ export function handleEvent(event) {
 		case "queue_update": {
 			// The event carries the complete queue: replace, never append.
 			state.queue = queueFromEvent(event);
-			if (queueCount(state.queue) > 0) {
-				// The chips below are the honest pending state; the optimistic echo
-				// would otherwise duplicate a message that has not reached Pi yet.
-				state.pendingUser?.remove();
-				state.pendingUser = null;
-			}
+			// A queued steer's chip is the honest pending state: the matching
+			// optimistic block folds into it, so only one representation remains.
+			reconcilePendingQueue(state.queue);
 			renderQueue();
 			break;
 		}

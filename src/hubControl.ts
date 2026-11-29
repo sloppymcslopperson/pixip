@@ -376,6 +376,7 @@ export async function prompt(
 	text: string,
 	streamingBehavior?: "steer" | "followUp",
 	images?: unknown,
+	requestId?: string,
 ): Promise<void> {
 	const attachments = normalizeImageAttachments(images);
 	const live = this.require(id);
@@ -393,6 +394,11 @@ export async function prompt(
 			void this.autoLabel(live, text);
 		}
 	}
+	// Register and broadcast before awaiting Pi: another tab must paint the
+	// in-flight send in the same frame, even if the prompt takes a while to ack.
+	if (typeof requestId === "string" && requestId) {
+		this.acceptPendingInput(id, { id: requestId, text, kind: streamingBehavior === "steer" ? "steer" : "prompt" });
+	}
 	try {
 		await live.proc.command(
 			{
@@ -404,6 +410,8 @@ export async function prompt(
 			{ timeoutMs: this.options.promptTimeoutMs ?? 0 },
 		);
 	} catch (error) {
+		// A rejected prompt must disappear from every tab, not just the sender.
+		if (typeof requestId === "string" && requestId) this.dropPendingInput(id, requestId);
 		// Advisory: a late/failed prompt response must not become an error toast
 		// (extension handlers legitimately outlive any timeout), so log it and
 		// let the event stream be the source of truth.
@@ -415,8 +423,8 @@ export async function prompt(
 	}
 }
 
-export async function steer(this: any, id: string, text: string, images?: unknown): Promise<void> {
-	await this.prompt(id, text, "steer", images);
+export async function steer(this: any, id: string, text: string, images?: unknown, requestId?: string): Promise<void> {
+	await this.prompt(id, text, "steer", images, requestId);
 }
 
 export async function uploadFile(

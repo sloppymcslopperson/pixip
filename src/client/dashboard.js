@@ -8,6 +8,7 @@ import { renderQueue } from "./queueView.js";
 import { fetchInfo, listSessions } from "./dashboardApi.js";
 import { renderList } from "./dashboardList.js";
 import { connect } from "./transport.js";
+import { clearPendingInputs } from "./pendingView.js";
 import { state } from "./kernel/state.js";
 import { ui } from "./kernel/ui.js";
 
@@ -33,7 +34,7 @@ export async function showList() {
 	state.tools.clear();
 	state.streaming = null;
 	state.liveThought = null;
-	state.pendingUser = null;
+	clearPendingInputs();
 	deps.clearPendingAttachment();
 	state.restarting = false;
 	state.restartWasBusy = false;

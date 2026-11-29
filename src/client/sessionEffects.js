@@ -8,6 +8,7 @@ import { closePlan, openedPlan, snapshotPlan, statusPlan } from "./sessionPlan.j
 import { toast } from "./toast.js";
 import { restoreReloadNotice } from "./reload.js";
 import { connect, rekeyConnection, send } from "./transport.js";
+import { clearPendingInputs } from "./pendingView.js";
 import { state } from "./kernel/state.js";
 import { ui } from "./kernel/ui.js";
 
@@ -32,7 +33,7 @@ export function renderReplace(entries, more) {
 	// references so the next delta starts a fresh block instead of writing into a
 	// detached section.
 	state.streaming = null;
-	state.pendingUser = null;
+	clearPendingInputs();
 	state.pending = "";
 	state.entries = [];
 	state.more = false;
@@ -51,7 +52,7 @@ export function handleSnapshot(frame) {
 		// never reached Pi cannot survive as a ghost block.
 		state.streaming = null;
 		state.liveThought = null;
-		state.pendingUser = null;
+		clearPendingInputs();
 	}
 	state.info = frame.session;
 	const entries = frame.entries ?? [];
@@ -79,7 +80,11 @@ export function handleSnapshot(frame) {
 
 export function handleRestarting() {
 	state.restarting = true;
-	state.restartWasBusy = Boolean(state.streaming || state.info?.state === "busy" || state.pendingUser);
+	state.restartWasBusy = Boolean(
+		state.streaming ||
+		state.info?.state === "busy" ||
+		(Array.isArray(state.pendingInputs) && state.pendingInputs.length > 0),
+	);
 	applyInfo();
 	toast("pixip restarting…");
 }
@@ -128,7 +133,7 @@ export function handleOpened(frame) {
 			state.tools.clear();
 			state.streaming = null;
 			state.liveThought = null;
-			state.pendingUser = null;
+			clearPendingInputs();
 			deps.clearPendingAttachment();
 			state.bashRunning = false;
 			state.bash.clear();

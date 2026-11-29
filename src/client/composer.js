@@ -1,5 +1,5 @@
 // Client composer module; shared state lives in kernel/state.js.
-import { optimisticContent, slashPayload, textPayload } from "./attachments.js";
+import { optimisticContent, outgoingText, slashPayload, textPayload } from "./attachments.js";
 import { clearPendingAttachment } from "./composerAttachments.js";
 import { submitBash } from "./composerBash.js";
 import { classifyInput, isAllowed } from "./commands.js";
@@ -8,9 +8,8 @@ import { sendRestart } from "./restart.js";
 import { installDeps } from "./configure.js";
 import { clearInput } from "./composerInput.js";
 import { scrollToEnd } from "./scroll.js";
-import { appendBlock } from "./transcriptView.js";
-import { renderUserBody } from "./render.js";
-import { decorateUserRefs } from "./reftagActions.js";
+import { createRequestId } from "./pendingInput.js";
+import { addPendingInput } from "./pendingView.js";
 import { formatSession } from "./sessionInfo.js";
 import { notice, textSheet, toast } from "./toast.js";
 import { send } from "./transport.js";
@@ -207,13 +206,17 @@ export function submitSlash(text, attachment) {
 
 export function submitText(text, attachment) {
 	const busy = state.info?.state === "busy";
-	send(textPayload(text, attachment, busy));
-	state.pendingUser = appendBlock(
-		"user",
-		`<div class="who">you</div>${renderUserBody({ content: optimisticContent(text, attachment) })}`,
-		true,
-	);
-	void decorateUserRefs(state.pendingUser);
+	// The request id is the convergence key: the hub broadcasts it back with the
+	// accepted text, this tab dedupes its own block, and other tabs add one.
+	const requestId = createRequestId();
+	send(textPayload(text, attachment, busy, requestId));
+	addPendingInput({
+		id: requestId,
+		text: outgoingText(text, attachment),
+		kind: busy ? "steer" : "prompt",
+		at: Date.now(),
+		content: optimisticContent(text, attachment),
+	});
 	clearInput();
 	clearPendingAttachment();
 	scrollToEnd(true);

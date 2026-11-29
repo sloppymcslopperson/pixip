@@ -47,11 +47,14 @@ import {
 	frameRestarting,
 	frameSessions,
 	frameNeedTime,
+	framePendingInput,
+	framePendingInputDone,
+	framePendingInputs,
 	frameQueueState,
 	frameStatus,
 	frameUiTimeout,
 } from "./wire.ts";
-import type { CommandPolicy, FooterData, QueueState, SessionInfo, WorktreeInfo } from "./wire.ts";
+import type { CommandPolicy, FooterData, PendingInput, QueueState, SessionInfo, WorktreeInfo } from "./wire.ts";
 
 /**
  * The supervisor. One `pi --mode rpc` child per live session, nothing else.
@@ -152,6 +155,13 @@ interface LiveSession {
 	host?: { protocol?: number; piVersion?: string; capabilities?: string[] };
 	/** Latest complete `queue_update`, replayed to a late subscriber and on resume. */
 	queue?: QueueState;
+	/**
+	 * Accepted prompts/steers Pi has not echoed or queued yet, in accept order.
+	 * Broadcast to every attached socket and replayed as one reset on attach so
+	 * tabs converge on the same pending blocks. Bounded: an extension that
+	 * consumes a prompt without an echo cannot grow this forever.
+	 */
+	pendingInputs?: Map<string, PendingInput>;
 	/** Effective backend for this child, used by `/reload` to migrate system-pi sessions. */
 	backend?: "host" | "system";
 	idleTimer?: NodeJS.Timeout;
@@ -543,7 +553,11 @@ export function onRecord(this: any, info: SessionInfo, raw: string, record: unkn
 			void this.persistName(target);
 			break;
 		case "message_start": {
-			const message = typed.message as { role?: string } | undefined;
+			const message = typed.message as { role?: string; content?: unknown } | undefined;
+			// Pi's user echo is the delivery point: retire the oldest accepted input
+			// with the same text before the raw frame reaches the clients, so a tab
+			// never paints the pending block and the real message together.
+			if (message?.role === "user") this.reconcilePendingEcho(target, messageText(message));
 			// A slash command's result arrives as the first user message, already
 			// expanded by Pi. Its text is the prompt the model sees, so label that.
 			if (message?.role === "user" && target.titleAwaitingMessage && !target.info.name) {
@@ -581,6 +595,10 @@ export function onRecord(this: any, info: SessionInfo, raw: string, record: unkn
 			// and mirror it to the data dir so a respawn or hub restart can restore
 			// texts the user already sent. An empty queue removes the record.
 			target.queue = readQueue(typed);
+			// A queued steer now has an honest chip: retire its pending echo before
+			// the queue_update itself is broadcast, so exactly one representation
+			// remains on every tab. Identical texts retire in accept order.
+			this.reconcilePendingQueue(target, target.queue);
 			const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
 			void writeStoredQueue(this.pendingWrites, dataDir, queueKey(target.info), target.queue).catch(
 				(error: unknown) => {
@@ -721,6 +739,98 @@ export function liveThinking(this: any, id: string): LiveThinkingSnapshot | null
 	const live = this.live.get(id);
 	if (!live?.thinking) return null;
 	return readLiveThinking(live.thinking);
+}
+
+/** Bound for accepted inputs that are still waiting for Pi's echo or queue. */
+export const MAX_PENDING_INPUTS = 32;
+
+function pendingSessionId(live: LiveSession): string {
+	return live.info.logicalId ?? live.info.id;
+}
+
+/**
+ * Register one accepted prompt/steer and broadcast it to every socket attached
+ * to the session. The sending client already painted its optimistic block under
+ * the same id, so its own `add` is a no-op; other tabs add the block here.
+ */
+export function acceptPendingInput(
+	this: any,
+	id: string,
+	input: { id?: unknown; text?: unknown; kind?: unknown },
+): PendingInput | null {
+	const live = this.require(id);
+	const requestId = typeof input?.id === "string" ? input.id : "";
+	if (!requestId) return null;
+	const entry: PendingInput = {
+		id: requestId,
+		session: pendingSessionId(live),
+		text: typeof input.text === "string" ? input.text : "",
+		kind: input.kind === "steer" ? "steer" : "prompt",
+		at: Date.now(),
+	};
+	live.pendingInputs ??= new Map();
+	// A repeated id is the same logical send (client retry): replace in place.
+	live.pendingInputs.delete(requestId);
+	live.pendingInputs.set(requestId, entry);
+	while (live.pendingInputs.size > MAX_PENDING_INPUTS) {
+		const oldest = live.pendingInputs.keys().next().value;
+		if (typeof oldest !== "string") break;
+		live.pendingInputs.delete(oldest);
+	}
+	this.broadcast(live, framePendingInput(entry));
+	return entry;
+}
+
+/** Retire one accepted input (delivered, queued, rejected or reset). */
+export function dropPendingInput(this: any, id: string, requestId: string): boolean {
+	const live = this.live.get(id) ?? [...this.live.values()].find((entry: LiveSession) => entry.info.logicalId === id);
+	const pending = live?.pendingInputs?.get(requestId);
+	if (!live || !pending) return false;
+	live.pendingInputs.delete(requestId);
+	this.broadcast(live, framePendingInputDone(requestId, pending.session));
+	return true;
+}
+
+/**
+ * Pi's user echo carries text, not our request id. Retire the oldest accepted
+ * input that matches the echoed text (owner decision: FIFO for identical text).
+ */
+export function reconcilePendingEcho(this: any, live: LiveSession, text: string): void {
+	const pending = live.pendingInputs;
+	if (!pending || pending.size === 0) return;
+	const wanted = typeof text === "string" ? text : "";
+	let match: PendingInput | undefined;
+	for (const entry of pending.values()) {
+		if (entry.text === wanted || entry.text.trim() === wanted.trim()) {
+			match = entry;
+			break;
+		}
+	}
+	if (!match) return;
+	pending.delete(match.id);
+	this.broadcast(live, framePendingInputDone(match.id, match.session));
+}
+
+/** A pending steer that appears in Pi's queue becomes the queue chip instead. */
+export function reconcilePendingQueue(this: any, live: LiveSession, queue: QueueState): void {
+	const pending = live.pendingInputs;
+	if (!pending || pending.size === 0) return;
+	const texts = new Set([...queue.steering, ...queue.followUp]);
+	for (const entry of [...pending.values()]) {
+		if (!texts.has(entry.text) && !texts.has(entry.text.trim())) continue;
+		pending.delete(entry.id);
+		this.broadcast(live, framePendingInputDone(entry.id, entry.session));
+	}
+}
+
+/**
+ * One reset frame for the attach path: the current accepted inputs replace
+ * whatever the client cached, so a reconnect cannot resurrect a delivered block.
+ */
+export function pendingInputFrames(this: any, id: string): string {
+	const live = this.live.get(id) ?? [...this.live.values()].find((entry: LiveSession) => entry.info.logicalId === id);
+	if (!live) return framePendingInputs(id, []);
+	return framePendingInputs(pendingSessionId(live), [...(live.pendingInputs?.values() ?? [])]);
 }
 
 export function cacheBlockingUi(
