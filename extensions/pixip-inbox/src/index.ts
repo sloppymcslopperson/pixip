@@ -67,14 +67,20 @@ export default function pixipInbox(pi: ExtensionAPI) {
 		name: INBOX_TOOL,
 		label: "Send to inbox",
 		description:
-			"Send one durable message to the user's pixip dashboard inbox. The message outlives this session " +
-			"and is visible in the inbox sheet. Pick a purpose: attention-needed (the user should act or decide), " +
+			"Send one durable message to the user's pixip dashboard inbox. Use the inbox for something notable that is " +
+			"outside ordinary session conversation: a finished result, a decision worth surfacing, or a time-sensitive " +
+			"question the user should see even after this session stops. Do not use it as a substitute for a blocking " +
+			"questionnaire call when you need the answer to continue the current turn: an inbox reply reaches you only " +
+			"after you stop and the user answers, and clicking the message's sender is what reopens this session with a " +
+			"pointer to it. Pick a purpose: attention-needed (the user should act or decide), " +
 			"deliverable (a finished result), reports (a message carrying an HTML report), extra-info (useful context), " +
 			"or no-rush (read later). Do not use " +
 			"this for ordinary conversation; the transcript already carries that.",
 		promptSnippet: "Leave a durable message in the pixip inbox",
 		promptGuidelines: [
-			"Use inbox_send when the user should see a result or question in the pixip dashboard after this session ends or from another device.",
+			"Use inbox_send for something the user should see outside ordinary session conversation, including from their phone after this session ends or stops.",
+			"Do not use the inbox instead of a blocking questionnaire: if you need the answer to continue the current turn, ask in-turn and keep the session waiting.",
+			"A time-sensitive ask is a good inbox message: surface it, then continue with whatever does not depend on the answer.",
 			"Keep the subject short, put the detail in the body, and choose the purpose that matches how soon the user needs to look.",
 		],
 		parameters: InboxSendParams,

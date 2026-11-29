@@ -20,6 +20,7 @@ import {
 	senderStatusFor,
 	shortId,
 } from "../src/client/inboxModel.js";
+import { parseRefTag, scanRefTags } from "../src/client/reftags.js";
 
 function message(id, overrides = {}) {
 	return {
@@ -138,6 +139,19 @@ describe("inbox model", () => {
 		assert.equal(senderStatusFor({ logicalId: "gone" }, sessions), "deleted");
 		assert.equal(replySession({ logicalId: "c" }, sessions)?.id, "p3");
 		assert.equal(replySession({ logicalId: "gone" }, sessions), null);
-		assert.equal(replyPrefix("abcdef123456"), "[inbox abcdef12] ");
+	});
+
+	it("prefills the reply with the shared inbox ref, not a second tag format", () => {
+		const id = "abcdef12-3456-7890-abcd-ef1234567890";
+		const prefix = replyPrefix(id);
+		assert.equal(prefix, `[pixip-ref=inbox/${id}] `);
+		// The one grammar must read it back unchanged; a copied format would drift.
+		assert.deepEqual(parseRefTag(prefix), { kind: "inbox", id });
+		assert.deepEqual(scanRefTags(prefix), [
+			{ ref: { kind: "inbox", id }, tag: `[pixip-ref=inbox/${id}]`, start: 0, end: prefix.length - 1 },
+		]);
+		// No id, no tag: never leave a half bracket in the composer.
+		assert.equal(replyPrefix(""), "");
+		assert.equal(replyPrefix(undefined), "");
 	});
 });

@@ -21,6 +21,7 @@ import { promisify } from "node:util";
 import puppeteer from "puppeteer-core";
 
 import { startServer } from "../src/server.ts";
+import { formatRefTag } from "../src/client/reftags.js";
 import { cleanupRoots, fixtureRoot, hubFor, sessionFile, spawns, waitFor } from "../test/helpers/harness.ts";
 import { fileURLToPath } from "node:url";
 
@@ -1530,11 +1531,20 @@ async function runInboxFlow(page, base) {
 	await page.waitForSelector("#inbox-page .inbox-card", { timeout: FLOW_TIMEOUT });
 	await checkNoOverflow(page, "inbox archived filter");
 
-	// A live sender opens its session and prefills the reply marker.
+	// A live sender opens its session and prefills the reply marker. The expected
+	// marker is built by the shared grammar, not spelled out here: a copied
+	// format is how the client and this check drift apart.
+	const replyTo = await page.evaluate(() => document.querySelector("#inbox-page .inbox-card")?.dataset.id ?? "");
+	assert.ok(replyTo, "inbox card exposes the message id the reply must reference");
 	await page.evaluate(() => document.querySelector("#inbox-page .inbox-sender")?.click());
 	await waitForSession(page);
-	const draft = await page.evaluate(() => document.querySelector("#input")?.value ?? "");
-	assert.match(draft, /^\[inbox [0-9a-f]{8}\] $/, "sender tap prefills the inbox reply marker");
+	const replyDraft = await page.evaluate(() => ({
+		value: document.querySelector("#input")?.value ?? "",
+		chips: [...document.querySelectorAll("#input .reftag-chip")].map((chip) => chip.dataset.tag),
+	}));
+	const replyMarker = `${formatRefTag({ kind: "inbox", id: replyTo })} `;
+	assert.equal(replyDraft.value, replyMarker, "sender tap prefills the inbox ref marker");
+	assert.deepEqual(replyDraft.chips, [replyMarker.trim()], "the prefilled marker renders as one inbox chip");
 
 	// The inbox is a route, not a sheet: a direct load lands on its own page.
 	await page.goto(`${base}?direct=inbox#inbox`, { waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });

@@ -105,6 +105,18 @@ export function applyInboxFrame(summary) {
 	warnCap(state.inbox);
 }
 
+/**
+ * A sessions frame decides whether a sender is replyable. A cold load straight
+ * into `#inbox` paints the cards before the list arrives, so a stopped sender
+ * would keep its static label and lose the reply affordance for the whole visit.
+ * Repaint only the inbox page, and only once it has cards to repaint.
+ */
+export function inboxSessionsChanged() {
+	if (!ui.inboxPage || ui.inboxPage.hidden) return;
+	if (viewState.messages.length === 0) return;
+	renderInboxPage();
+}
+
 async function inboxJson(path, init = {}) {
 	const response = await fetch(path, {
 		...init,
@@ -432,9 +444,13 @@ async function removeMessage(message) {
 function openReply(message, session) {
 	closeSheet();
 	openSession(session.id);
+	// The chip is the pointer, not a prefix the user has to read around: leave the
+	// caret after it so the answer is typed where a prompt continues.
 	ui.input.value = replyPrefix(message.id);
 	ui.input.dispatchEvent(new Event("input"));
 	ui.input.focus();
+	const end = ui.input.value.length;
+	ui.input.setSelectionRange(end, end);
 }
 
 /** The initial value for a fresh page; keeps the bar honest before frames. */
