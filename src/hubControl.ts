@@ -380,6 +380,9 @@ export async function prompt(
 ): Promise<void> {
 	const attachments = normalizeImageAttachments(images);
 	const live = this.require(id);
+	// Any accepted prompt means the interrupted turn is settled: clear the live
+	// flag and the persisted marker before the queue/echo bookkeeping.
+	this.clearInterrupted(id);
 	this.touch(live);
 	// The title call runs beside the real prompt; never wait for it here.
 	if (!live.titleAttempted && !live.info.name && (live.info.messageCount ?? 0) === 0 && text.trim()) {

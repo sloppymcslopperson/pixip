@@ -365,6 +365,42 @@ export function appendRestartNotice(interrupted) {
 	scrollToEnd();
 }
 
+/**
+ * The recovered-child marker: a local row (never a Pi record) with the one
+ * user-gated Continue action. `clearInterruptedCard` removes it as soon as the
+ * hub's status no longer carries `interrupted`.
+ */
+export function appendInterruptedCard() {
+	const id = state.sessionId;
+	if (!id) return;
+	const existing = ui.log.querySelector(":scope > .interrupted-card");
+	if (existing?.dataset.session === id) return;
+	existing?.remove();
+	const note = document.createElement("div");
+	note.className = "block meta reload restart-confirm interrupted-card";
+	note.dataset.session = id;
+	const message = document.createElement("div");
+	message.textContent =
+		"pi exited mid-turn — the previous turn was interrupted. Continue sends one prompt; tools are not replayed.";
+	note.append(message);
+	const button = document.createElement("button");
+	button.type = "button";
+	button.className = "restart-force";
+	button.textContent = "Continue";
+	button.addEventListener("click", () => {
+		button.disabled = true;
+		button.textContent = "Continuing…";
+		send({ t: "continue" });
+	});
+	note.append(button);
+	ui.log.append(note);
+	scrollToEnd();
+}
+
+export function clearInterruptedCard() {
+	ui.log.querySelector(":scope > .interrupted-card")?.remove();
+}
+
 /** `/reload` result: a local row, never an entry in the session JSONL. */
 export function appendReloadNotice(text) {
 	const note = document.createElement("div");

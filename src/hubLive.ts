@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import type { RpcChild } from "./rpc.ts";
 import { piRpcBackend, type PiBackend } from "./backend.ts";
 import { type NameSource } from "./sessionIndex.ts";
-import { isBlockingUiMethod, SYMBOL_PENDING, coverageKey } from "./jsonl.ts";
+import { isBlockingUiMethod, SYMBOL_PENDING, coverageKey, pathExists } from "./jsonl.ts";
 import {
 	applyLiveThinkingEvent,
 	createLiveThinking,
@@ -39,6 +39,13 @@ import {
 	type PendingUiRecord,
 } from "./pendingReask.ts";
 import { queueKey, readStoredQueue, settledQueueWrite, writeStoredQueue } from "./queueStore.ts";
+import {
+	interruptedKey,
+	readInterrupted,
+	removeInterrupted,
+	settledInterruptedWrite,
+	writeInterrupted,
+} from "./recoveryStore.ts";
 import {
 	frameError,
 	frameEvent,
@@ -109,6 +116,12 @@ export interface HubOptions {
 	titleModel?: string;
 	/** One-shot title call timeout. Default 15 s. */
 	titleTimeoutMs?: number;
+	/** Automatic respawns after an unexpected child exit before giving up. Default 2. */
+	recoveryAttempts?: number;
+	/** Delay before each recovery attempt, in order; the last entry repeats. Default [500, 2000]. */
+	recoveryBackoffMs?: number[];
+	/** A child that ran this long before exiting resets the retry budget. Default 30 s. */
+	recoveryResetMs?: number;
 	log: (message: string) => void;
 }
 
@@ -188,7 +201,29 @@ interface LiveSession {
 
 type Subscriber = (frame: string, key?: string, seq?: number) => void;
 
+/** In-memory retry budget and waiting sockets for one unexpectedly exited child. */
+export interface RecoveryState {
+	/** `logicalId ?? id` of the crashed session; the data-dir marker uses the same key. */
+	key: string;
+	/** Automatic respawns already started for this crash episode. */
+	attempts: number;
+	/** Last exit time, so a long-lived child gets a fresh budget. */
+	lastExitAt: number;
+	/** The crashed turn never settled; offer exactly one Continue. */
+	interrupted: boolean;
+	/** Sockets subscribed to the crashed child; the replacement adopts this Set. */
+	subs: Set<Subscriber>;
+	/** Last known info, kept for logs and the terminal error state. */
+	info: SessionInfo;
+	timer?: NodeJS.Timeout;
+}
+
 const SESSION_FILE = /\.jsonl$/;
+/** Two automatic respawns, then a terminal error. The owner chose this budget. */
+const DEFAULT_RECOVERY_BACKOFF = [500, 2000];
+const DEFAULT_RECOVERY_RESET_MS = 30_000;
+/** The one prompt the user-gated Continue action sends. */
+export const CONTINUE_PROMPT = "The previous turn was interrupted. Continue from where you left off.";
 
 export { PENDING_UI_GRACE_MS, PENDING_UI_OPEN_MS } from "./pendingReask.ts";
 
@@ -216,18 +251,23 @@ export async function create(
 }
 
 export async function attach(this: any, id: string): Promise<SessionInfo> {
+	// A user attach supersedes a pending automatic retry: there is no reason to
+	// spawn a second child in the backoff window.
+	this.cancelRecovery(id);
 	const existing = this.live.get(id);
 	if (existing) return existing.info;
 	const found = (await this.scan()).find((entry) => entry.header.id === id);
 	if (found) {
 		const record = await this.findRecord(id);
-		return await this.spawn({
+		const info = await this.spawn({
 			cwd: found.header.cwd,
 			logicalId: record?.logicalId,
 			createdAt: record?.createdAt,
 			worktree: record?.worktree,
 			args: ["--mode", "rpc", "--session", found.path],
 		});
+		await this.applyStoredInterruption(this.live.get(info.id));
+		return info;
 	}
 
 	// No JSONL: an index-only session. Pi always allocates a fresh id at the
@@ -238,13 +278,15 @@ export async function attach(this: any, id: string): Promise<SessionInfo> {
 	const args = record.sessionFile
 		? ["--mode", "rpc", "--session-dir", this.options.sessionsDir, "--session", record.sessionFile, ...name]
 		: ["--mode", "rpc", "--session-dir", this.options.sessionsDir, ...name];
-	return await this.spawn({
+	const info = await this.spawn({
 		cwd: record.cwd,
 		logicalId: record.logicalId,
 		createdAt: record.createdAt,
 		worktree: record.worktree,
 		args,
 	});
+	await this.applyStoredInterruption(this.live.get(info.id));
+	return info;
 }
 
 /**
@@ -295,7 +337,238 @@ export async function respawnSession(this: any, id: string): Promise<SessionInfo
 	return info;
 }
 
+// ------------------------------------------------------------------ recovery
+
+/** The live entry for either a Pi id or the stable logical id. */
+function liveBySession(hub: any, id: string): LiveSession | undefined {
+	return hub.live.get(id) ?? [...hub.live.values()].find((entry: LiveSession) => entry.info.logicalId === id);
+}
+
+/**
+ * An exit is a crash for recovery purposes when a turn, a tool, a bash command
+ * or a blocking dialog was still in flight. Child state is authoritative here:
+ * the JSONL cannot tell a crash from a turn Pi had just finished.
+ */
+function isUnsettled(live: LiveSession): boolean {
+	return (
+		live.info.state === "busy" ||
+		live.thinking?.active === true ||
+		Boolean(live.bashId) ||
+		(live.pendingUi?.size ?? 0) > 0 ||
+		(live.runningTools?.size ?? 0) > 0
+	);
+}
+
+/**
+ * Record an unexpected child exit and start the bounded retry. The live entry is
+ * already gone; the waiting sockets move to the replacement once it spawns.
+ */
+export function noteUnexpectedExit(this: any, live: LiveSession, unsettled: boolean, reason: string): void {
+	const key = interruptedKey(live.info);
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	if (unsettled) {
+		void writeInterrupted(this.pendingWrites, dataDir, key, reason).catch((error: unknown) => {
+			this.options.log(`interrupted marker write failed for ${key}: ${(error as Error).message}`);
+		});
+	}
+	const previous = this.recoveries.get(key) as RecoveryState | undefined;
+	const now = Date.now();
+	const resetMs = this.options.recoveryResetMs ?? DEFAULT_RECOVERY_RESET_MS;
+	const attempts = previous && now - previous.lastExitAt <= resetMs ? previous.attempts : 0;
+	const interrupted = unsettled || previous?.interrupted === true;
+	const state: RecoveryState = {
+		key,
+		attempts,
+		lastExitAt: now,
+		interrupted,
+		subs: live.subs,
+		info: {
+			...live.info,
+			state: "error",
+			...(interrupted ? { interrupted: true } : {}),
+		},
+	};
+	this.recoveries.set(key, state);
+	this.scheduleRecoveryAttempt(state);
+}
+
+/** Start the next bounded attempt, or stop for good when the budget is spent. */
+export function scheduleRecoveryAttempt(this: any, state: RecoveryState): void {
+	if (state.timer) clearTimeout(state.timer);
+	const backoffs: number[] = this.options.recoveryBackoffMs ?? DEFAULT_RECOVERY_BACKOFF;
+	const limit = this.options.recoveryAttempts ?? Math.max(1, backoffs.length);
+	if (state.attempts >= limit) {
+		state.timer = undefined;
+		this.options.log(`recovery stopped for ${state.key}: ${state.attempts} automatic attempt(s) used`);
+		const frame = frameError("pi keeps exiting; automatic recovery stopped");
+		for (const sub of state.subs) {
+			try {
+				sub(frame);
+			} catch {
+				state.subs.delete(sub);
+			}
+		}
+		return;
+	}
+	const delay = backoffs[Math.min(state.attempts, backoffs.length - 1)] ?? 500;
+	state.attempts += 1;
+	state.timer = setTimeout(() => {
+		state.timer = undefined;
+		void this.attemptRecovery(state.key).catch((error: unknown) => {
+			this.options.log(`recovery failed for ${state.key}: ${(error as Error).message}`);
+		});
+	}, delay);
+	state.timer.unref?.();
+}
+
+/**
+ * One automatic reattach from the existing JSONL, through the same spawn path as
+ * `respawnSession`. The waiting subscribers are adopted by the replacement, so a
+ * parked transcript keeps receiving events after the crash.
+ */
+export async function attemptRecovery(this: any, key: string): Promise<void> {
+	const state = this.recoveries.get(key) as RecoveryState | undefined;
+	if (!state) return;
+	const existing = liveBySession(this, key);
+	if (existing) {
+		// The user attached during the backoff; never spawn a second child.
+		if (state.interrupted) {
+			existing.info.interrupted = true;
+			this.emitStatus(existing);
+		}
+		return;
+	}
+	const record = await this.findRecord(key);
+	const sessionFile = record?.sessionFile;
+	if (!record || !sessionFile || !(await pathExists(sessionFile))) {
+		this.recoveries.delete(key);
+		this.options.log(`not recovering ${key}: its session file is gone`);
+		return;
+	}
+	try {
+		const info = await this.spawn({
+			cwd: record.cwd,
+			logicalId: record.logicalId,
+			createdAt: record.createdAt,
+			worktree: record.worktree,
+			args: ["--mode", "rpc", "--session", sessionFile],
+		});
+		const replacement = this.live.get(info.id);
+		if (replacement) {
+			replacement.subs = state.subs;
+			if (state.interrupted) replacement.info.interrupted = true;
+			this.emitStatus(replacement);
+		}
+		state.info = info;
+		this.options.log(`recovered ${key} after an unexpected exit`);
+		void this.list()
+			.then((infos: SessionInfo[]) => this.broadcastList(infos))
+			.catch(() => {});
+	} catch (error) {
+		this.options.log(`recovery spawn failed for ${key}: ${(error as Error).message}`);
+		state.lastExitAt = Date.now();
+		this.scheduleRecoveryAttempt(state);
+	}
+}
+
+/** Drop any pending automatic retry for a Pi id or logical id. */
+export function cancelRecovery(this: any, id: string): void {
+	for (const [key, state] of this.recoveries) {
+		if (key === id || state.info.id === id || state.info.logicalId === id) {
+			if (state.timer) clearTimeout(state.timer);
+			this.recoveries.delete(key);
+		}
+	}
+}
+
+/** Leave the board (archive/delete): no retry and no marker may survive. */
+export async function discardRecovery(this: any, id: string): Promise<void> {
+	const live = liveBySession(this, id);
+	const key = live ? interruptedKey(live.info) : id;
+	this.cancelRecovery(id);
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	await removeInterrupted(this.pendingWrites, dataDir, key).catch((error: unknown) => {
+		this.options.log(`interrupted marker removal failed for ${key}: ${(error as Error).message}`);
+	});
+}
+
+/**
+ * A prompt or an explicit Continue settles the interrupted turn: clear the live
+ * flag and the persisted marker synchronously, so two Continue frames can never
+ * both send a prompt.
+ */
+export function clearInterrupted(this: any, id: string): void {
+	const live = liveBySession(this, id);
+	const key = live ? interruptedKey(live.info) : id;
+	const state = this.recoveries.get(key) as RecoveryState | undefined;
+	const wasInterrupted = live?.info.interrupted === true || state?.interrupted === true;
+	if (!wasInterrupted) return;
+	if (state) state.interrupted = false;
+	if (live?.info.interrupted) {
+		delete live.info.interrupted;
+		this.emitStatus(live);
+	}
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	void removeInterrupted(this.pendingWrites, dataDir, key).catch((error: unknown) => {
+		this.options.log(`interrupted marker removal failed for ${key}: ${(error as Error).message}`);
+	});
+}
+
+/** Put a persisted marker back on a newly attached child. */
+export async function applyStoredInterruption(this: any, live: LiveSession | undefined): Promise<void> {
+	if (!live || live.info.id === "") return;
+	const key = interruptedKey(live.info);
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	await settledInterruptedWrite(this.pendingWrites, dataDir, key);
+	const record = await readInterrupted(dataDir, key);
+	if (!record) return;
+	if (this.live.get(live.info.id) !== live) return;
+	live.info.interrupted = true;
+	this.emitStatus(live);
+}
+
+/**
+ * User-gated continuation. Exactly one prompt is sent; a second frame is refused
+ * because the first cleared the marker synchronously. The user may continue a
+ * session whose automatic retries were exhausted, which attaches it once.
+ */
+export async function continueSession(this: any, id: string): Promise<void> {
+	let live = liveBySession(this, id);
+	if (!live) {
+		// Only an interrupted crash may attach here. A plain Continue on a
+		// non-interrupted id must not become an implicit spawn path.
+		const state =
+			(this.recoveries.get(id) as RecoveryState | undefined) ??
+			[...this.recoveries.values()].find((entry: RecoveryState) => entry.info.id === id);
+		if (!state?.interrupted && !(await hasStoredInterruption(this, id))) {
+			throw new Error("session has no interrupted turn to continue");
+		}
+		this.cancelRecovery(id);
+		const info = await this.attach(id);
+		live = this.live.get(info.id);
+	}
+	if (!live) throw new Error(`session ${id} is not attached`);
+	const key = interruptedKey(live.info);
+	const state = this.recoveries.get(key) as RecoveryState | undefined;
+	if (live.info.interrupted !== true && state?.interrupted !== true) {
+		throw new Error("session has no interrupted turn to continue");
+	}
+	this.clearInterrupted(id);
+	await this.prompt(id, CONTINUE_PROMPT);
+}
+
+/** True when the data dir still carries an interrupted marker for this session. */
+async function hasStoredInterruption(hub: any, id: string): Promise<boolean> {
+	const record = await hub.findRecord(id);
+	if (!record) return false;
+	const dataDir = hub.options.dataDir ?? dirname(hub.options.sessionsDir);
+	await settledInterruptedWrite(hub.pendingWrites, dataDir, record.logicalId);
+	return Boolean(await readInterrupted(dataDir, record.logicalId));
+}
+
 export async function stop(this: any, id: string): Promise<SessionInfo> {
+	// An intentional stop never recovers.
+	this.cancelRecovery(id);
 	const live = this.live.get(id);
 	if (!live) {
 		const known = (await this.list()).find((info) => info.id === id);
@@ -325,6 +598,7 @@ export function announceRestart(this: any): void {
 }
 
 export async function shutdown(this: any): Promise<void> {
+	for (const key of [...this.recoveries.keys()]) this.cancelRecovery(key);
 	await Promise.all([...this.live.keys()].map((id) => this.stop(id).catch(() => {})));
 }
 
@@ -385,12 +659,18 @@ export async function spawn(
 		onExit: (code, signal) => {
 			const live = this.live.get(info.id);
 			if (live?.proc === proc) {
+				const reason = `${code ?? signal}`;
+				// Capture child state before clearing it: this is the only place the hub
+				// knows whether a turn was still in flight when the child died.
+				const unsettled = isUnsettled(live);
 				this.live.delete(info.id);
 				this.clearIdle(live);
 				this.clearPendingUi(live);
 				live.info.state = "error";
-				this.broadcast(live, frameError(`pi exited (${code ?? signal})`));
+				if (unsettled) live.info.interrupted = true;
+				this.broadcast(live, frameError(`pi exited (${reason})`));
 				this.emitStatus(live);
+				this.noteUnexpectedExit(live, unsettled, reason);
 				void this.refreshAwaitingUser(live);
 				void this.refreshPeers().catch(() => {});
 			}

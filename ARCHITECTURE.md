@@ -206,6 +206,30 @@ Boot cost is the reason `--use-system-pi` remains available as an explicit opt-o
 One child process per _attached_ session. `--idle-ms` detaches it; the list still
 shows the session as `stopped` from the JSONL header, and opening it reattaches.
 
+### Crash recovery
+
+An unexpected child exit is not the same as an intentional detach. `stop`,
+`shutdown`, archive/delete and `respawnSession` remove or replace the live entry
+before closing the child, so their exit never reaches the recovery path. Any
+other exit is a crash: `onExit` captures the child state first (busy turn, live
+thinking, running bash, running tool, pending dialog), deletes the live entry
+and schedules at most two automatic respawns from the same JSONL through the
+normal `spawn` path, after 500 ms and then 2 s. Waiting sockets are adopted by
+the replacement, so an open transcript keeps streaming. A child that keeps
+exiting spends the budget and the hub stops with a terminal `error`; a child that
+ran longer than 30 s before exiting gets a fresh budget. Opening the session or
+sending a prompt is always a user-driven attach and cancels any pending retry.
+
+When the captured state was unsettled, the crash is an interrupted turn, not a
+silently idle session: `SessionInfo.interrupted` is set on the error status and
+on the replacement, and `<data-dir>/interrupted/<logical-id>.json` records it
+atomically so a daemon restart or a later attach still shows the marker. The
+client paints one local transcript row with a single Continue action; `continue`
+sends exactly one prompt (`The previous turn was interrupted. Continue from where
+you left off.`) and clears the marker synchronously, so a second frame is
+refused. Tools are never replayed. Archive/delete remove the marker; an
+intentional stop keeps it, so reopening can still continue after a user attach.
+
 Opening a session is a two-step paint. The hub reads the JSONL tail **before**
 spawning (`src/hub.ts` `window()`): up to the last 200 entries, reading backwards
 until ~256 KB of raw line bytes, whichever bound comes first, with each entry's
@@ -406,6 +430,7 @@ Client → hub:
 | `copy`                                   | –                                           | `get_last_assistant_text`, answered with a `copy` frame                                                                                                                                                                                                              |
 | `set_model_query` / `set_thinking_query` | `query`                                     | resolve against `get_available_models` / levels, then set                                                                                                                                                                                                            |
 | `abort`                                  | –                                           | `abort`                                                                                                                                                                                                                                                              |
+| `continue`                               | –                                           | user-gated continuation of an interrupted turn: send one fixed prompt, clear the live/persisted marker; a second frame is refused because the first clears it synchronously |
 | `earlier`                                | `before` (entry id)                         | hub reads the preceding window from the JSONL and replies with `history`                                                                                                                                                                                             |
 | `entry`                                  | `id` (entry id)                             | hub reads that one full entry from the JSONL and replies with `entry`, or an error while it is not on disk                                                                                                                                                           |
 | `stop`                                   | –                                           | detach process, keep JSONL                                                                                                                                                                                                                                           |
@@ -1070,7 +1095,8 @@ protocol path is still one obvious place to start:
 | `src/backend.ts`                                                            | the spawn seam; the hub defaults to `pixip-pi-host` and `--use-system-pi` selects the `pi --mode rpc` child without changing hub state |
 | `src/rpc.ts`                                                                | LF framing, response correlation, original-record passthrough                                                                          |
 | `src/hub.ts`                                                                | public `Hub` facade and shared state; one method per operation                                                                         |
-| `src/hubLive.ts`                                                            | one child: spawn, records/events, pending UI timers, footer, idle detach                                                               |
+| `src/hubLive.ts`                                                            | one child: spawn, records/events, pending UI timers, footer, idle detach, bounded crash recovery  |
+| `src/recoveryStore.ts`                                                      | durable `<data-dir>/interrupted/<logical-id>.json` marker for an interrupted turn (write, read, remove)                          |
 | `src/hubStore.ts`                                                           | `sessions.json`, JSONL disk scan, archive/trash store, restore                                                                         |
 | `src/queueStore.ts`                                                         | durable `<data-dir>/queue/<logical-id>.json` record for the hub-owned pending queue (replace, read, remove)                            |
 | `src/hubControl.ts`                                                         | snapshot/history, prompt/steer, queue/bash, policy, soft refresh                                                                       |

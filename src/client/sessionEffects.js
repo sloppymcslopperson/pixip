@@ -5,6 +5,7 @@ import { clearCompaction } from "./compaction.js";
 import { installDeps } from "./configure.js";
 import { applyInfo } from "./sessionView.js";
 import { closePlan, openedPlan, snapshotPlan, statusPlan } from "./sessionPlan.js";
+import { appendInterruptedCard, clearInterruptedCard } from "./transcript.js";
 import { toast } from "./toast.js";
 import { restoreReloadNotice } from "./reload.js";
 import { connect, rekeyConnection, send } from "./transport.js";
@@ -72,10 +73,17 @@ export function handleSnapshot(frame) {
 	if (plan.repaint) deps.renderTranscript();
 	applyInfo();
 	restoreReloadNotice();
+	syncInterrupted();
 	if (state.restartNoticePending) {
 		state.restartNoticePending = false;
 		void deps.appendRestartNotice(plan.interrupted);
 	}
+}
+
+/** One local marker/Continue row for a recovered child, driven by info.interrupted. */
+function syncInterrupted() {
+	if (state.info?.interrupted === true) appendInterruptedCard();
+	else clearInterruptedCard();
 }
 
 export function handleRestarting() {
@@ -95,6 +103,7 @@ export function handleStatus(frame) {
 	state.info = frame.session;
 	if (state.info?.state === "stopped" || state.info?.state === "error") clearCompaction();
 	applyInfo();
+	syncInterrupted();
 	if (plan.quit) {
 		state.quitting = false;
 		location.hash = "";
