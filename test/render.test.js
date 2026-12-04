@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { markdownToHtml } from "../src/client/markdown.js";
 import {
 	ansiToHtml,
+	assistantErrorHtml,
 	bashCardHtml,
 	bashStartCard,
 	compactionBoundaryLabel,
@@ -337,6 +338,41 @@ describe("markdown", () => {
 			assert.equal(html.includes("data-reftag"), false);
 			assert.equal(html.includes("fork-action"), false);
 		}
+	});
+
+	it("renders a failed turn instead of nothing", () => {
+		const message = {
+			role: "assistant",
+			content: [],
+			stopReason: "error",
+			errorMessage:
+				'opencode-go API error (400): {"type":"invalid_request_error","message":"Every provider serving this model trains on request data."}',
+		};
+		const html = renderMessage(message);
+		assert.match(html, /<section class="block assistant error">/);
+		assert.match(html, /opencode-go API error \(400\): Every provider serving this model trains on request data\./);
+		assert.equal(html.includes("invalid_request_error"), false);
+		assert.equal(
+			renderMessage({ role: "assistant", content: [], stopReason: "error" }).includes("the request failed"),
+			true,
+		);
+		// A normal stop has no error block.
+		assert.equal(
+			renderMessage({ role: "assistant", content: [{ type: "text", text: "hi" }], stopReason: "stop" }).includes(
+				"assistant error",
+			),
+			false,
+		);
+	});
+
+	it("escapes a raw, non-JSON provider error", () => {
+		const html = assistantErrorHtml({
+			role: "assistant",
+			content: [],
+			stopReason: "error",
+			errorMessage: "boom <script>",
+		});
+		assert.match(html, /boom &lt;script&gt;/);
 	});
 
 	it("keeps thinking blocks as escaped ansi text in the shared box", () => {

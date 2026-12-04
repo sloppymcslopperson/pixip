@@ -218,6 +218,18 @@ button.agent-sender:focus-visible {
 .block.assistant .who {
 	color: var(--accent);
 }
+/* A failed turn: Pi sends an assistant message with no content and an
+   errorMessage. Show it as a red block instead of nothing at all. */
+.block.assistant.error {
+	border-left-color: var(--err);
+}
+.block.assistant.error .who {
+	color: var(--err);
+}
+.block.assistant.error .text {
+	white-space: pre-wrap;
+	color: color-mix(in srgb, var(--err) 80%, var(--fg));
+}
 .block.meta {
 	border-left-color: var(--line);
 	color: var(--fg-dim);

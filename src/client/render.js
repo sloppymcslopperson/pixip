@@ -402,6 +402,41 @@ export function renderUserContent(message, context = {}) {
 	};
 }
 
+/**
+ * Provider failure carried by an assistant message. Pi ends a failed turn with
+ * `stopReason: "error"` and an `errorMessage` but no content, so without this
+ * the turn paints nothing at all and the UI looks hung. The common shape is
+ * `provider API error (400): {"type":…,"message":"…"}`; keep the prefix and
+ * lift the nested message so the useful sentence is readable.
+ */
+export function assistantErrorText(message) {
+	if (!message || typeof message !== "object" || message.stopReason !== "error") return "";
+	const raw = typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
+	const split = /^(.*?):\s*(\{[\s\S]*\})$/.exec(raw);
+	if (split) {
+		try {
+			const body = JSON.parse(split[2]);
+			const nested = typeof body?.message === "string" ? body.message.trim() : "";
+			if (nested) return `${split[1]}: ${nested}`;
+		} catch {
+			// Not JSON after all: show the raw text.
+		}
+	}
+	return raw || "the request failed";
+}
+
+/** Inside of the error block (no `<section>`), for the live transcript path. */
+export function assistantErrorBodyHtml(message) {
+	const text = assistantErrorText(message);
+	if (!text) return "";
+	return `<div class="who">pi</div><div class="text">${escapeHtml(text)}</div>`;
+}
+
+export function assistantErrorHtml(message) {
+	const body = assistantErrorBodyHtml(message);
+	return body ? `<section class="block assistant error">${body}</section>` : "";
+}
+
 export function renderMessage(message, entryId, context = {}) {
 	if (!message || typeof message !== "object") return "";
 	if (message.role === "user") {
@@ -411,7 +446,7 @@ export function renderMessage(message, entryId, context = {}) {
 		return `<section class="block ${content.className}">${content.html}</section>`;
 	}
 	if (message.role === "assistant") {
-		return renderAssistant(message.content ?? []);
+		return renderAssistant(message.content ?? []) + assistantErrorHtml(message);
 	}
 	if (message.role === "toolResult") {
 		const { output, image } = toolResultParts(message, context.sessionId);

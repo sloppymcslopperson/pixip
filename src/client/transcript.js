@@ -11,6 +11,8 @@ import { applyInfo, renderPeerNotice, setBusy } from "./sessionView.js";
 import { queueFromEvent } from "./queue.js";
 import { reconcilePendingEcho, reconcilePendingQueue } from "./pendingView.js";
 import {
+	assistantErrorBodyHtml,
+	assistantErrorHtml,
 	escapeHtml,
 	renderAssistant,
 	renderAssistantBody,
@@ -209,7 +211,9 @@ export function htmlOf(entries, calls) {
 	const blocks = [];
 	for (const entry of entries) {
 		if (entry?.type === "message" && entry.message?.role === "assistant") {
-			blocks.push(tagAssistantEntry(renderAssistant(entry.message.content, false), entry));
+			blocks.push(
+				tagAssistantEntry(renderAssistant(entry.message.content, false) + assistantErrorHtml(entry.message), entry),
+			);
 			continue;
 		}
 		if (entry?.type === "message" && entry.message?.role === "toolResult") {
@@ -538,6 +542,8 @@ export function handleEvent(event) {
 				} else if (section) {
 					section.remove();
 				}
+				const failure = assistantErrorBodyHtml(message);
+				if (failure) appendBlock("assistant error", failure, true);
 				if (thought) {
 					if (answer) answer.insertAdjacentHTML("beforebegin", thought);
 					else {
