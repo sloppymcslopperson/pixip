@@ -7,6 +7,7 @@
 // open, server muted) so returning reuses the warm socket instead of paying a
 // WebSocket handshake.
 import { state } from "./kernel/state.js";
+import { csrfToken } from "./csrf.js";
 
 const DASHBOARD = "";
 const OPEN = 1;
@@ -86,6 +87,8 @@ export function configureTransport(handlers) {
 export function socketUrl(sessionId, cursor = null) {
 	const scheme = location.protocol === "https:" ? "wss" : "ws";
 	const params = new URLSearchParams();
+	const token = csrfToken();
+	if (token) params.set("csrf", token);
 	if (sessionId) params.set("session", sessionId);
 	// Reconnect with the durable entry cursor when this page already holds the
 	// transcript: the hub then sends only the delta instead of the full window.

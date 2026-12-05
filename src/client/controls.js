@@ -1,4 +1,5 @@
 // Client controls module; shared state lives in kernel/state.js.
+import { withCsrf } from "./csrf.js";
 import { restoreDistance } from "./scroll.js";
 import { toast } from "./toast.js";
 import {
@@ -85,7 +86,7 @@ export function bindScaleButton(button, step) {
 export async function softRefresh() {
 	ui.reload.disabled = true;
 	try {
-		const response = await fetch("/api/refresh", { method: "POST" });
+		const response = await fetch("/api/refresh", { method: "POST", headers: withCsrf() });
 		const body = await response.json().catch(() => ({}));
 		if (!response.ok) throw new Error(body.error ?? `refresh failed (${response.status})`);
 		location.reload();

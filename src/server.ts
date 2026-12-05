@@ -106,6 +106,8 @@ interface ServerState {
 	reloads: number;
 	/** Browser-only capability for the user-initiated `/reload` control frame. */
 	nonce: string;
+	/** Per-daemon CSRF token injected into `index.html`; browsers echo it back. */
+	csrf: string;
 	/** Read at call time so an open listener runs the current generation. */
 	impl: ServerImpl;
 	/** One reload at a time; reset when the promise settles. */
@@ -251,6 +253,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 		restarting: false,
 		...(options.restart ? { restart: options.restart } : {}),
 		nonce: randomBytes(16).toString("hex"),
+		csrf: randomBytes(32).toString("hex"),
 		broadcast,
 	} as ServerState;
 	state.impl = createImpl(hub, state, options, broadcast);
@@ -262,7 +265,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 
 	server.on("upgrade", (req, socket, head) => {
 		const url = new URL(req.url ?? "/", "http://localhost");
-		if (url.pathname !== "/ws") {
+		if (url.pathname !== "/ws" || !crossSiteAllowed(req, url, state)) {
 			socket.destroy();
 			return;
 		}
@@ -315,6 +318,11 @@ async function handleHttp(
 		res.writeHead(status, { "content-type": type, "cache-control": "no-store" });
 		res.end(body);
 	};
+
+	if (MUTATING_METHODS.has(req.method ?? "") && !crossSiteAllowed(req, url, state)) {
+		send(403, JSON.stringify({ error: "cross-site request refused" }));
+		return;
+	}
 
 	try {
 		// Dev-only fixture for the A2UI panel path: the client requests it from
@@ -765,7 +773,7 @@ async function handleHttp(
 			send(404, JSON.stringify({ error: "not found" }));
 			return;
 		}
-		const body = normalized === "/index.html" ? injectReloadNonce(asset, state.nonce) : asset;
+		const body = normalized === "/index.html" ? injectPageMeta(asset, state.nonce, state.csrf) : asset;
 		send(200, body, CONTENT_TYPES[extname(normalized)] ?? "application/octet-stream");
 	} catch (error) {
 		const status =
@@ -1419,14 +1427,44 @@ async function handleCommand(
 }
 
 /** Put the per-daemon reload nonce into the served index without touching disk. */
-function injectReloadNonce(asset: Buffer, nonce: string): Buffer {
-	const text = asset.toString("utf8");
-	const tag = `<meta name="pixip-reload-nonce" content="${nonce}" />`;
-	if (text.includes('name="pixip-reload-nonce"')) {
-		return Buffer.from(text.replace(/<meta name="pixip-reload-nonce"[^>]*>/, tag));
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+/**
+ * Cross-site guard for the socket upgrade and state-changing REST calls.
+ *
+ * A browser always sends `Origin` on a cross-site request, so a present Origin
+ * must match the `Host` the request arrived on and must carry the per-page CSRF
+ * token injected into `index.html`. A request with no Origin is a native client
+ * (CLI, curl, tests) and is allowed: it cannot be a cross-site browser request.
+ * Loopback is a deployment posture, not an authentication boundary.
+ */
+function crossSiteAllowed(req: IncomingMessage, url: URL, state: ServerState): boolean {
+	const origin = req.headers.origin;
+	if (origin === undefined) return true;
+	let originHost: string;
+	try {
+		originHost = new URL(origin).host;
+	} catch {
+		return false;
 	}
-	if (text.includes("<head>")) return Buffer.from(text.replace("<head>", `<head>\n\t\t${tag}`));
-	return Buffer.from(`${tag}\n${text}`);
+	if (originHost !== req.headers.host) return false;
+	const supplied = req.headers["x-pixip-csrf"] ?? url.searchParams.get("csrf") ?? "";
+	if (typeof supplied !== "string" || supplied.length !== state.csrf.length) return false;
+	return timingSafeEqual(Buffer.from(supplied), Buffer.from(state.csrf));
+}
+
+/** Inject the reload nonce and the CSRF token into the served page shell. */
+function injectPageMeta(asset: Buffer, nonce: string, csrf: string): Buffer {
+	const withNonce = upsertMeta(asset.toString("utf8"), "pixip-reload-nonce", nonce);
+	return Buffer.from(upsertMeta(withNonce, "pixip-csrf", csrf));
+}
+
+function upsertMeta(text: string, name: string, content: string): string {
+	const tag = `<meta name="${name}" content="${content}" />`;
+	const pattern = new RegExp(`<meta name="${name}"[^>]*>`);
+	if (pattern.test(text)) return text.replace(pattern, tag);
+	if (text.includes("<head>")) return text.replace("<head>", `<head>\n\t\t${tag}`);
+	return `${tag}\n${text}`;
 }
 
 /**

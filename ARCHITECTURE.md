@@ -58,6 +58,54 @@ remote terminal.
 6. **Isolation for development.** `--data-dir` sets `--session-dir`; nothing in
    `~/.pi/agent/sessions` is read or written by tests.
 
+## Security model
+
+pixip is a local control surface for real Pi sessions, so the model is thin at
+the bind layer and deliberate at the request layer. Two owner-approved rules
+shape it (`closed/00-agents-rule-approvals`):
+
+- **Loopback by default.** A non-loopback bind is an explicit opt-in that logs a
+  warning. There is no authentication today; that is the current posture, not a
+  target, and it may not be cited to skip security work.
+- **Seams, not walls.** pixip's own model must not interfere with, and must
+  facilitate, a user adding their own authentication on top of it, and with
+  sandboxing the daemon, the Pi children or the browser.
+
+### Cross-site guard
+
+Any web page can reach a loopback port, so the HTTP and socket layers carry a
+guard that assumes no authentication exists but refuses cross-site browser
+traffic:
+
+- The daemon mints a 32-byte CSRF token at startup and injects it into the
+  served `index.html` as `<meta name="pixip-csrf">`, next to the reload nonce. A
+  cross-origin page cannot read the page, so it cannot read the token.
+- `/ws` requires `?csrf=<token>`; REST mutations (POST/PUT/PATCH/DELETE)
+  require `x-pixip-csrf`.
+- A request is refused when `Origin` is present and either its host differs from
+  the request's `Host` or the token does not match (`timingSafeEqual`). A request
+  with **no** `Origin` is a native client (CLI, curl, tests) and is allowed:
+  browsers always send `Origin` on cross-site requests, so an absent `Origin`
+  cannot be cross-site browser traffic.
+- Refusal happens before any hub work and returns 403; the token is never
+  logged.
+
+This is not authentication. It is the floor that makes "no auth" survivable on
+loopback, and the place a real scheme plugs in (bind, Origin/CSRF checks,
+headers, a proxy in front).
+
+### Sandboxing
+
+Nothing on the hub or spawn path may require a capability a sandbox removes:
+
+- The runtime dir is an owned `XDG_RUNTIME_DIR`, else `<data-dir>/run`. `$HOME`
+  is never written, and a read-only `$HOME` is a supported environment.
+- The port is unprivileged, and the bind address is a flag rather than a baked
+  default, so a proxy or restricted network namespace can sit in front.
+- `--data-dir` is the only write root. The child inherits the user's own
+  environment and Pi config, so it can be wrapped, restricted or run inside a
+  container without pixip knowing.
+
 ## Options file
 
 `<data-dir>/pixip.toml` holds admin program defaults for one instance. It is not

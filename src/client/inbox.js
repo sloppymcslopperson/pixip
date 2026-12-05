@@ -1,6 +1,7 @@
 // Inbox feature: dashboard bottom bar, dedicated inbox page, filters and
 // sender replies. Everything user-visible is built with textContent; message
 // bodies are never treated as HTML.
+import { withCsrf } from "./csrf.js";
 import { openSession } from "./navigation.js";
 import { closeSheet, sheetHeader } from "./sheetShell.js";
 import { toast } from "./toast.js";
@@ -120,7 +121,7 @@ export function inboxSessionsChanged() {
 async function inboxJson(path, init = {}) {
 	const response = await fetch(path, {
 		...init,
-		headers: { ...(init.headers ?? {}), "content-type": "application/json" },
+		headers: withCsrf({ ...(init.headers ?? {}), "content-type": "application/json" }),
 	});
 	const text = await response.text();
 	let body = {};

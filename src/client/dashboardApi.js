@@ -1,6 +1,8 @@
 // Dashboard HTTP surface: every dashboard fetch lives here, never in a render
 // module. Callers own the rendering and error/empty fallbacks.
 
+import { withCsrf } from "./csrf.js";
+
 export async function listSessions() {
 	try {
 		return await (await fetch("/api/sessions")).json();
@@ -10,7 +12,7 @@ export async function listSessions() {
 }
 
 export async function apiJson(path, options = {}) {
-	const response = await fetch(path, options);
+	const response = await fetch(path, { ...options, headers: withCsrf(options.headers ?? {}) });
 	const body = await response.json().catch(() => ({}));
 	if (!response.ok) {
 		const error = new Error(body.error ?? `request failed (${response.status})`);
