@@ -659,6 +659,7 @@ export async function spawn(
 			...(this.childDaemonUrl ? { PIXIP_DAEMON_URL: this.childDaemonUrl } : {}),
 			...(this.inboxToken ? { PIXIP_INBOX_TOKEN: this.inboxToken } : {}),
 		},
+		dataDir: this.options.dataDir,
 		onRecord: (raw, record) => this.onRecord(info, raw, record),
 		onStderr: (chunk) => this.options.log(`[${host ? "host" : "pi"} ${input.cwd}] ${chunk.trimEnd()}`),
 		onExit: (code, signal) => {

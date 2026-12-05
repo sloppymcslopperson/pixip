@@ -10,8 +10,9 @@
  *
  * The returned environment also carries a usable `XDG_RUNTIME_DIR`: helpers like
  * the browser tool refuse to run without one. An unset or foreign value falls
- * back to `~/.run`, created with mode 0700. Nothing is written to `process.env`;
- * only the spawned child sees the repaired value.
+ * back to `<data-dir>/run`, created with mode 0700, so a sandboxed run with a
+ * read-only `$HOME` still spawns. Nothing is written to `process.env`; only the
+ * spawned child sees the repaired value.
  *
  * Only session identity is removed. Provider auth, Pi config vars, PATH, and
  * proxy settings are inherited untouched, and an explicit `extra` value wins
@@ -19,7 +20,7 @@
  */
 
 import { chmodSync, mkdirSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const SESSION_KEYS = ["PI_SESSION_ID", "PI_SESSION_FILE"] as const;
@@ -34,13 +35,19 @@ function ownedByCurrentUser(path: string): boolean {
 	}
 }
 
-/** A runtime dir we own, falling back to `~/.run` without touching the parent env. */
-function runtimeDir(base: NodeJS.ProcessEnv): string {
+/**
+ * A runtime dir we own, created without touching the parent env or `$HOME`.
+ *
+ * Preference order: an owned `XDG_RUNTIME_DIR`, then `<data-dir>/run`. The
+ * data-dir path is the normal case; the temp-dir form only covers a caller that
+ * has no data dir at all, and still avoids `$HOME` so a sandbox can mount it
+ * read-only.
+ */
+function runtimeDir(base: NodeJS.ProcessEnv, dataDir?: string): string {
 	const configured = base["XDG_RUNTIME_DIR"]?.trim();
 	if (configured && ownedByCurrentUser(configured)) return configured;
 
-	const home = base["HOME"]?.trim() || homedir();
-	const dir = join(home, ".run");
+	const dir = dataDir ? join(dataDir, "run") : join(tmpdir(), `pixip-runtime-${process.getuid?.() ?? "user"}`);
 	let stat;
 	try {
 		stat = statSync(dir);
@@ -61,9 +68,10 @@ function runtimeDir(base: NodeJS.ProcessEnv): string {
 export function spawnEnv(
 	extra: Record<string, string | undefined> = {},
 	base: NodeJS.ProcessEnv = process.env,
+	dataDir?: string,
 ): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = { ...base };
 	for (const key of SESSION_KEYS) delete env[key];
-	env["XDG_RUNTIME_DIR"] = runtimeDir(env);
+	env["XDG_RUNTIME_DIR"] = runtimeDir(env, dataDir);
 	return { ...env, ...extra };
 }

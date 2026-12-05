@@ -302,7 +302,7 @@ export async function runTitlePi(this: any, live: LiveSession, prompt: string, m
 			args,
 			{
 				cwd: live.info.cwd,
-				env: spawnEnv(this.options.env),
+				env: spawnEnv(this.options.env, process.env, this.options.dataDir),
 				timeout: this.options.titleTimeoutMs ?? 15_000,
 				maxBuffer: 256 * 1024,
 			},

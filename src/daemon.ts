@@ -324,7 +324,7 @@ export async function startDaemon(input: {
 			detached: true,
 			stdio: ["ignore", log.fd, log.fd],
 			cwd: process.cwd(),
-			env: { ...spawnEnv(), ...env },
+			env: { ...spawnEnv({}, process.env, dataDir), ...env },
 		});
 		child.unref();
 		let exited = false;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 
@@ -62,29 +62,51 @@ describe("spawnEnv", () => {
 		assert.equal(env["XDG_RUNTIME_DIR"], runtime);
 	});
 
-	it("falls back to an owned ~/.run without touching the inherited env", async () => {
+	it("falls back to <data-dir>/run without touching $HOME or the inherited env", async () => {
 		const home = await tempRoot("pixip-runtime-home-");
+		const dataDir = await tempRoot("pixip-runtime-data-");
 		const base = { HOME: home, XDG_RUNTIME_DIR: join(home, "missing") };
-		const env = spawnEnv({}, base);
+		const env = spawnEnv({}, base, dataDir);
 
-		assert.equal(env["XDG_RUNTIME_DIR"], join(home, ".run"));
+		assert.equal(env["XDG_RUNTIME_DIR"], join(dataDir, "run"));
 		assert.equal(base.XDG_RUNTIME_DIR, join(home, "missing"));
-		assert.equal((await stat(join(home, ".run"))).mode & 0o777, 0o700);
+		assert.equal((await stat(join(dataDir, "run"))).mode & 0o777, 0o700);
+		await assert.rejects(stat(join(home, ".run")));
 	});
 
-	it("repairs a ~/.run with the wrong mode", async () => {
+	it("repairs a <data-dir>/run with the wrong mode", async () => {
+		const dataDir = await tempRoot("pixip-runtime-data-");
+		await mkdir(join(dataDir, "run"), { mode: 0o755 });
+		const env = spawnEnv({}, { HOME: "/nonexistent" }, dataDir);
+
+		assert.equal(env["XDG_RUNTIME_DIR"], join(dataDir, "run"));
+		assert.equal((await stat(join(dataDir, "run"))).mode & 0o777, 0o700);
+	});
+
+	it("refuses a <data-dir>/run that is not a directory", async () => {
+		const dataDir = await tempRoot("pixip-runtime-data-");
+		await writeFile(join(dataDir, "run"), "not a directory");
+
+		assert.throws(() => spawnEnv({}, {}, dataDir), /exists but is not a directory/);
+	});
+
+	it("spawns with a read-only $HOME by keeping the runtime dir under the data dir", async () => {
 		const home = await tempRoot("pixip-runtime-home-");
-		await mkdir(join(home, ".run"), { mode: 0o755 });
+		const dataDir = await tempRoot("pixip-runtime-data-");
+		await chmod(home, 0o500);
+		try {
+			const env = spawnEnv({}, { HOME: home }, dataDir);
+			assert.equal(env["XDG_RUNTIME_DIR"], join(dataDir, "run"));
+		} finally {
+			await chmod(home, 0o700);
+		}
+	});
+
+	it("uses a temp runtime dir when the caller has no data dir", async () => {
+		const home = await tempRoot("pixip-runtime-home-");
 		const env = spawnEnv({}, { HOME: home });
 
-		assert.equal(env["XDG_RUNTIME_DIR"], join(home, ".run"));
-		assert.equal((await stat(join(home, ".run"))).mode & 0o777, 0o700);
-	});
-
-	it("refuses a ~/.run that is not a directory", async () => {
-		const home = await tempRoot("pixip-runtime-home-");
-		await writeFile(join(home, ".run"), "not a directory");
-
-		assert.throws(() => spawnEnv({}, { HOME: home }), /exists but is not a directory/);
+		assert.match(env["XDG_RUNTIME_DIR"] ?? "", /pixip-runtime-/);
+		await assert.rejects(stat(join(home, ".run")));
 	});
 });
