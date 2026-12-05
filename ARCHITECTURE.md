@@ -505,8 +505,9 @@ REST is only for discovery, process verbs and downloads: `GET /api/sessions`,
 (JSON `{cwd, worktree: {branch}, force?}`),
 `GET /api/sessions/:id/export.html` and `GET /api/sessions/:id/export.jsonl`
 (both `Content-Disposition: attachment`), `GET /api/info`, `GET /health`
-(`pid`, `startedAt`, `reloads`) and `POST /api/refresh`. Refresh accepts loopback
-peers and the exact bind address;
+(`pid`, `startedAt`, `reloads`) and `POST /api/refresh`. Refresh accepts a local
+peer (loopback or the exact bind address) and any peer that presents the page
+token;
 the worktree routes follow the server bind like the rest of the dashboard, because
 managing a tree is a normal session action rather than a host-local admin verb.
 Streaming never uses HTTP requests.
@@ -699,8 +700,9 @@ user's back:
 
 Children and websockets are untouched by a soft refresh; `/health` exposes
 `startedAt`, a `reloads` counter and the current daemon `generation`, so the CLI
-or the agent can verify it happened. The endpoint is loopback-only (the UI has no
-auth) and answers
+or the agent can verify it happened. The endpoint is host-local admin: a local
+peer is accepted, and a remote peer only with the page's CSRF token, so the
+reload control works from a phone on the VPN. It answers
 `{reloaded: ["assets", "config", "index", "commands"], reloads}`; the catalog is a
 client asset, so `commands` rides on the asset re-read.
 

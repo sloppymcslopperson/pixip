@@ -7,7 +7,7 @@ import { after, describe, it } from "node:test";
 import WebSocket from "ws";
 
 import type { Hub } from "../src/hub.ts";
-import { isLoopback, startServer, type RunningServer } from "../src/server.ts";
+import { isLoopback, refreshAllowed, startServer, type RunningServer } from "../src/server.ts";
 import { cleanupRoots, fixtureRoot, hubFor, spawns, waitFor, type TestPaths } from "./helpers/harness.ts";
 
 async function boot(paths: TestPaths, dev = false): Promise<{ hub: Hub; server: RunningServer }> {
@@ -193,5 +193,27 @@ describe("refresh guard", () => {
 			assert.equal(isLoopback(request("192.168.1.5"), host), false, host);
 			assert.equal(isLoopback(request("100.42.42.1"), host), false, host);
 		}
+	});
+
+	// `/api/refresh` is admin surface: a local peer may call it, and any other
+	// peer may call it only with the page token, which is how the reload control
+	// works from a phone on the VPN.
+	const remote = (headers: Record<string, string>) =>
+		({ socket: { remoteAddress: "100.42.42.2" }, headers }) as unknown as IncomingMessage;
+	const url = new URL("http://100.42.42.1:8137/api/refresh");
+	const token = "a".repeat(64);
+
+	it("allows a remote peer that presents the page token", () => {
+		const state = { csrf: token };
+		assert.equal(refreshAllowed(remote({ "x-pixip-csrf": token }), url, state, "100.42.42.1"), true);
+		assert.equal(refreshAllowed(remote({}), new URL(`${url.href}?csrf=${token}`), state, "100.42.42.1"), true);
+		assert.equal(refreshAllowed(request("127.0.0.1"), url, state, "100.42.42.1"), true);
+	});
+
+	it("refuses a remote peer with a wrong or missing token", () => {
+		const state = { csrf: token };
+		assert.equal(refreshAllowed(remote({ "x-pixip-csrf": "b".repeat(64) }), url, state, "100.42.42.1"), false);
+		assert.equal(refreshAllowed(remote({ "x-pixip-csrf": "short" }), url, state, "100.42.42.1"), false);
+		assert.equal(refreshAllowed(remote({}), url, state, "100.42.42.1"), false);
 	});
 });

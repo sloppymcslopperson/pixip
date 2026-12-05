@@ -362,9 +362,9 @@ async function handleHttp(
 			return;
 		}
 		if (req.method === "POST" && url.pathname === "/api/refresh") {
-			if (!isLoopback(req, options.host)) {
-				log(`refresh refused from non-loopback peer ${req.socket.remoteAddress ?? "?"}`);
-				send(403, JSON.stringify({ error: "refresh is loopback-only" }));
+			if (!refreshAllowed(req, url, state, options.host)) {
+				log(`refresh refused from peer ${req.socket.remoteAddress ?? "?"}`);
+				send(403, JSON.stringify({ error: "refresh needs a local peer or the page token" }));
 				return;
 			}
 			const report = await state.impl.refresh();
@@ -1429,6 +1429,13 @@ async function handleCommand(
 /** Put the per-daemon reload nonce into the served index without touching disk. */
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
+/** One request's CSRF token matches the daemon's page token. */
+function csrfMatches(req: IncomingMessage, url: URL, state: { csrf: string }): boolean {
+	const supplied = req.headers["x-pixip-csrf"] ?? url.searchParams.get("csrf") ?? "";
+	if (typeof supplied !== "string" || supplied.length !== state.csrf.length) return false;
+	return timingSafeEqual(Buffer.from(supplied), Buffer.from(state.csrf));
+}
+
 /**
  * Cross-site guard for the socket upgrade and state-changing REST calls.
  *
@@ -1448,9 +1455,17 @@ function crossSiteAllowed(req: IncomingMessage, url: URL, state: ServerState): b
 		return false;
 	}
 	if (originHost !== req.headers.host) return false;
-	const supplied = req.headers["x-pixip-csrf"] ?? url.searchParams.get("csrf") ?? "";
-	if (typeof supplied !== "string" || supplied.length !== state.csrf.length) return false;
-	return timingSafeEqual(Buffer.from(supplied), Buffer.from(state.csrf));
+	return csrfMatches(req, url, state);
+}
+
+/**
+ * `/api/refresh` is host-local admin, so a local peer may always call it. Any
+ * other peer is allowed only when it presents the page's CSRF token: reaching
+ * the daemon from another machine still requires the token the page holds, which
+ * is what makes the reload control work from a phone over the VPN.
+ */
+export function refreshAllowed(req: IncomingMessage, url: URL, state: { csrf: string }, host: string): boolean {
+	return isLoopback(req, host) || csrfMatches(req, url, state);
 }
 
 /** Inject the reload nonce and the CSRF token into the served page shell. */
