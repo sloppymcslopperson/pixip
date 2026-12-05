@@ -28,3 +28,21 @@ A cross-site web page can currently open `ws://127.0.0.1:8137/ws` and drive sess
 - `test/`: upgrade and mutation guard coverage (foreign origin, missing token, native client).
 
 \n### Result\n\n- `src/server.ts`: `state.csrf` is 32 random bytes per daemon; `injectPageMeta` injects both the reload nonce and a `<meta name=\"pixip-csrf\">` into the served page shell. `crossSiteAllowed()` allows a request with no `Origin` (native client) and otherwise requires the `Origin` host to equal the request `Host` plus a matching token, compared with `timingSafeEqual`.\n- Guarded the `/ws` upgrade and every POST/PUT/PATCH/DELETE request (403 before any hub work).\n- `src/client/csrf.js`: `csrfToken()` reads the meta tag, `withCsrf()` merges the header. `transport.js` appends `?csrf=` to the socket URL; `dashboardApi.apiJson`, `inbox.inboxJson`, `controls.softRefresh` and the upload fetch send `x-pixip-csrf`.\n- `test/csrf.test.ts`: 8 cases (foreign origin, missing token, matching token, native client) for both the socket and REST.\n\n### Verification\n\n- `npm run check` green: 651 tests, scripted browser pass at 390 and 1280, all five workspaces. The browser pass is the end-to-end proof that the real page sends the token on both the socket and its mutations.\n- `node --test test/csrf.test.ts`: 8 pass.\n\n### Note\n\nThe token is per daemon start, not per page load, so a `/reload` keeps open tabs valid while a restart invalidates them. That is intended: a restart reloads the browser anyway.\n
+
+### Non-loopback verification (2026-12-05)
+
+The live instance binds `100.42.42.1:8137`. A second daemon on the new code was
+started on `100.42.42.1:8155` with a scratch data dir and driven in a real
+browser at that address:
+
+- index.html carries the injected token; `/api/sessions` 200.
+- Same-origin upgrade with `?csrf=` opens; same-origin without it is refused;
+  foreign `Origin` is refused even with a valid token; no-`Origin` (native
+  client) opens.
+- `POST /api/refresh` from the box returns 200; the dashboard created a session
+  (REST mutation with `x-pixip-csrf`) and a prompt travelled over the socket and
+  came back (`vpn-ok`), at 390x844 and 1280x900 with no horizontal overflow.
+
+Two regression tests were added for binds whose host string is not the address a
+client uses: a wildcard bind reached via `127.0.0.1`, and a spoofed `Host` that
+is neither loopback nor the bind, with a matching `Origin`.

@@ -147,4 +147,58 @@ describe("cross-site guard", () => {
 			await server.close();
 		}
 	});
+
+	it("accepts the guard when the daemon is bound to a wildcard address", async () => {
+		const paths = await fixtureRoot("pixip-csrf-");
+		await writeFile(join(paths.clientDir, "index.html"), PAGE);
+		const hub = hubFor(paths, { log: (message) => paths.logs.push(message) });
+		const server = await startServer({
+			host: "0.0.0.0",
+			port: 0,
+			hub,
+			clientDir: paths.clientDir,
+			log: (message) => paths.logs.push(message),
+			dev: false,
+		});
+		const port = new URL(server.url).port;
+		const base = `http://127.0.0.1:${port}/`;
+		const origin = base.replace(/\/$/, "");
+		try {
+			const token = await pageToken(base);
+			const ws = await openSocket(`ws://127.0.0.1:${port}/ws?csrf=${token}`, {
+				headers: { origin },
+			});
+			ws.close();
+			assert.equal(await post(base, { origin, "x-pixip-csrf": token }), 200);
+		} finally {
+			await server.close();
+		}
+	});
+
+	it("accepts a host that is not the bind address when Origin matches it", async () => {
+		const paths = await fixtureRoot("pixip-csrf-");
+		await writeFile(join(paths.clientDir, "index.html"), PAGE);
+		const hub = hubFor(paths, { log: (message) => paths.logs.push(message) });
+		const server = await startServer({
+			host: "0.0.0.0",
+			port: 0,
+			hub,
+			clientDir: paths.clientDir,
+			log: (message) => paths.logs.push(message),
+			dev: false,
+		});
+		const port = new URL(server.url).port;
+		const token = await pageToken(`http://127.0.0.1:${port}/`);
+		// Same daemon, reached through a name that is not its bind address: the
+		// guard compares Origin to the request's own Host, not to the bind.
+		const host = `10.99.99.99:${port}`;
+		try {
+			const ws = await openSocket(`ws://127.0.0.1:${port}/ws?csrf=${token}`, {
+				headers: { host, origin: `http://${host}` },
+			});
+			ws.close();
+		} finally {
+			await server.close();
+		}
+	});
 });
