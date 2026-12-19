@@ -43,7 +43,9 @@ function removeParked(key) {
 }
 
 function sendOn(conn, frame) {
-	if (conn.ws.readyState === OPEN) conn.ws.send(JSON.stringify(frame));
+	const payload = JSON.stringify(frame);
+	if (conn.ws.readyState === OPEN) conn.ws.send(payload);
+	else if (conn.ws.readyState === 0) conn.outbox.push(payload);
 }
 
 function closeConnection(conn) {
@@ -52,6 +54,7 @@ function closeConnection(conn) {
 	removeParked(conn.key);
 	if (activeKey === conn.key) setActive(null);
 	// Intentional closes never run the reconnect/backoff path.
+	conn.outbox.length = 0;
 	conn.ws.onopen = null;
 	conn.ws.onmessage = null;
 	conn.ws.onclose = null;
@@ -112,12 +115,14 @@ export function connect(sessionId, cursor = null) {
 	if (existing) closeConnection(existing);
 
 	const ws = new WebSocket(socketUrl(sessionId, cursor));
-	const conn = { key, sessionId: sessionOf(key), ws, parked: false };
+	const conn = { key, sessionId: sessionOf(key), ws, parked: false, outbox: [] };
 	connections.set(key, conn);
 	setActive(key);
 	ws.onopen = () => {
 		if (connections.get(key) !== conn) return;
 		if (activeKey === key) state.retries = 0;
+		const pending = conn.outbox.splice(0);
+		for (const frame of pending) ws.send(frame);
 	};
 	ws.onmessage = (event) => {
 		let frame;
@@ -129,6 +134,7 @@ export function connect(sessionId, cursor = null) {
 		onFrame(conn.sessionId, frame);
 	};
 	ws.onclose = () => {
+		conn.outbox.length = 0;
 		if (connections.get(key) !== conn) return;
 		connections.delete(key);
 		removeParked(key);
