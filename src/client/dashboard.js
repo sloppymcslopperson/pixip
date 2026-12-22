@@ -59,6 +59,7 @@ export async function showList() {
 	ui.stop.hidden = true;
 	ui.back.hidden = true;
 	ui.settings.hidden = false;
+	ui.searchToggle.hidden = true;
 	ui.list.hidden = false;
 	ui.inboxPage.hidden = true;
 	// Visibility is content-driven: hidden while empty and no inbox extension.

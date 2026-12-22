@@ -12,6 +12,7 @@ import { AgentDeliveryLog, type AgentDeliveryReceipt, type AgentDeliveryRecord }
 import type { AgentSendAck, AgentSendRequest } from "./agents.ts";
 import type { PiBackend } from "./backend.ts";
 import { WINDOW_BYTES, WINDOW_ENTRIES } from "./jsonl.ts";
+import type { SearchResponse } from "./search.ts";
 import {
 	InboxStore,
 	type InboxFilter,
@@ -520,6 +521,11 @@ export class Hub {
 	/** One full entry from the JSONL for the client's lazy expansion path. */
 	async entry(id: string, entryId: string, maxBytes?: number): Promise<unknown> {
 		return await hubControl.entry.apply(this, arguments as any);
+	}
+
+	/** Full-history search over the session JSONL, returning snippets only. */
+	async search(id: string, options: unknown): Promise<SearchResponse> {
+		return await hubControl.search.apply(this, arguments as any);
 	}
 
 	/**

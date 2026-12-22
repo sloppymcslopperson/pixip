@@ -40,6 +40,7 @@ import {
 	prependHistory,
 	renderTranscript,
 } from "./transcript.js";
+import { handleSearchEntryFrame, handleSearchFrame } from "./search.js";
 import { toast } from "./toast.js";
 
 let sessionsLoading = false;
@@ -190,6 +191,12 @@ export function handleFrame(fromSessionId, frame) {
 			break;
 		case "entry":
 			applyFullEntry(frame);
+			break;
+		case "search":
+			handleSearchFrame(frame);
+			break;
+		case "search_entry":
+			handleSearchEntryFrame(frame);
 			break;
 		case "ui_need_time":
 			handleNeedTime(frame);

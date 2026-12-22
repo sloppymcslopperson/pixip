@@ -167,6 +167,7 @@ export async function showInboxPage() {
 	ui.stop.hidden = true;
 	ui.back.hidden = false;
 	ui.settings.hidden = true;
+	ui.searchToggle.hidden = true;
 	ui.dot.hidden = true;
 	ui.title.textContent = "inbox";
 	ui.sub.textContent = "durable messages";

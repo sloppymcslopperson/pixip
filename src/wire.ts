@@ -168,6 +168,16 @@ export function frameHistory(entries: unknown[], more: boolean): string {
 	return JSON.stringify({ t: "history", entries, more });
 }
 
+/** Answer to `search`: snippets over the session's full JSONL history. */
+export function frameSearch(requestId: string, payload: Record<string, unknown>): string {
+	return JSON.stringify({ t: "search", requestId, ...payload });
+}
+
+/** Answer to `search_entry`: one full entry for the search result preview. */
+export function frameSearchEntry(requestId: string, id: string, entry: unknown, error?: string): string {
+	return JSON.stringify({ t: "search_entry", requestId, id, entry, ...(error ? { error } : {}) });
+}
+
 /**
  * Answer to `entry`: one full entry from the JSONL for lazy expansion, or the
  * id plus an error while the entry is still only in the live child's memory.
