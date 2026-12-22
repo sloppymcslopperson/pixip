@@ -1078,6 +1078,29 @@ async function runPanelFlow(page, base, sessionId) {
 		});
 		await checkNoOverflow(page, "A2UI answer");
 
+		await page.goto(`${base}?panel=tool&step=approve#s=${sessionId}`, {
+			waitUntil: "domcontentloaded",
+			timeout: FLOW_TIMEOUT,
+		});
+		await waitSurface(page);
+		await page.waitForFunction(() => document.querySelector("a2ui-surface") !== null, { timeout: FLOW_TIMEOUT });
+		await clickA2uiButton(page, "Approve");
+		await waitSurface(page, false);
+		await waitFor(
+			() =>
+				sent.some(
+					(frame) =>
+						frame.includes('"t":"ui"') &&
+						frame.includes("approve") &&
+						frame.includes("Ada") &&
+						frame.includes("a2ui-tool"),
+				),
+			FLOW_TIMEOUT,
+		).catch(() => {
+			throw new Error("a2ui_show fixture Approve did not send the resolved action context");
+		});
+		await checkNoOverflow(page, "A2UI tool fixture");
+
 		await page.goto(url("cancel"), { waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
 		await waitSurface(page);
 		await page.waitForFunction(() => document.querySelector("a2ui-surface") !== null, { timeout: FLOW_TIMEOUT });

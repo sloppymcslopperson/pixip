@@ -76,6 +76,19 @@ pi list
 pi remove /path/to/pi_questionare
 ```
 
+`extensions/pixip-a2ui` registers `a2ui_show`, which validates a typed A2UI
+v1.0 Basic-catalog surface description (a nested tree or a flat A2UI-style
+component list) and blocks on the shared `pixip-panel` client until the user
+triggers an event action or dismisses the panel. Use it for custom interactive
+surfaces with typed inputs and action context bindings; use `questionnaire` for
+structured question sets. It registers only when a panel transport exists,
+surfaces are live-only, and the limits are 200 components, depth 20 and 256 KiB
+serialized payload. Install it the same way:
+
+```bash
+pi install /path/to/pixip/extensions/pixip-a2ui
+```
+
 `extensions/pixip-show-image` registers `show_image_to_user`, the agent's
 explicit way to show one local image in the transcript. Pixip renders it as a
 thumbnail on the tool card; a plain Pi TUI keeps the `file://` link. Install it
