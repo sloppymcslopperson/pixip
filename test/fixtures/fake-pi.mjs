@@ -91,6 +91,7 @@ if (env.FAKE_PI_LOG) {
 			args: argv,
 			sessionId,
 			pixipSessionId: env.PIXIP_SESSION_ID ?? null,
+			pixipSessionToken: env.PIXIP_SESSION_TOKEN ?? null,
 			pixipDaemonUrl: env.PIXIP_DAEMON_URL ?? null,
 			pixipInboxToken: env.PIXIP_INBOX_TOKEN ?? null,
 			piSessionId: env.PI_SESSION_ID ?? null,

@@ -17,6 +17,7 @@ import { spawnEnv } from "./spawnEnv.ts";
 import { detectRepo, detectWorktree } from "./worktree.ts";
 import { frameEvent } from "./wire.ts";
 import { pendingUiKey, removePendingReask } from "./pendingReask.ts";
+import { markUiResolved, settleDirectRequest } from "./hubLive.ts";
 import type { CommandPolicy, DynamicCommand, ModelSummary, SessionInfo } from "./wire.ts";
 
 const run = promisify(execFile);
@@ -85,6 +86,8 @@ interface PendingUiRequest {
 	arrivedAt: string;
 	draft?: unknown;
 	timer?: NodeJS.Timeout;
+	origin?: "pi" | "direct";
+	direct?: { settled: boolean; settle: (result: import("./directUi.ts").DirectUiResult) => void };
 }
 
 interface LiveSession {
@@ -545,13 +548,31 @@ export async function uiResponse(
 	fields: Record<string, unknown>,
 ): Promise<void> {
 	const live = this.require(id);
+	const pending = live.pendingUi?.get(requestId);
+	if (pending?.origin === "direct") {
+		this.clearPendingUiTimer(pending);
+		live.pendingUi.delete(requestId);
+		// Remember the answer before removal is written: a timeout that fired in
+		// the same tick must not record or re-broadcast an answered request.
+		markUiResolved(live, requestId);
+		const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+		try {
+			await removePendingReask(this.pendingWrites, dataDir, pendingUiKey(live.info), requestId);
+		} catch (error) {
+			this.options.log(`ui request ${requestId} record removal failed: ${(error as Error).message}`);
+		}
+		if (fields.cancelled === true) settleDirectRequest(pending, { cancelled: true });
+		else settleDirectRequest(pending, { value: Object.hasOwn(fields, "value") ? fields.value : null });
+		void this.refreshAwaitingUser(live);
+		return;
+	}
+	// A late browser answer for a direct request that was already answered,
+	// withdrawn or timed out is ignored: no Pi response and no re-ask record.
+	if (!pending && live.directUiIds?.has(requestId)) return;
 	this.clearPendingUi(live, requestId);
 	// Remember the answer before the removal is written: a timeout that fired in
 	// the same tick must not record or re-broadcast an answered request.
-	live.resolvedUi ??= new Set();
-	live.resolvedUi.add(requestId);
-	// Bounded guard: only a request whose timeout callback is still in flight matters.
-	while (live.resolvedUi.size > 64) live.resolvedUi.delete(live.resolvedUi.values().next().value);
+	markUiResolved(live, requestId);
 	// Remove the recovery record before Pi sees the answer, so a crash right after
 	// the answer cannot bring the question back as a re-ask.
 	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);

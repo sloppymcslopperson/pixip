@@ -21,7 +21,7 @@ import {
 } from "./sessionIndex.ts";
 import { moveFile, nameFromLines, pathExists, readFromEnd, readHead, uniquePath, SYMBOL_PENDING } from "./jsonl.ts";
 import { type CommandLayer } from "./commands.ts";
-import { clearPendingReasks, pendingUiKey, readPendingReasks } from "./pendingReask.ts";
+import { clearPendingReasks, pendingUiKey, readPendingReasks, recoverablePendingReasks } from "./pendingReask.ts";
 import { removeStoredQueue } from "./queueStore.ts";
 import { detectRepo, realCwd } from "./worktree.ts";
 import type { CommandPolicy, SessionInfo } from "./wire.ts";
@@ -201,7 +201,7 @@ export async function list(this: any): Promise<SessionInfo[]> {
 		if (!waiting) {
 			const key = pendingUiKey(info);
 			if (!reaskByKey.has(key)) {
-				reaskByKey.set(key, (await readPendingReasks(dataDir, key)).length > 0);
+				reaskByKey.set(key, recoverablePendingReasks(await readPendingReasks(dataDir, key)).length > 0);
 			}
 			waiting = reaskByKey.get(key) === true;
 		}
@@ -526,6 +526,7 @@ export async function stopLiveChild(this: any, live: LiveSession): Promise<void>
 		}
 		this.clearIdle(live);
 		this.clearPendingUi(live);
+		this.retireSessionToken(live.capabilityToken);
 		live.info.state = "stopped";
 		await live.proc.close().catch(() => {});
 		return;

@@ -158,6 +158,11 @@ export function frameUiTimeout(id: string): string {
 	return JSON.stringify({ t: "ui_timeout", id });
 }
 
+/** A direct request was withdrawn or its child/session ended; drop it silently. */
+export function frameUiWithdraw(id: string): string {
+	return JSON.stringify({ t: "ui_withdraw", id });
+}
+
 /** A timed-out request recorded for a possible re-ask after resume. */
 export function frameReask(request: unknown): string {
 	return JSON.stringify({ t: "reasks", requests: [request] });

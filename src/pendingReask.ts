@@ -19,12 +19,16 @@ export const REASK_PROMPT_MARKER = "[pixip pending-ui timeout]";
  * have no `state` and are treated as `timedOut`.
  */
 export type PendingUiState = "live" | "timedOut";
+/** Where the blocking request came from. Legacy records without this field are Pi RPC requests. */
+export type PendingUiOrigin = "pi" | "direct";
 
 export interface PendingUiRecord {
 	/** The original `extension_ui_request` id. */
 	id: string;
 	method: string;
 	state?: PendingUiState;
+	/** Direct HTTP requests cannot be replayed after a daemon restart. */
+	origin?: PendingUiOrigin;
 	/** Pi session id when the record was written. */
 	sessionId: string;
 	/** Stable logical session id, used for the data-dir filename. */
@@ -107,6 +111,16 @@ export async function readPendingReasks(dataDir: string, key: string): Promise<P
 	} catch {
 		return [];
 	}
+}
+
+/**
+ * Records a browser may be offered after a daemon restart or on attach. A direct
+ * request's `live` record belongs to an in-flight HTTP handler that no longer
+ * exists after a restart, so it is ignored; a timed-out direct record is only a
+ * re-ask prompt the agent can answer by re-running the extension.
+ */
+export function recoverablePendingReasks(records: PendingUiRecord[]): PendingUiRecord[] {
+	return records.filter((record) => !(record.origin === "direct" && recordState(record) === "live"));
 }
 
 export function addPendingReask(
@@ -198,6 +212,7 @@ function isRecord(value: unknown): value is PendingUiRecord {
 		!!record.request &&
 		typeof record.request === "object";
 	if (!base) return false;
+	if (record.origin !== undefined && record.origin !== "pi" && record.origin !== "direct") return false;
 	if (record.state === "live") return typeof record.startedAt === "string";
 	return (
 		(record.state === undefined || record.state === "timedOut") &&

@@ -52,6 +52,7 @@ import {
 	type PauseTarget,
 } from "./reload/pause.ts";
 import { normalizeWorktreeRequest } from "./worktree.ts";
+import { DirectUiError, MAX_DIRECT_UI_BODY_BYTES } from "./directUi.ts";
 
 export interface ServerOptions {
 	host: string;
@@ -371,6 +372,79 @@ async function handleHttp(
 			}
 			const report = await state.impl.refresh();
 			send(200, JSON.stringify({ ok: true, ...report }));
+			return;
+		}
+		if (req.method === "POST" && url.pathname === "/api/extension/ui") {
+			const auth = /^Bearer (.+)$/.exec(req.headers.authorization ?? "");
+			const token = auth?.[1] ?? "";
+			if (!token) {
+				send(401, JSON.stringify({ error: "session token required" }));
+				return;
+			}
+			const tokenStatus = hub.extensionTokenStatus(token);
+			if (tokenStatus === "invalid") {
+				send(401, JSON.stringify({ error: "invalid session token" }));
+				return;
+			}
+			if (tokenStatus === "gone") {
+				send(409, JSON.stringify({ error: "session is not live" }));
+				return;
+			}
+			let rawBody: string;
+			try {
+				rawBody = await readLimitedBody(req, MAX_DIRECT_UI_BODY_BYTES, "request body is too large (max 1 MiB)");
+			} catch (error) {
+				if (error instanceof PayloadTooLargeError) {
+					send(413, JSON.stringify({ error: error.message }));
+					return;
+				}
+				throw error;
+			}
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(rawBody || "{}");
+			} catch {
+				send(400, JSON.stringify({ error: "request body must be JSON" }));
+				return;
+			}
+			if (
+				!parsed ||
+				typeof parsed !== "object" ||
+				Array.isArray(parsed) ||
+				(parsed as Record<string, unknown>)["method"] !== "panel"
+			) {
+				send(400, JSON.stringify({ error: 'body must be {"method":"panel","payload":...}' }));
+				return;
+			}
+			const payload = (parsed as Record<string, unknown>)["payload"];
+			const controller = new AbortController();
+			let finished = false;
+			const onAbort = () => {
+				if (finished) return;
+				finished = true;
+				controller.abort();
+				if (!res.writableEnded) res.destroy();
+				res.socket?.destroy();
+			};
+			req.on("aborted", onAbort);
+			res.on("close", onAbort);
+			try {
+				const result = await hub.requestDirectPanel(token, payload, controller.signal);
+				if (!finished && !res.writableEnded && !res.destroyed) {
+					finished = true;
+					send(200, JSON.stringify(result.cancelled ? { cancelled: true } : { value: result.value ?? null }));
+				}
+			} catch (error) {
+				if (!(error instanceof DirectUiError)) throw error;
+				if (!finished && !res.writableEnded && !res.destroyed) {
+					finished = true;
+					send(error.status, JSON.stringify({ error: error.message }));
+				}
+			} finally {
+				finished = true;
+				req.off("aborted", onAbort);
+				res.off("close", onAbort);
+			}
 			return;
 		}
 		const reportMatch = /^\/reports\/([^/]+)(?:\/(.*))?$/.exec(url.pathname);
@@ -1678,6 +1752,21 @@ async function readBody(req: IncomingMessage): Promise<string> {
 	const chunks: Buffer[] = [];
 	for await (const chunk of req) chunks.push(chunk as Buffer);
 	return Buffer.concat(chunks).toString("utf8");
+}
+
+/** Bounded JSON/text body for control endpoints. */
+async function readLimitedBody(req: IncomingMessage, maxBytes: number, message: string): Promise<string> {
+	const declared = Number(req.headers["content-length"] ?? 0);
+	if (Number.isFinite(declared) && declared > maxBytes) throw new PayloadTooLargeError(message);
+	const chunks: Buffer[] = [];
+	let total = 0;
+	for await (const chunk of req) {
+		const buffer = chunk as Buffer;
+		total += buffer.length;
+		if (total > maxBytes) throw new PayloadTooLargeError(message);
+		chunks.push(buffer);
+	}
+	return Buffer.concat(chunks, total).toString("utf8");
 }
 
 /** First bytes of a file, enough for magic-byte MIME detection. */

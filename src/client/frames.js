@@ -207,6 +207,9 @@ export function handleFrame(fromSessionId, frame) {
 			dropSurface(String(frame.id ?? ""));
 			toast("Question timed out — re-ask it if you still need it");
 			break;
+		case "ui_withdraw":
+			dropSurface(String(frame.id ?? ""));
+			break;
 		case "reasks":
 			handleReasks(frame.requests ?? []);
 			break;

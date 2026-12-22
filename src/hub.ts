@@ -133,6 +133,8 @@ interface PendingUiRequest {
 	draft?: unknown;
 	timer?: NodeJS.Timeout;
 	moreTimer?: NodeJS.Timeout;
+	origin?: "pi" | "direct";
+	direct?: { settled: boolean; settle: (result: import("./directUi.ts").DirectUiResult) => void };
 }
 
 interface ReaskAsk {
@@ -150,6 +152,10 @@ interface LiveSession {
 	pendingUi?: Map<string, PendingUiRequest>;
 	/** Request ids answered or cancelled on this child; a late timeout must not re-add them. */
 	resolvedUi?: Set<string>;
+	/** Direct-channel request ids issued for this child; late browser answers are ignored. */
+	directUiIds?: Set<string>;
+	/** Per-child bearer capability for POST /api/extension/ui. */
+	capabilityToken?: string;
 	/** Raw `tool_execution_start` frames for tools with no `end` yet, replayed on attach. */
 	runningTools?: Map<string, string>;
 	/** A timeout prompt is waiting for the agent's YES/NO reply. */
@@ -189,6 +195,7 @@ export { PENDING_UI_GRACE_MS, PENDING_UI_OPEN_MS, REASK_REPLY_MS } from "./pendi
 export class Hub {
 	private readonly options: HubOptions;
 	private readonly live = new Map<string, LiveSession>();
+	private readonly sessionTokens = new Map<string, LiveSession | undefined>();
 	private readonly files = new Map<string, { mtimeMs: number; header: SessionHeader }>();
 	private readonly watchers = new Set<Subscriber>();
 	private index?: SessionIndexRecord[];
@@ -841,6 +848,28 @@ export class Hub {
 	/** Answer an extension dialog (`ctx.ui.confirm` and friends) from the phone. */
 	uiResponse(id: string, requestId: string, fields: Record<string, unknown>): Promise<void> {
 		return hubSession.uiResponse.apply(this, arguments as any);
+	}
+
+	/** Whether a direct-channel bearer token belongs to a live, retired or unknown child. */
+	extensionTokenStatus(token: string): "live" | "gone" | "invalid" {
+		return hubLive.extensionTokenStatus.apply(this, arguments as any);
+	}
+
+	/** Start a blocking direct panel over HTTP and await the browser value/cancel. */
+	requestDirectPanel(
+		token: string,
+		payload: unknown,
+		signal?: AbortSignal,
+	): Promise<import("./directUi.ts").DirectUiResult> {
+		return hubLive.requestDirectPanel.apply(this, arguments as any);
+	}
+
+	private issueSessionToken(token: string, live: LiveSession): void {
+		hubLive.issueSessionToken.apply(this, arguments as any);
+	}
+
+	private retireSessionToken(token?: string): void {
+		hubLive.retireSessionToken.apply(this, arguments as any);
 	}
 
 	/** Keep an in-progress panel draft with the persisted pending request. */

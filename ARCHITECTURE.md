@@ -28,14 +28,18 @@ remote terminal.
    and `panel` when the host backend is active) are cached on the live session
    and replayed to a reattaching client before its snapshot, and written to
    `<data-dir>/pending-ui/<logical-id>.json` the moment they arrive (atomic
-   temp file + rename). The record is removed when the request is answered,
-   cancelled, re-asked or dismissed; a stop, child exit, crash or hub restart
-   keeps it, because the question was never answered. After a hard restart an
-   unanswered request comes back as the same re-ask card, worded “still waiting”
-   instead of “timed out”; a request the live child still holds is replayed from
-   the in-memory cache only, never duplicated from the record. Panels report
-   their in-progress draft to the hub (`ui_draft`, debounced), so a recovered
-   card carries the unsent answer. Timeout is owned
+   temp file + rename). Direct extension panels use the same cache and wire
+   shape via `POST /api/extension/ui` (see Direct panel channel below). The
+   record is removed when the request is answered, cancelled, re-asked or
+   dismissed; a Pi-origin request survives a stop, child exit, crash or hub
+   restart because the question was never answered, while a direct-origin
+   `live` record is ignored after restart because its HTTP request is gone.
+   After a hard restart an unanswered Pi request comes back as the same re-ask
+   card, worded “still waiting” instead of “timed out”; a request the live
+   child still holds is replayed from the in-memory cache only, never
+   duplicated from the record. Panels report their in-progress draft to the
+   hub (`ui_draft`, debounced), so a recovered card carries the unsent answer.
+   Timeout is owned
    by the hub, not by A2UI or the extension: a request waits 5 hours with no
    browser attached and 10 hours while one is attached
    (`--pending-ui-timeout-ms` / `--pending-ui-open-timeout-ms`, `0` disables;
@@ -93,6 +97,30 @@ traffic:
 This is not authentication. It is the floor that makes "no auth" survivable on
 loopback, and the place a real scheme plugs in (bind, Origin/CSRF checks,
 headers, a proxy in front).
+
+### Direct extension capability token
+
+The direct panel endpoint is server-to-server, so it uses a per-child
+capability instead of the browser CSRF token:
+
+- `hubLive` mints a random 32-byte hex token for every spawned Pi/host child and
+  injects it as `PIXIP_SESSION_TOKEN` (alongside `PIXIP_DAEMON_URL` and
+  `PIXIP_SESSION_ID`). The hub keeps only the token-to-live-session map in
+  memory; a `/new` rekey keeps the same child/token, and stop, child exit,
+  respawn and shutdown revoke it. A new child always gets a fresh token.
+- `POST /api/extension/ui` requires `Authorization: Bearer <token>` and resolves
+  the session from the token, never from a body-supplied session id. Missing or
+  unknown tokens return 401; a recognized token whose session is no longer live
+  returns 409.
+- The endpoint accepts no browser CORS/Origin relaxation. It sits behind the
+  same cross-site guard as every mutating REST route, so a browser cross-site
+  request is still refused while a native/extension request with no `Origin`
+  passes. The capability token is not user authentication and does not replace
+  the bind/Origin/auth seams above.
+- Request bodies are capped at 1 MiB (413); malformed JSON or a method other
+  than `panel` is 400. The `payload` is opaque to the hub: it is never parsed,
+  validated or interpreted as A2UI, and is only serialized into the normal
+  blocking `extension_ui_request` frame.
 
 ### Sandboxing
 
@@ -196,6 +224,35 @@ injected as HTML, media URLs go through the catalog's sanitizer, and custom
 catalogs or model-generated surfaces are out of scope. Completed surfaces are
 not written to session history; only a pending panel replays from the hub's
 cache.
+
+## Direct panel channel
+
+Extensions in a stock Pi process (or `pixip-pi-host`) can present a blocking
+opaque panel through the hub without a custom host RPC method:
+
+- `POST /api/extension/ui` with JSON `{"method":"panel","payload":...}` and
+  `Authorization: Bearer $PIXIP_SESSION_TOKEN`. The hub mints a unique
+  `direct-<uuid>` request id and appends a normal pending-UI entry/frame with
+  method `panel`, so the existing client panel host/A2UI renderer, collapse,
+  draft sync, attach replay, Replace queue, `awaitingUser`, more-time and
+  timeout paths are unchanged. Direct panels mix with Pi-origin dialogs in
+  arrival order; multiple direct panels may be outstanding on one session.
+- The HTTP connection stays open until the browser answers (`200 {"value":...}`),
+  cancels or the request times out (`200 {"cancelled":true}`), the extension
+  aborts/withdraws its request, or the child/session stops or shuts down. A
+  withdrawn direct request broadcasts the silent `ui_withdraw` frame and is
+  never recorded as a re-ask; its late browser answer is ignored. Every child
+  exit, stop and hub shutdown settles all held direct waiters cancelled and
+  clears their pending UI.
+- Pi-origin `ui` responses still go to `live.proc.send({type:
+  "extension_ui_response",...})`; direct-origin responses resolve the held HTTP
+  response instead and never send to Pi. Timeout still follows the existing
+  hub-owned re-ask flow: direct requests resolve cancelled and broadcast
+  `ui_timeout`, then the agent is asked whether to keep the request. Persisted
+  records carry `origin: "direct"`; a restart ignores direct `live` records
+  (the HTTP handler/extension call is gone) but keeps direct timed-out records
+  for a later re-ask prompt. In-memory reattach while the extension is still
+  waiting replays the panel and accepts the browser answer.
 
 ## Embedded host boundary
 
@@ -494,9 +551,12 @@ Client → hub:
 | `ui`                                     | `id`, `value` \| `confirmed` \| `cancelled` | `extension_ui_response`                                                                                                                                                                                                                                              |
 | `ui_draft`                               | `id`, `draft`                               | keep the panel's in-progress draft on the live request and its persisted pending-UI record; never answers the request                                                                                                                                                |
 
-REST is only for discovery, process verbs and downloads: `GET /api/sessions`,
+REST is for discovery, process verbs, downloads and the direct extension panel
+capability: `GET /api/sessions`,
 `GET /api/agents?all=&cwd=&repo=&state=&query=&self=`,
 `POST /api/sessions`, `GET /api/dirs?path=`, `POST /api/dirs`,
+`POST /api/extension/ui` (Bearer `PIXIP_SESSION_TOKEN`, bounded 1 MiB JSON
+`{method:"panel",payload}`, returns `{value}` or `{cancelled:true}`),
 `POST /api/sessions/:id/stop`,
 `POST /api/sessions/:id/archive`, `POST /api/sessions/archive-inactive`,
 `DELETE /api/sessions/:id`, `GET /api/archived`, `POST /api/archived/:id/restore`,
@@ -1153,6 +1213,7 @@ protocol path is still one obvious place to start:
 | module                                                                      | owns                                                                                                                                   |
 | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/backend.ts`                                                            | the spawn seam; the hub defaults to `pixip-pi-host` and `--use-system-pi` selects the `pi --mode rpc` child without changing hub state |
+| `src/directUi.ts`                                                           | direct panel HTTP contract: 1 MiB body cap, explicit errors, opaque result type                                                       |
 | `src/rpc.ts`                                                                | LF framing, response correlation, original-record passthrough                                                                          |
 | `src/hub.ts`                                                                | public `Hub` facade and shared state; one method per operation                                                                         |
 | `src/hubLive.ts`                                                            | one child: spawn, records/events, pending UI timers, footer, idle detach, bounded crash recovery  |

@@ -1,5 +1,6 @@
 // @ts-nocheck -- these methods are written against the Hub instance as `this`; the public Hub declarations and tests are typed.
 // Hub methods split by concern; each function runs with the Hub instance as `this`.
+import { randomBytes, randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 
 import type { RpcChild } from "./rpc.ts";
@@ -33,6 +34,7 @@ import {
 	pendingUiKey,
 	publicReask,
 	readPendingReasks,
+	recoverablePendingReasks,
 	reaskPrompt,
 	removePendingReask,
 	setPendingReaskDraft,
@@ -61,8 +63,10 @@ import {
 	frameQueueState,
 	frameStatus,
 	frameUiTimeout,
+	frameUiWithdraw,
 } from "./wire.ts";
 import type { CommandPolicy, FooterData, PendingInput, QueueState, SessionInfo, WorktreeInfo } from "./wire.ts";
+import { DirectUiError, type DirectUiResult } from "./directUi.ts";
 
 /**
  * The supervisor. One `pi --mode rpc` child per live session, nothing else.
@@ -132,6 +136,11 @@ interface AddonUiCache {
 	widgets: Map<string, { placement: "above" | "below"; frame: string }>;
 }
 
+interface DirectUiWaiter {
+	settled: boolean;
+	settle: (result: DirectUiResult) => void;
+}
+
 interface PendingUiRequest {
 	frame: string;
 	method: string;
@@ -142,6 +151,10 @@ interface PendingUiRequest {
 	draft?: unknown;
 	timer?: NodeJS.Timeout;
 	moreTimer?: NodeJS.Timeout;
+	/** Absent on legacy/Pi-origin requests. */
+	origin?: "pi" | "direct";
+	/** Held HTTP response resolver for a direct panel request. */
+	direct?: DirectUiWaiter;
 }
 
 interface ReaskAsk {
@@ -159,6 +172,10 @@ interface LiveSession {
 	pendingUi?: Map<string, PendingUiRequest>;
 	/** Request ids answered or cancelled on this child; a late timeout must not re-add them. */
 	resolvedUi?: Set<string>;
+	/** Direct-channel request ids issued for this child; late browser answers are ignored. */
+	directUiIds?: Set<string>;
+	/** Per-child bearer capability for POST /api/extension/ui. */
+	capabilityToken?: string;
 	/**
 	 * Raw `tool_execution_start` frames for calls with no `end` yet, keyed by
 	 * `toolCallId` in start order. A client that attaches mid-tool never saw the
@@ -239,6 +256,135 @@ const HEAD_BYTES = 8 * 1024;
 /** Name scan: first ~20 lines, plus a bounded tail for sessions renamed later. */
 const NAME_HEAD_LINES = 20;
 const NAME_TAIL_BYTES = 16 * 1024;
+/** Bounded history of issued child tokens so a retired token returns 409, not 401. */
+const MAX_SESSION_TOKENS = 1024;
+
+/** Remember a freshly minted per-child token. */
+export function issueSessionToken(this: any, token: string, live: LiveSession): void {
+	const tokens = this.sessionTokens as Map<string, LiveSession | undefined>;
+	tokens.set(token, live);
+	while (tokens.size > MAX_SESSION_TOKENS) {
+		const oldest = tokens.keys().next().value;
+		if (typeof oldest !== "string") break;
+		tokens.delete(oldest);
+	}
+}
+
+/** Revoke a token while keeping it recognizable as a retired capability. */
+export function retireSessionToken(this: any, token?: string): void {
+	if (!token) return;
+	const tokens = this.sessionTokens as Map<string, LiveSession | undefined>;
+	if (tokens.has(token)) tokens.set(token, undefined);
+}
+
+/** Classify a bearer token: active child, retired/stopped child, or never issued. */
+export function extensionTokenStatus(this: any, token: string): "live" | "gone" | "invalid" {
+	const tokens = this.sessionTokens as Map<string, LiveSession | undefined>;
+	if (!token || !tokens.has(token)) return "invalid";
+	const live = tokens.get(token);
+	if (!live || live.capabilityToken !== token) return "gone";
+	const current = (live.info.id ? this.live.get(live.info.id) : undefined) ?? this.pendingSession(live.info);
+	return current === live ? "live" : "gone";
+}
+
+/** Bound the resolved-id memory so a long-lived child cannot grow it forever. */
+export function markUiResolved(live: LiveSession, id: string): void {
+	live.resolvedUi ??= new Set();
+	live.resolvedUi.add(id);
+	while (live.resolvedUi.size > 64) live.resolvedUi.delete(live.resolvedUi.values().next().value);
+}
+
+/** Resolve the held HTTP response for a direct request, once. */
+export function settleDirectRequest(pending: PendingUiRequest, result: DirectUiResult): void {
+	pending.direct?.settle(result);
+}
+
+function removeUiRecord(this: any, live: LiveSession, id: string): Promise<void> {
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	return removePendingReask(this.pendingWrites, dataDir, pendingUiKey(live.info), id).catch((error: unknown) => {
+		this.options.log(`ui request ${id} record removal failed: ${(error as Error).message}`);
+	});
+}
+
+/** Drop a direct pending request from the browser and settle its HTTP caller cancelled. */
+function abandonDirectPending(this: any, live: LiveSession, pending: PendingUiRequest, broadcast: boolean): void {
+	const id = String(pending.request.id ?? "");
+	markUiResolved(live, id);
+	settleDirectRequest(pending, { cancelled: true });
+	if (broadcast) this.broadcast(live, frameUiWithdraw(id));
+	void removeUiRecord.call(this, live, id);
+}
+
+/** The extension aborted its HTTP call: remove the panel, never record a re-ask. */
+export function withdrawDirectUi(this: any, live: LiveSession, id: string): void {
+	const pending = live.pendingUi?.get(id);
+	if (!pending || pending.origin !== "direct") return;
+	this.clearPendingUiTimer(pending);
+	live.pendingUi.delete(id);
+	abandonDirectPending.call(this, live, pending, true);
+	void this.refreshAwaitingUser(live);
+}
+
+/**
+ * Start one direct panel request and hold the HTTP call open until the browser
+ * answers, it is withdrawn/aborted, timeout resolves it, or the child goes away.
+ * The payload is opaque and forwarded without inspection.
+ */
+export function requestDirectPanel(
+	this: any,
+	token: string,
+	payload: unknown,
+	signal?: AbortSignal,
+): Promise<DirectUiResult> {
+	const status = extensionTokenStatus.call(this, token);
+	if (status === "invalid") throw new DirectUiError(401, "session token required");
+	if (status === "gone") throw new DirectUiError(409, "session is not live");
+	const tokens = this.sessionTokens as Map<string, LiveSession | undefined>;
+	const live = tokens.get(token);
+	if (!live) throw new DirectUiError(409, "session is not live");
+	if (signal?.aborted) return Promise.resolve({ cancelled: true });
+
+	const id = `direct-${randomUUID()}`;
+	const request = { type: "extension_ui_request", id, method: "panel", payload };
+	const raw = JSON.stringify(request);
+	return new Promise<DirectUiResult>((resolve) => {
+		const pending: PendingUiRequest = {
+			frame: frameEvent(raw),
+			method: "panel",
+			request,
+			raw,
+			startedAt: Date.now(),
+			arrivedAt: new Date().toISOString(),
+			origin: "direct",
+		};
+		let removeAbort = () => {};
+		const waiter: DirectUiWaiter = {
+			settled: false,
+			settle(result) {
+				if (waiter.settled) return;
+				waiter.settled = true;
+				removeAbort();
+				resolve(result);
+			},
+		};
+		pending.direct = waiter;
+		const onAbort = () => withdrawDirectUi.call(this, live, id);
+		if (signal) {
+			signal.addEventListener("abort", onAbort, { once: true });
+			removeAbort = () => signal.removeEventListener("abort", onAbort);
+		}
+		live.pendingUi ??= new Map();
+		live.directUiIds ??= new Set();
+		live.directUiIds.add(id);
+		while (live.directUiIds.size > 64) live.directUiIds.delete(live.directUiIds.values().next().value);
+		live.pendingUi.set(id, pending);
+		this.armPendingUiTimer(live, pending);
+		this.persistLiveUi(live, pending);
+		void this.refreshAwaitingUser(live);
+		this.broadcast(live, pending.frame);
+		if (signal?.aborted) withdrawDirectUi.call(this, live, id);
+	});
+}
 
 export async function create(
 	this: any,
@@ -582,6 +728,7 @@ export async function stop(this: any, id: string): Promise<SessionInfo> {
 	}
 	this.clearIdle(live);
 	this.clearPendingUi(live);
+	this.retireSessionToken(live.capabilityToken);
 	this.live.delete(id);
 	live.info.state = "stopped";
 	live.info.peers = [];
@@ -645,6 +792,7 @@ export async function spawn(
 	};
 
 	const host = this.options.piHostBin;
+	const sessionToken = randomBytes(32).toString("hex");
 	const proc = (this.options.backend ?? piRpcBackend).create({
 		command: host ?? this.options.piBin,
 		// The host accepts the same session flags; extra Pi-only args belong to the
@@ -654,6 +802,7 @@ export async function spawn(
 		env: {
 			...this.options.env,
 			PIXIP_SESSION_ID: logicalId,
+			PIXIP_SESSION_TOKEN: sessionToken,
 			PIXIP_INSIDE: "1",
 			...(this.options.dataDir ? { PIXIP_DATA_DIR: this.options.dataDir } : {}),
 			...(this.childDaemonUrl ? { PIXIP_DAEMON_URL: this.childDaemonUrl } : {}),
@@ -672,6 +821,7 @@ export async function spawn(
 				this.live.delete(info.id);
 				this.clearIdle(live);
 				this.clearPendingUi(live);
+				this.retireSessionToken(live.capabilityToken);
 				live.info.state = "error";
 				if (unsettled) live.info.interrupted = true;
 				this.broadcast(live, frameError(`pi exited (${reason})`));
@@ -684,9 +834,16 @@ export async function spawn(
 		},
 	});
 
-	const live: LiveSession = { proc, info, subs: new Set(), backend: host ? "host" : "system" };
+	const live: LiveSession = {
+		proc,
+		info,
+		subs: new Set(),
+		backend: host ? "host" : "system",
+		capabilityToken: sessionToken,
+	};
 	// Register before the first command so records that arrive early find it.
 	this.live.set(SYMBOL_PENDING, live);
+	this.issueSessionToken(sessionToken, live);
 
 	let state: {
 		sessionId?: string;
@@ -703,11 +860,17 @@ export async function spawn(
 		// A child that never answered is not a session: drop the pending entry
 		// and close the pipe so a failed create rejects instead of leaking it.
 		this.live.delete(SYMBOL_PENDING);
+		this.retireSessionToken(sessionToken);
 		await proc.close().catch(() => {});
 		throw error;
 	}
 
-	if (!state.sessionId) throw new Error("pi did not report a session id");
+	if (!state.sessionId) {
+		this.live.delete(SYMBOL_PENDING);
+		this.retireSessionToken(sessionToken);
+		await proc.close().catch(() => {});
+		throw new Error("pi did not report a session id");
+	}
 	info.id = state.sessionId;
 	info.sessionFile = state.sessionFile;
 	info.name = state.sessionName;
@@ -734,12 +897,14 @@ export async function spawn(
 		});
 	} catch (error) {
 		this.live.delete(SYMBOL_PENDING);
+		this.retireSessionToken(sessionToken);
 		await proc.close();
 		throw error;
 	}
 
 	this.live.delete(SYMBOL_PENDING);
 	const previous = this.live.get(info.id);
+	if (previous && previous !== live) this.retireSessionToken(previous.capabilityToken);
 	if (previous && !input.keepPrevious) await previous.proc.close();
 	this.live.set(info.id, live);
 
@@ -1143,6 +1308,7 @@ export function cacheBlockingUi(
 		raw,
 		startedAt: Date.now(),
 		arrivedAt: new Date().toISOString(),
+		origin: "pi",
 	};
 	live.pendingUi.set(id, pending);
 	this.armPendingUiTimer(live, pending);
@@ -1161,6 +1327,7 @@ function liveUiRecord(live: LiveSession, pending: PendingUiRequest): PendingUiRe
 		id: String(pending.request.id ?? ""),
 		method: pending.method,
 		state: "live",
+		...(pending.origin === "direct" ? { origin: "direct" as const } : {}),
 		sessionId: live.info.id,
 		...(live.info.logicalId ? { logicalId: live.info.logicalId } : {}),
 		cwd: live.info.cwd,
@@ -1294,6 +1461,7 @@ export async function expirePendingUi(
 		id,
 		method: pending.method,
 		state: "timedOut",
+		...(pending.origin === "direct" ? { origin: "direct" as const } : {}),
 		sessionId: live.info.id,
 		...(live.info.logicalId ? { logicalId: live.info.logicalId } : {}),
 		cwd: live.info.cwd,
@@ -1316,10 +1484,14 @@ export async function expirePendingUi(
 	}
 	if (live.resolvedUi?.has(record.id)) return;
 	this.broadcast(live, frameUiTimeout(record.id));
-	try {
-		live.proc.send({ type: "extension_ui_response", id: record.id, cancelled: true });
-	} catch (error) {
-		this.options.log(`ui request ${record.id} cancel failed: ${(error as Error).message}`);
+	if (pending.origin === "direct") {
+		settleDirectRequest(pending, { cancelled: true });
+	} else {
+		try {
+			live.proc.send({ type: "extension_ui_response", id: record.id, cancelled: true });
+		} catch (error) {
+			this.options.log(`ui request ${record.id} cancel failed: ${(error as Error).message}`);
+		}
 	}
 
 	const ask: ReaskAsk = {
@@ -1388,7 +1560,7 @@ export async function pendingReasks(this: any, id: string): Promise<ReturnType<t
 	const live = this.live.get(id);
 	if (!live) return [];
 	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
-	const records = await readPendingReasks(dataDir, pendingUiKey(live.info));
+	const records = recoverablePendingReasks(await readPendingReasks(dataDir, pendingUiKey(live.info)));
 	// A request the live child still holds is replayed from `pendingUi` on
 	// subscribe; offering its record too would double-show the same dialog.
 	return records.filter((record) => !live.pendingUi?.has(record.id)).map(publicReask);
@@ -1428,7 +1600,7 @@ export async function refreshAwaitingUser(this: any, live: LiveSession): Promise
 	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
 	const key = pendingUiKey(live.info);
 	let waiting = (live.pendingUi?.size ?? 0) > 0;
-	if (!waiting) waiting = (await readPendingReasks(dataDir, key)).length > 0;
+	if (!waiting) waiting = recoverablePendingReasks(await readPendingReasks(dataDir, key)).length > 0;
 	// A request may have arrived while the record read was in flight.
 	if ((live.pendingUi?.size ?? 0) > 0) waiting = true;
 	const changed = waiting !== (live.info.awaitingUser === true);
@@ -1444,11 +1616,17 @@ export function clearPendingUi(this: any, live: LiveSession, id?: string): void 
 	if (!live.pendingUi) return;
 	if (id !== undefined) {
 		const pending = live.pendingUi.get(id);
-		if (pending) this.clearPendingUiTimer(pending);
+		if (!pending) return;
+		this.clearPendingUiTimer(pending);
 		live.pendingUi.delete(id);
+		if (pending.origin === "direct") abandonDirectPending.call(this, live, pending, true);
 		return;
 	}
-	for (const pending of live.pendingUi.values()) this.clearPendingUiTimer(pending);
+	for (const [key, pending] of [...live.pendingUi]) {
+		this.clearPendingUiTimer(pending);
+		live.pendingUi.delete(key);
+		if (pending.origin === "direct") abandonDirectPending.call(this, live, pending, true);
+	}
 	live.pendingUi.clear();
 }
 
