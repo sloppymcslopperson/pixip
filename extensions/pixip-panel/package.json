@@ -1,0 +1,31 @@
+{
+	"name": "pixip-panel",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Generic blocking panel client for Pi extensions: direct pixip endpoint, legacy ctx.ui.panel, or an injected channel",
+	"type": "module",
+	"license": "Unlicense",
+	"keywords": [
+		"panel",
+		"extension",
+		"pixip"
+	],
+	"files": [
+		"src",
+		"README.md"
+	],
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"scripts": {
+		"test": "node --test test/*.test.ts",
+		"typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsbuildinfo/pixip-panel.tsbuildinfo",
+		"lint": "eslint . --cache --cache-location ../../node_modules/.cache/eslint/pixip-panel.cache",
+		"format:check": "prettier --check .",
+		"check": "npm run typecheck && npm run lint && npm run format:check && npm test"
+	},
+	"devDependencies": {
+		"@types/node": "^22.19.0",
+		"typescript": "^5.9.0"
+	}
+}
