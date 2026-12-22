@@ -3,6 +3,7 @@
 // block when loaded, or previews the full message without painting the whole
 // history.
 import { renderEntry } from "./render.js";
+import { setBarMenu } from "./controls.js";
 import { send } from "./transport.js";
 import {
 	SEARCH_DEFAULTS,
@@ -59,6 +60,7 @@ function showResultsView() {
 
 export function openSearch({ focus = true, select = false } = {}) {
 	if (!state.sessionId) return;
+	setBarMenu(false);
 	ui.searchPanel.hidden = false;
 	state.search.open = true;
 	showResultsView();
