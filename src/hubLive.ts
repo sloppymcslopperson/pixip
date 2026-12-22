@@ -269,7 +269,7 @@ export async function attach(this: any, id: string): Promise<SessionInfo> {
 			logicalId: record?.logicalId,
 			createdAt: record?.createdAt,
 			worktree: record?.worktree,
-			args: ["--mode", "rpc", "--session", found.path],
+			args: ["--mode", "rpc", "--session-dir", this.options.sessionsDir, "--session", found.path],
 		});
 		await this.applyStoredInterruption(this.live.get(info.id));
 		return info;
@@ -324,7 +324,7 @@ export async function respawnSession(this: any, id: string): Promise<SessionInfo
 		logicalId: previous.info.logicalId,
 		createdAt: record?.createdAt,
 		worktree: previous.info.worktree ?? record?.worktree,
-		args: ["--mode", "rpc", "--session", sessionFile],
+		args: ["--mode", "rpc", "--session-dir", this.options.sessionsDir, "--session", sessionFile],
 		keepPrevious: true,
 	});
 
@@ -456,7 +456,7 @@ export async function attemptRecovery(this: any, key: string): Promise<void> {
 			logicalId: record.logicalId,
 			createdAt: record.createdAt,
 			worktree: record.worktree,
-			args: ["--mode", "rpc", "--session", sessionFile],
+			args: ["--mode", "rpc", "--session-dir", this.options.sessionsDir, "--session", sessionFile],
 		});
 		const replacement = this.live.get(info.id);
 		if (replacement) {

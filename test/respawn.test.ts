@@ -60,6 +60,12 @@ describe("respawnSession", () => {
 			// The subscriber moved to the replacement child.
 			await waitFor(() => frames.some((frame) => frame["t"] === "status"));
 			assert.ok((await spawnCount(paths)) >= 2);
+			const spawnedArgs = (await spawns(paths))
+				.filter((record) => record["type"] === "spawn")
+				.map((record) => record["args"] as string[]);
+			for (const args of spawnedArgs) {
+				assert.deepEqual(args.slice(0, 5), ["--mode", "rpc", "--session-dir", paths.sessionsDir, "--session"]);
+			}
 			unsubscribe();
 		} finally {
 			await hub.shutdown();

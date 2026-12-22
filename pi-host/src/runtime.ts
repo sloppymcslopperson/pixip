@@ -1,3 +1,5 @@
+import { dirname } from "node:path";
+
 import {
 	createAgentSessionFromServices,
 	createAgentSessionRuntime,
@@ -33,7 +35,13 @@ const BUILTIN_EXTENSIONS: InlineExtension[] = [
 ];
 
 function sessionManagerFor(args: HostArgs, cwd: string): SessionManager {
-	if (args.session) return SessionManager.open(args.session, args.sessionDir);
+	if (args.session) {
+		// Pi 1.10 changed SessionManager.open(path) without a sessionDir to put
+		// later new/fork/clone sessions in the cwd's default directory. Keep the
+		// host's previous behavior when only --session is given: new sessions
+		// stay beside the opened file.
+		return SessionManager.open(args.session, args.sessionDir ?? dirname(args.session));
+	}
 	return SessionManager.create(cwd, args.sessionDir);
 }
 

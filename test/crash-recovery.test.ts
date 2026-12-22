@@ -72,6 +72,15 @@ describe("crash recovery", () => {
 			);
 			assert.equal(await crashed(paths), 1);
 			assert.ok((await spawnCount(paths)) >= 2, "the child was reattached");
+			for (const record of (await spawns(paths)).filter((entry) => entry["type"] === "spawn")) {
+				assert.deepEqual((record["args"] as string[]).slice(0, 5), [
+					"--mode",
+					"rpc",
+					"--session-dir",
+					paths.sessionsDir,
+					"--session",
+				]);
+			}
 			assert.ok(await readInterrupted(paths.dataDir, logicalId), "the marker was persisted");
 
 			await hub.continueSession(file.id);

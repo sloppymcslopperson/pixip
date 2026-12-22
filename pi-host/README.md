@@ -108,6 +108,26 @@ with the same names and replacement flags as the Pi CLI, so a user extension can
 still take over any of them. `--session-dir` is the test isolation boundary; the
 smoke script passes a temporary directory and never touches the user's sessions.
 
+## Upgrading Pi
+
+There are two Pi installs to keep in mind:
+
+- **Managed `pi` (the system binary):** run `pi update`. The installer keeps
+  the previous release under `~/.pi/agent/install/releases/`; the `pi` launcher
+  reads `~/.pi/agent/install/current-version`.
+- **The embedded SDK:** `@earendil-works/pi-coding-agent` is pinned in
+  `pi-host/package.json` and the four extension `devDependencies`. Bump all
+  five together, run `npm install`, then `npm run check` and
+  `npm --prefix pi-host run smoke`.
+
+Existing v3 session JSONL files load across these versions, and live children
+keep their loaded SDK until they are stopped or respawned; new sessions and
+reattaches pick up the new one. Pi 1.10 changed `SessionManager.open(path)`
+without a `sessionDir` to create later `new_session`/`fork`/`clone` files in
+`~/.pi/agent/sessions`. The hub therefore always passes `--session-dir` with
+`--session`, and this host defaults a bare `--session` to the opened file's
+folder, keeping every new session inside the pixip data dir.
+
 ## Boundary
 
 The host speaks only to the pixip hub. The hub remains the only process that

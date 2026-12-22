@@ -89,7 +89,7 @@ function waitForExit(): Promise<number | null> {
 try {
 	const hello = await waitFor((record) => record.type === "hello", "hello");
 	assert.equal(hello.protocol, 1);
-	assert.deepEqual(hello.capabilities, ["panel"]);
+	assert.deepEqual(hello.capabilities, ["panel", "reload"]);
 	assert.match(String(hello.piVersion), /^\d+\.\d+\.\d+/);
 
 	send({ id: "state", type: "get_state" });
