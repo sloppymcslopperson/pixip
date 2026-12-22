@@ -146,7 +146,8 @@ in the built-in or TUI-only catalog.
 
 ## Extension panels and questionnaires
 
-Blocking `panel` requests render in the inline surface between `#log` and the
+Blocking `panel` requests (synthetic frames from the direct extension channel,
+or legacy host panels) render in the inline surface between `#log` and the
 composer. The panel host (`03-panel-host`) knows nothing about A2UI: a renderer
 registers a mount function, and the host owns the frame, collapse/expand,
 queue/Replace and draft replay. `04-a2ui-panel-renderer` registers the A2UI v1.0
@@ -158,10 +159,11 @@ adapter; its vendored bundle is fetched only for the first A2UI panel.
 | `questionnaire` (`05-pixip-questionnaire`) | done: A2UI inline panel with choice/text widgets         | same tool renders with `ctx.ui.custom`; other RPC/ACP hosts use sequential dialogs |
 
 Fallback order is **A2UI inline panel → TUI custom UI → sequential dialogs**. The
-panel path needs the default `pixip-pi-host`; the explicit `--use-system-pi` backend has no `panel`
-and therefore uses dialogs even in pixip. On hosts that cannot collect typed
-text (stock `pi-acp`), the free-form row becomes "Answer this in chat" and
-multi-select gets "Add an item in chat" instead of a dead-end text prompt.
+panel path uses the shared `pixip-panel` client and the direct pixip channel, so
+it works with both `pixip-pi-host` and `--use-system-pi` when the extension and
+panel client are installed. On hosts that cannot collect typed text (stock
+`pi-acp`), the free-form row becomes "Answer this in chat" and multi-select gets
+"Add an item in chat" instead of a dead-end text prompt.
 
 The new package is local-checkout only and unpublished. `pi_questionare` is
 **not removed automatically** and stays the documented fallback until you remove

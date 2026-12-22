@@ -148,7 +148,7 @@ interface LiveSession {
 	subs: Set<Subscriber>;
 	/** Latest setStatus/setWidget records, replayed to a late subscriber. */
 	addonUi?: AddonUiCache;
-	/** Unanswered select/confirm/input/editor/panel requests, replayed on reattach. */
+	/** Unanswered Pi dialogs and direct panels, replayed on reattach. */
 	pendingUi?: Map<string, PendingUiRequest>;
 	/** Request ids answered or cancelled on this child; a late timeout must not re-add them. */
 	resolvedUi?: Set<string>;

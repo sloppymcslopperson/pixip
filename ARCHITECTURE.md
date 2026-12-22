@@ -24,9 +24,9 @@ remote terminal.
    extension that calls `ctx.ui.confirm` gets `extension_ui_request` on stdout,
    which the phone answers, which goes back as `extension_ui_response`. That path
    is exercised today (the smoke test observes extension UI requests arriving over
-   the socket). Blocking UI requests (`select`, `confirm`, `input`, `editor`,
-   and `panel` when the host backend is active) are cached on the live session
-   and replayed to a reattaching client before its snapshot, and written to
+   the socket). Blocking UI requests (`select`, `confirm`, `input`, `editor` from Pi,
+   plus synthetic `panel` requests from the direct extension channel) are cached
+   on the live session and replayed to a reattaching client before its snapshot, and written to
    `<data-dir>/pending-ui/<logical-id>.json` the moment they arrive (atomic
    temp file + rename). Direct extension panels use the same cache and wire
    shape via `POST /api/extension/ui` (see Direct panel channel below). The
@@ -257,18 +257,19 @@ opaque panel through the hub without a custom host RPC method:
 ## Embedded host boundary
 
 `pi-host/` contains `pixip-pi-host`, an optional package that embeds the Pi SDK
-and speaks Pi RPC v1 plus a `hello` record and a blocking `panel` UI request.
-It exists so an integration can stop spawning `pi --mode rpc` without patching
-Pi. The host emits protocol records on stdout only, shares the user's Pi agent
-dir and extension set for now, and is isolated by its own `--session-dir`.
+and speaks Pi RPC v1 plus a `hello` record and a `reload` command. It exists so
+an integration can stop spawning `pi --mode rpc` without patching Pi. The host
+emits protocol records on stdout only, shares the user's Pi agent dir and
+extension set for now, and is isolated by its own `--session-dir`.
 
 It is the default: the hub spawns the host for new and reattached sessions.
 `PIXIP_PI_HOST` overrides the host executable; unset resolves the installed
 workspace package, and there is no silent fallback to a global `pi`. The legacy
 `pi --mode rpc` backend is the explicit `--use-system-pi` opt-in, which requires
 a Pi executable from `--pi` or `PIXIP_PI`. `hello` is consumed by the hub for
-diagnostics and never forwarded as a transcript event; `panel` joins
-`select`/`confirm`/`input`/`editor` in the pending-UI cache and replay path.
+diagnostics and never forwarded as a transcript event; extension panels reach
+the hub through the direct channel described above, not a host RPC method, and
+join `select`/`confirm`/`input`/`editor` in the pending-UI cache and replay path.
 Automatic titles use the host's `--print` one-shot mode when the host backend is
 active. The hub remains the only process that owns the browser protocol.
 

@@ -32,8 +32,10 @@ session and the dashboard until it is dealt with.
 
 ## Where a request appears
 
-An extension request always arrives as a Pi event (`extension_ui_request`), and
-the client routes on its `method`:
+An extension request reaches the client as an `extension_ui_request` event: Pi
+dialogs come through the child, while direct extension panels use the hub's
+synthetic `panel` frame from `POST /api/extension/ui`. The client routes on its
+`method`:
 
 | Shape | Methods | Where it goes | Blocks the agent |
 | --- | --- | --- | --- |
@@ -427,17 +429,21 @@ rewritten: a select answer stays the original option value and an A2UI action
 stays the JSON string the client produced. Server-side interpretation stops at
 `method`, `id` and `title`/`message`.
 
-The `pi-host` binary adds `method: "panel"` and `ctx.ui.panel(payload, opts?)`
-to the same protocol, resolving with the verbatim `value` or `undefined` on cancel
-like the stock dialogs. The host does not validate the panel schema.
-`hello.capabilities` advertises `panel`, and the legacy `pi --mode rpc` backend
-has no panel method, so panels only exist on the host backend.
+Direct extension panels do not use a Pi host method: the extension posts
+`{"method":"panel","payload":...}` to `POST /api/extension/ui` with its session
+token, and the hub appends a synthetic `panel` pending-UI frame. It returns the
+verbatim browser `value` or `{cancelled:true}` to the HTTP caller; direct answers
+never go to the Pi child. A legacy host may still provide `ctx.ui.panel`, which
+`pixip-panel` uses as a fallback after the injected channel and direct channel.
+The hub never validates the panel schema, and both stock Pi and `pixip-pi-host`
+support direct panels.
 
 ### Where pending requests live
 
-The hub caches blocking requests per live session, keyed by Pi request id, as
-`pendingUi` on the `LiveSession` (`src/hubLive.ts`): original frame, parsed
-request, raw line, start time and two timers. `subscribe` replays those frames
+The hub caches blocking requests per live session, keyed by request id (Pi ids
+for dialogs, `direct-<uuid>` for direct panels), as `pendingUi` on the
+`LiveSession` (`src/hubLive.ts`): original frame, parsed request, raw line,
+origin, start time and two timers. `subscribe` replays those frames
 inside the attach path before `get_entries`, so replay cannot race the snapshot
 and a replayed active id is a client-side no-op. The client queue
 (`surfaceQueue.js`) is DOM-free so the no-orphan and composer-state rules are unit
@@ -458,8 +464,9 @@ every mutation including the agent's YES/NO.
 and the detached timeout otherwise, and re-arms on every attach and detach.
 Attached expiry broadcasts `ui_need_time` and starts a more-time window; detached
 expiry calls `expirePendingUi` directly. Expiry always broadcasts `ui_timeout`
-first, then sends `cancelled: true` to Pi, so the card is gone before the agent
-can emit anything else for that turn. The follow-up prompt is a normal `prompt`
+first, then sends `cancelled: true` to Pi (or resolves the held HTTP response
+for a direct panel), so the card is gone before the agent can emit anything else
+for that turn. The follow-up prompt is a normal `prompt`
 with `followUp` delivery, parsed only from the first word of the reply because
 prompts and prose routinely contain "YES or NO". Re-ask is again just a `prompt`:
 recovery adds no RPC verb, so the wire surface stays unchanged for a Rust port.

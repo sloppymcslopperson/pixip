@@ -430,7 +430,8 @@ function printHelp(): void {
                       and pixip.log live here (default ./tmp/dev), never
                       ~/.agent/sessions
   --use-system-pi     spawn the legacy pi --mode rpc backend instead of
-                      pixip-pi-host; requires --pi or PIXIP_PI
+                      pixip-pi-host; requires --pi or PIXIP_PI (direct
+                      extension panels still work; host reload does not)
   --pi <path>         system Pi executable (only with --use-system-pi;
                       default: PIXIP_PI, then required)
                       Host binary override: PIXIP_PI_HOST (unset resolves the
@@ -846,7 +847,9 @@ async function serve(options: Options): Promise<void> {
 			: "serious mode: client assets served from the startup snapshot",
 	);
 	if (options.useSystemPi) {
-		log(`warning: using system pi at ${options.piBin}; pixip-pi-host capabilities such as the panel are unavailable`);
+		log(
+			`warning: using system pi at ${options.piBin}; embedded-host reload support is unavailable (direct extension panels still work)`,
+		);
 	}
 	if (options.host !== "127.0.0.1" && options.host !== "::1") {
 		log(`warning: bound to ${options.host}; this UI has no authentication`);

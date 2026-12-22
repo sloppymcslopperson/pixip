@@ -20,8 +20,9 @@ node bin/pixip.ts --data-dir ./tmp/dev        # http://127.0.0.1:8137/
 `~/.pi/agent/sessions`.
 
 `pi-host/` is a workspace package, `pixip-pi-host`: an embedded Pi RPC host
-that adds a blocking `panel` UI request for A2UI while otherwise keeping Pi RPC
-v1. See [pi-host/README.md](pi-host/README.md). It is the default backend:
+that adds a startup `hello` record and a `reload` command while otherwise
+keeping Pi RPC v1. See [pi-host/README.md](pi-host/README.md). It is the default
+backend:
 
 ```bash
 node bin/pixip.ts --data-dir ./tmp/dev                  # spawn pixip-pi-host
@@ -43,18 +44,22 @@ agent dir and extension set for now; plugin/config isolation is tracked in
 
 ### Inline panels and questionnaires
 
-Blocking `panel` requests from the host render in a collapsible surface between
-the transcript and the composer, not as a modal. A2UI v1.0 surfaces use a
-vendored renderer that is fetched only when the first panel arrives; extension
-dialogs stay a bottom sheet. The hub never parses A2UI, and completed surfaces
-are not written to session history (a pending panel replays on reattach).
+Blocking `panel` requests render in a collapsible surface between the
+transcript and the composer, not as a modal. Extensions reach the hub through
+the shared `pixip-panel` client and its direct `POST /api/extension/ui` channel
+(a legacy `ctx.ui.panel` still works when a host provides it), so stock Pi and
+`pixip-pi-host` both work. A2UI v1.0 surfaces use a vendored renderer that is
+fetched only when the first panel arrives; extension dialogs stay a bottom
+sheet. The hub never parses A2UI, and completed surfaces are not written to
+session history (a pending panel replays on reattach).
 Questions are not cancelled just because the browser is closed: the hub waits
 5 hours detached or 10 hours with a browser attached, then records a timed-out
 request so the session can offer a re-ask when it is reopened.
 
 `extensions/pixip-questionnaire` registers the `questionnaire` tool with a
 widget-shaped schema (`choice` or `text`). Transport order is A2UI inline panel
-(when the host has one) → TUI custom UI → sequential dialogs, with the ACP
+through `pixip-panel` when available (direct pixip channel, injected channel or
+legacy `ctx.ui.panel`) → TUI custom UI → sequential dialogs, with the ACP
 "Answer this in chat" hand-off on hosts that cannot collect typed text. It is a
 local checkout, unpublished:
 

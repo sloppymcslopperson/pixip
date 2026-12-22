@@ -31,16 +31,18 @@ auth, whether it runs the bundled Pi or yours. **[settled]**
 
 **Can I use my own Pi instead?**
 Yes, one flag. Same configuration either way. The active binary and version are
-shown. With your own Pi, A2UI falls back to plain panels. **[settled]**
+shown. A2UI and extension panels use the shared direct channel, so they work
+with stock Pi too when the extension and `pixip-panel` are installed. **[settled]**
 
 **Why bundle Pi when it reads the same config?**
-Two reasons: a fresh install needs no Pi prerequisite, and A2UI needs a small
-wrapper around the vendored Pi that the stock RPC layer does not provide.
+A fresh install needs no Pi prerequisite, and the embedded host provides the
+startup handshake and in-place reload command without patching stock Pi.
 **[settled]**
 
 **What breaks in system-Pi mode?**
-A2UI only, as far as we know, and it degrades to plain panels. The workflow still
-works. **[verify]** — confirm the gap list and that the fallback renders, not errors.
+The embedded host's in-place `reload` command and host diagnostics are
+unavailable; A2UI and direct extension panels still work. The workflow still
+works. **[settled]**
 
 **Will my extensions work?**
 They load from the same directories. Version skew is PixiP's responsibility: if

@@ -60,8 +60,10 @@ Spawn arguments match the Pi CLI for the flags pixip uses: `--mode rpc` (accepte
 
 The host adds two things to stock Pi RPC:
 
-- **`hello`** — the first stdout record: `{type:"hello", protocol:1, piVersion, capabilities:["panel","reload"]}`. The hub consumes it for diagnostics and never forwards it as a transcript event.
-- **`panel`** — a blocking extension UI request with an opaque JSON payload. It joins `select`/`confirm`/`input`/`editor` in the same pending-UI and replay path.
+- **`hello`** — the first stdout record: `{type:"hello", protocol:1, piVersion, capabilities:["reload"]}`. The hub consumes it for diagnostics and never forwards it as a transcript event.
+- **`reload`** — the `{"type":"reload"}` command that calls `session.reload()` in place; system-pi children are respawned instead.
+
+Extension panels do not use a host RPC method. They use the direct extension-to-hub channel (`POST /api/extension/ui` with the per-child token), which produces a synthetic `panel` pending-UI frame and joins `select`/`confirm`/`input`/`editor` in the same cache and replay path on both backends.
 
 The host shares the user's Pi agent directory — settings, auth, models, skills, prompt templates and extension set — and installs the same built-in MCP, codemode and tool-search factories with the same replacement flags as the Pi CLI. `--session-dir` is the isolation boundary for development and tests. The host speaks only to the hub: it adds no server, no auth and no client surface.
 
@@ -201,9 +203,9 @@ Older history never comes from Pi. `earlier` reads the preceding 200-entry windo
 
 ### Extension panels and replay
 
-A blocking extension dialog arrives as a normal Pi `extension_ui_request` record. The hub forwards it as an `event`, caches it on the live session, and starts a lifetime timer: 5 hours with no browser attached and 10 hours while one is attached (`--pending-ui-timeout-ms`, `--pending-ui-open-timeout-ms`, `0` disables). On attach, every unanswered request replays before the snapshot's history is usable, so a question survives a page reload.
+A blocking extension request reaches the pending-UI path either as a normal Pi `extension_ui_request` record (dialogs, or a legacy host panel) or as a synthetic `panel` frame created by `POST /api/extension/ui` for a direct extension panel. The hub forwards it as an `event`, caches it on the live session, and starts a lifetime timer: 5 hours with no browser attached and 10 hours while one is attached (`--pending-ui-timeout-ms`, `--pending-ui-open-timeout-ms`, `0` disables). On attach, every unanswered request replays before the snapshot's history is usable, so a question survives a page reload.
 
-The client renders it in the inline surface between transcript and composer, not as a modal. History stays scrollable, the composer is hidden, and a second blocking request queues behind a Replace banner. `ui` sends the answer back as `extension_ui_response`. A2UI panels are just a `panel` method with `mode: "a2ui"` and an opaque payload; the hub does not parse A2UI or any panel schema.
+The client renders it in the inline surface between transcript and composer, not as a modal. History stays scrollable, the composer is hidden, and a second blocking request queues behind a Replace banner. `ui` sends the answer back as `extension_ui_response` for Pi-origin requests, or resolves the held HTTP response for direct panels. A2UI panels are just a `panel` method with `mode: "a2ui"` and an opaque payload; the hub does not parse A2UI or any panel schema.
 
 On timeout the hub sends a cancellation and asks the agent whether the request should be offered again, waiting 60 s for YES/NO (default yes). It records the raw request under `<data-dir>/pending-ui/<logical-id>.json`. Reopening shows a read-only re-ask card; `reask` asks the agent to issue the same call again. A live request or a recorded re-ask sets `awaitingUser`, which drives the header and dashboard dot.
 
@@ -227,7 +229,7 @@ Preserve these or the product changes:
 
 Replaceable without changing behaviour:
 
-- the embedded host implementation, as long as it speaks RPC v1 plus `hello` and `panel`;
+- the embedded host implementation, as long as it speaks RPC v1 plus `hello` and `reload`;
 - Node's module-generation reload machinery — a supervised restart may deliver the same user-visible contract;
 - `src/rpc.ts` and the transport internals, as long as LF framing, response correlation and original-string passthrough remain;
 - the client's renderer, as long as it consumes the same frames and keeps the same window/scroll contract.
@@ -346,16 +348,16 @@ Budget constraints the new design must meet or consciously change: prompt → `a
 
 ```svg
 <svg viewBox="0 0 780 420" width="100%" style="display:block;width:100%;max-width:780px;height:auto" role="img" aria-labelledby="wf90-panel">
-  <title id="wf90-panel">Panel request travels child to hub cache to surface; reconnect replays unanswered requests, else a cursor or a bounded window decides the catch-up path</title>
+  <title id="wf90-panel">Panel request travels extension to hub cache to surface; reconnect replays unanswered requests, else a cursor or a bounded window decides the catch-up path</title>
   <rect x="4" y="4" width="772" height="412" rx="14" fill="#16141f" stroke="#322b45"/>
   <text x="18" y="26" font-family="ui-monospace, monospace" font-size="10" fill="#6f6889">PANEL / REPLAY</text>
   <rect x="18" y="42" width="168" height="42" rx="7" fill="#1d1a29" stroke="#322b45"/>
-  <text x="28" y="60" font-family="ui-monospace, monospace" font-size="9" fill="#9ece6a">extension calls ctx.ui.panel</text>
-  <text x="28" y="74" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">blocking · opaque payload</text>
+  <text x="28" y="60" font-family="ui-monospace, monospace" font-size="9" fill="#9ece6a">extension calls pixip-panel</text>
+  <text x="28" y="74" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">direct POST /api/extension/ui</text>
   <line x1="186" y1="63" x2="214" y2="63" stroke="#6f6889"/>
   <rect x="214" y="42" width="168" height="42" rx="7" fill="#1d1a29" stroke="#322b45"/>
-  <text x="224" y="60" font-family="ui-monospace, monospace" font-size="9" fill="#e7e3f2">extension_ui_request</text>
-  <text x="224" y="74" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">stdout · verbatim event</text>
+  <text x="224" y="60" font-family="ui-monospace, monospace" font-size="9" fill="#e7e3f2">synthetic panel frame</text>
+  <text x="224" y="74" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">Bearer token · opaque payload</text>
   <line x1="382" y1="63" x2="410" y2="63" stroke="#6f6889"/>
   <rect x="410" y="42" width="168" height="42" rx="7" fill="#1d1a29" stroke="#bb9af7"/>
   <text x="420" y="60" font-family="ui-monospace, monospace" font-size="9" fill="#e7e3f2">hub pending-UI cache</text>
@@ -365,7 +367,7 @@ Budget constraints the new design must meet or consciously change: prompt → `a
   <text x="616" y="60" font-family="ui-monospace, monospace" font-size="9" fill="#e7e3f2">inline surface</text>
   <text x="616" y="74" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">answer / cancel / draft</text>
   <path d="M684 84 L684 104 L434 104 L434 86" fill="none" stroke="#7aa2f7"/>
-  <text x="438" y="118" font-family="ui-monospace, monospace" font-size="8" fill="#7aa2f7">extension_ui_response</text>
+  <text x="438" y="118" font-family="ui-monospace, monospace" font-size="8" fill="#7aa2f7">browser ui frame / HTTP {value}</text>
 
   <text x="18" y="158" font-family="ui-monospace, monospace" font-size="10" fill="#6f6889">REATTACH DECISION</text>
   <rect x="18" y="174" width="128" height="42" rx="7" fill="#1d1a29" stroke="#322b45"/>
@@ -399,7 +401,7 @@ Budget constraints the new design must meet or consciously change: prompt → `a
   <rect x="540" y="228" width="108" height="34" rx="6" fill="#1d1a29" stroke="#322b45"/>
   <text x="548" y="249" font-family="ui-monospace, monospace" font-size="8" fill="#e7e3f2">--use-system-pi</text>
   <text x="658" y="198" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">SDK in-process</text>
-  <text x="658" y="214" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">hello + panel</text>
+  <text x="658" y="214" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">hello + reload</text>
   <text x="658" y="242" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">explicit --pi</text>
   <text x="658" y="258" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">no silent fallback</text>
   <text x="18" y="390" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">same frames and hub state for both backends; only the spawn seam changes</text>

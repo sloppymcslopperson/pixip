@@ -2,7 +2,7 @@
 	"name": "pixip-pi-host",
 	"version": "0.0.1",
 	"private": true,
-	"description": "Embedded Pi RPC host for pixip: Pi RPC v1 plus a blocking panel UI request",
+	"description": "Embedded Pi RPC host for pixip: Pi RPC v1 plus hello and reload protocol additions",
 	"type": "module",
 	"bin": {
 		"pixip-pi-host": "./src/main.ts"

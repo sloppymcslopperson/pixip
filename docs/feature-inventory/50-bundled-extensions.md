@@ -7,7 +7,7 @@ pixip ships three optional Pi extensions and one built-in surface for extension 
 - [User stories](#user-stories)
 - [What ships](#what-ships)
 - [Asking a question](#asking-a-question)
-- [The panel when pixip is the host](#the-panel-when-pixip-is-the-host)
+- [The panel in pixip](#the-panel-in-pixip)
 - [When typed text or a panel is not available](#when-typed-text-or-a-panel-is-not-available)
 - [Showing an image](#showing-an-image)
 - [Footer statuses and widgets](#footer-statuses-and-widgets)
@@ -48,9 +48,9 @@ Validation is strict where a guess would hide a mistake. An empty question list,
 
 A cancel is a decision, not a timeout. The result says the user dismissed the questionnaire without submitting and that the agent should stop and wait. An unavailable or lost panel is the opposite: the tool returns an error asking the model to ask in plain text.
 
-## The panel when pixip is the host
+## The panel in pixip
 
-When the host offers a blocking panel, the questionnaire is drawn as an A2UI v1.0 surface in the inline panel between the transcript and the composer. It is not a modal. The panel is collapsible, the composer is hidden while it is open, and a draft typed before the question is kept and restored afterwards.
+When the shared `pixip-panel` client has a blocking panel transport (direct pixip channel, injected channel or legacy `ctx.ui.panel`), the questionnaire is drawn as an A2UI v1.0 surface in the inline panel between the transcript and the composer. It is not a modal. The panel is collapsible, the composer is hidden while it is open, and a draft typed before the question is kept and restored afterwards.
 
 The surface has a title, a tab per question with the prompt at the top, a `ChoicePicker` for choices, a `TextField` labelled "Type your own answer" for every question, and a per-question "I need more information" checkbox. A footer row holds **Cancel** and **Submit all**. On a phone that is one scrollable card with real buttons.
 
@@ -102,7 +102,7 @@ pi install /path/to/pixip/extensions/pixip-inbox
 
 `pixip-questionnaire` replaces the older `pi_questionare`, but installing it does not touch the old package. The documented migration is install, try the new tool in a pixip session, then `pi list`, then `pi remove /path/to/pi_questionare`. Removal changes that user's Pi settings only (or the project settings for a `-l` install). Keeping both installed is not dangerous; it just leaves two similar tools visible to the model.
 
-The no-shim rule is what makes this safe. pixip does not wrap Pi's extension API, intercept a tool call or translate an extension's UI request into something private. `show_image_to_user` returns a normal Pi tool result, `questionnaire` uses the host's normal panel/custom/dialog calls, and `inbox_send` is a normal POST to the daemon. An extension that predates pixip keeps working because pixip never asks it to know about pixip.
+The no-shim rule is what makes this safe. pixip does not wrap Pi's extension API, intercept a tool call or translate an extension's UI request into something private. `show_image_to_user` returns a normal Pi tool result, `questionnaire` uses the shared `pixip-panel` client then normal Pi custom/dialog calls, and `inbox_send` is a normal POST to the daemon. An extension that predates pixip keeps working because pixip never asks it to know about pixip.
 
 ## Wireframes
 
@@ -205,8 +205,8 @@ Transport selection and how an image reaches the user:
   </defs>
 
   <rect x="212" y="42" width="150" height="44" rx="8" fill="#1d1a29" stroke="#322b45"/>
-  <text x="224" y="60" font-family="ui-monospace, monospace" font-size="8" fill="#e7e3f2">ctx.ui.panel?</text>
-  <text x="224" y="74" font-family="ui-monospace, monospace" font-size="7" fill="#9b93b4">pixip pi-host offers it</text>
+  <text x="224" y="60" font-family="ui-monospace, monospace" font-size="8" fill="#e7e3f2">pixip-panel?</text>
+  <text x="224" y="74" font-family="ui-monospace, monospace" font-size="7" fill="#9b93b4">shared client / direct channel</text>
   <path d="M362 64 H404" stroke="#6f6889" stroke-width="1.2" marker-end="url(#arrow)"/>
   <rect x="406" y="40" width="170" height="48" rx="8" fill="#241f33" stroke="#4b6b5a"/>
   <text x="418" y="58" font-family="ui-monospace, monospace" font-size="8" fill="#9ece6a">1 · A2UI inline panel</text>
@@ -243,7 +243,7 @@ Port notes only; the user-facing rules above are the contract.
 
 ### Transport selection and the panel contract
 
-The questionnaire picks its transport by capability, not configuration: `typeof ctx.ui.panel === "function"` first, `ctx.mode === "tui" && typeof ctx.ui.custom === "function"` second, `ui.select` third. `pi-host` adds the panel method; `--use-system-pi` has no panel and falls through to dialogs. `hostCollectsTypedText()` reads `/proc` up the parent chain for `pi-acp` (overridable with `PIXIP_QUESTIONNAIRE_TYPED_TEXT`), a Linux-only heuristic that returns true when it cannot read the chain.
+The questionnaire picks its transport by capability, not configuration: the shared `pixip-panel` client first (injected channel, direct `POST /api/extension/ui` when `PIXIP_DAEMON_URL` and `PIXIP_SESSION_TOKEN` are present, or legacy `ctx.ui.panel`), then `ctx.mode === "tui" && typeof ctx.ui.custom === "function"`, then `ui.select`. Both `pixip-pi-host` and stock Pi `--use-system-pi` children receive the direct channel env. `hostCollectsTypedText()` reads `/proc` up the parent chain for `pi-acp` (overridable with `PIXIP_QUESTIONNAIRE_TYPED_TEXT`), a Linux-only heuristic that returns true when it cannot read the chain.
 
 The panel payload is `{title, mode: "a2ui", surfaceId, messages}` with exactly one `createSurface` and the v1.0 Basic catalog; components are `Column`, `Text`, `Tabs`, `ChoicePicker`, `TextField`, `CheckBox`, `Button`, `Row`. Data model is `{answers: {[questionId]: {selected: [], custom: "", moreInfo: false}}}`; `sendDataModel` is false. Submit sends `{event: {name: "submit", context: {answers: {"@path": "/answers"}}}}`; Cancel sends `{event: {name: "cancel"}}`.
 
@@ -265,7 +265,7 @@ The TUI path is `ctx.ui.custom` from `@earendil-works/pi-tui`; the dialog path u
 
 ### No-shim invariant
 
-The three tools are registered with `pi.registerTool`; the only new UI capability is the host's `panel` method from `pixip-pi-host`, which rides the existing `extension_ui_request`/`extension_ui_response` frames. Nothing in the hub parses A2UI, rewrites a tool result or special-cases a package, so an existing Pi extension behaves identically inside and outside pixip.
+The three tools are registered with `pi.registerTool`. Inline panels use the shared `pixip-panel` client and the direct extension-to-hub channel, which rides the existing `panel` pending-UI frame; stock Pi and `pixip-pi-host` both work. Nothing in the hub parses A2UI, rewrites a tool result or special-cases a package, so an existing Pi extension behaves identically inside and outside pixip.
 
 ## Boundaries
 

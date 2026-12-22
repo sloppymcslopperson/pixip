@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Minimal `pixip-pi-host` peer for tests. It speaks the host's protocol deltas
-// (`hello`, blocking `panel`) and the subset of Pi RPC the hub uses. Behaviour is
+// (`hello`, `reload`) and the subset of Pi RPC the hub uses. Behaviour is
 // driven by FAKE_HOST_* env vars; it never touches the real agent or sessions.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -34,7 +34,12 @@ if (argv[0] === "--print" || argv[0] === "-p") {
 	process.exit(0);
 }
 
-log({ type: "spawn", args: argv });
+log({
+	type: "spawn",
+	args: argv,
+	pixipSessionToken: env.PIXIP_SESSION_TOKEN ?? null,
+	pixipDaemonUrl: env.PIXIP_DAEMON_URL ?? null,
+});
 
 const sessionDir = option("--session-dir") ?? process.cwd();
 let sessionName = option("--name");
@@ -56,7 +61,7 @@ send({
 	type: "hello",
 	protocol: 1,
 	piVersion: "fake-host",
-	capabilities: ["panel", "reload"],
+	capabilities: ["reload"],
 });
 
 function handle(line) {

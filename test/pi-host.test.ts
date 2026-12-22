@@ -7,13 +7,6 @@ import type { Hub } from "../src/hub.ts";
 import { startServer, type RunningServer } from "../src/server.ts";
 import { HOST_FIXTURE, cleanupRoots, fixtureRoot, hubFor, spawns, waitFor, type TestPaths } from "./helpers/harness.ts";
 
-const PANEL = {
-	type: "extension_ui_request",
-	id: "panel-1",
-	method: "panel",
-	payload: { title: "Review changes", mode: "inline" },
-};
-
 interface Inbox {
 	frames: Array<Record<string, unknown>>;
 	send: (frame: Record<string, unknown>) => void;
@@ -69,19 +62,39 @@ const events = (inbox: Inbox) =>
 		.map((frame) => frame["ev"] as Record<string, unknown> | undefined)
 		.filter((event): event is Record<string, unknown> => event !== undefined);
 
+async function latestToken(paths: TestPaths): Promise<string> {
+	await waitFor(async () =>
+		(await spawns(paths)).some(
+			(record) => record["type"] === "spawn" && typeof record["pixipSessionToken"] === "string",
+		),
+	);
+	const records = (await spawns(paths)).filter(
+		(record) => record["type"] === "spawn" && typeof record["pixipSessionToken"] === "string",
+	);
+	return String(records.at(-1)?.["pixipSessionToken"] ?? "");
+}
+
+function postPanel(url: string, token: string, payload: unknown): Promise<Response> {
+	return fetch(new URL("api/extension/ui", url), {
+		method: "POST",
+		headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+		body: JSON.stringify({ method: "panel", payload }),
+	});
+}
+
 after(async () => {
 	await cleanupRoots();
 });
 
 describe("pixip-pi-host backend", () => {
-	it("consumes hello, forwards events, replays a panel and answers it once", async () => {
+	it("consumes hello, forwards events, and serves a direct panel over HTTP with replay and one answer", async () => {
 		const paths = await fixtureRoot("pixip-host-", { logName: "host.jsonl" });
 		const { hub, server, id, url } = await boot(paths, [
 			{ type: "agent_start" },
 			{ type: "message_start", message: { role: "user", content: "go" } },
-			PANEL,
 		]);
 		const first = await connect(url, id);
+		let answer: Promise<Response> | undefined;
 		try {
 			await waitFor(() => first.frames.some((frame) => frame["t"] === "snapshot"));
 			// The host handshake is not transcript data.
@@ -94,22 +107,35 @@ describe("pixip-pi-host backend", () => {
 			assert.deepEqual(args.slice(0, 3), ["--mode", "rpc", "--session-dir"]);
 
 			first.send({ t: "prompt", text: "go" });
+			await waitFor(() => events(first).some((event) => event.type === "agent_start"));
+
+			const token = await latestToken(paths);
+			const payload = { title: "Review changes", mode: "inline" };
+			answer = postPanel(url, token, payload);
 			await waitFor(() => events(first).some((event) => event.method === "panel"));
+			const opened = events(first).find((event) => event.method === "panel");
+			const panelId = String(opened?.["id"] ?? "");
+			assert.match(panelId, /^direct-/);
+			assert.deepEqual(opened?.["payload"], payload);
 
 			first.close();
 			const second = await connect(url, id);
 			try {
 				await waitFor(() => events(second).some((event) => event.method === "panel"));
 				const replay = events(second).find((event) => event.method === "panel");
-				assert.deepEqual(replay?.payload, { title: "Review changes", mode: "inline" });
-				second.send({ t: "ui", id: "panel-1", value: '{"action":"ok"}' });
-				await waitFor(async () =>
+				assert.equal(replay?.["id"], panelId);
+				assert.deepEqual(replay?.["payload"], payload);
+				second.send({ t: "ui", id: panelId, value: '{"action":"ok"}' });
+				const response = await answer;
+				assert.equal(response.status, 200);
+				assert.deepEqual(await response.json(), { value: '{"action":"ok"}' });
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				assert.equal(
 					(await spawns(paths)).some(
-						(record) =>
-							record["type"] === "extension_ui_response" &&
-							record["id"] === "panel-1" &&
-							record["value"] === '{"action":"ok"}',
+						(record) => record["type"] === "extension_ui_response" && record["id"] === panelId,
 					),
+					false,
+					"direct panel answers never go to the Pi child",
 				);
 			} finally {
 				second.close();
@@ -131,6 +157,53 @@ describe("pixip-pi-host backend", () => {
 			await waitFor(async () => (await hub.list()).find((info) => info.id === id)?.state === "stopped");
 		} finally {
 			first.close();
+			void answer?.catch(() => undefined);
+			await server.close();
+			await hub.shutdown();
+		}
+	});
+
+	it("serves a direct panel with a stock RPC child that has no panel method", async () => {
+		const paths = await fixtureRoot("pixip-stock-panel-", { logName: "rpc.jsonl" });
+		const { hub, server, id, url } = await boot(paths, [], false);
+		const first = await connect(url, id);
+		let answer: Promise<Response> | undefined;
+		try {
+			await waitFor(() => first.frames.some((frame) => frame["t"] === "snapshot"));
+			const token = await latestToken(paths);
+			const payload = { title: "Stock child panel", mode: "a2ui", messages: [] };
+			answer = postPanel(url, token, payload);
+			await waitFor(() => events(first).some((event) => event.method === "panel"));
+			const opened = events(first).find((event) => event.method === "panel");
+			const panelId = String(opened?.["id"] ?? "");
+			assert.match(panelId, /^direct-/);
+			assert.deepEqual(opened?.["payload"], payload);
+
+			first.close();
+			const second = await connect(url, id);
+			try {
+				await waitFor(() => events(second).some((event) => event.method === "panel"));
+				const replay = events(second).find((event) => event.method === "panel");
+				assert.equal(replay?.["id"], panelId);
+				assert.deepEqual(replay?.["payload"], payload);
+				second.send({ t: "ui", id: panelId, value: { action: "stock-ok" } });
+				const response = await answer;
+				assert.equal(response.status, 200);
+				assert.deepEqual(await response.json(), { value: { action: "stock-ok" } });
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				assert.equal(
+					(await spawns(paths)).some(
+						(record) => record["type"] === "extension_ui_response" && record["id"] === panelId,
+					),
+					false,
+					"stock Pi never receives a synthetic panel response",
+				);
+			} finally {
+				second.close();
+			}
+		} finally {
+			first.close();
+			void answer?.catch(() => undefined);
 			await server.close();
 			await hub.shutdown();
 		}

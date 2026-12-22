@@ -4,8 +4,10 @@ An embedded [Pi](https://github.com/earendil-works/pi) RPC host for pixip.
 
 The host imports `@earendil-works/pi-coding-agent` in-process and serves Pi's
 RPC v1 protocol on stdin/stdout, so pixip can stop spawning `pi --mode rpc`
-without patching or vendoring Pi. It adds one startup record and one blocking
-extension UI method (`panel`) that stock Pi RPC does not have.
+without patching or vendoring Pi. It adds a startup `hello` record and a
+`reload` command that stock Pi RPC does not have. Inline extension panels do not
+use a host RPC method: extensions reach pixip's generic direct channel through
+`pixip-panel`, so stock Pi and this host both work.
 
 This package is a workspace member of the pixip repository. The root
 `npm run check` includes it; the package can also be checked on its own from
@@ -45,42 +47,15 @@ The host is Pi RPC v1 plus these additions:
 The first stdout record is:
 
 ```json
-{ "type": "hello", "protocol": 1, "piVersion": "1.5.2", "capabilities": ["panel", "reload"] }
+{ "type": "hello", "protocol": 1, "piVersion": "1.5.2", "capabilities": ["reload"] }
 ```
 
 `protocol` is an integer, `piVersion` is the SDK version in use, and
-`capabilities` lists protocol features beyond Pi RPC v1. `panel` adds the
-blocking inline surface; `reload` adds the `{"type":"reload"}` command that calls
-`session.reload()` for `/reload`.
+`capabilities` lists protocol features beyond Pi RPC v1. `reload` adds the
+`{"type":"reload"}` command that calls `session.reload()` for `/reload`.
 
-### `panel`
-
-A blocking extension UI method with an opaque JSON payload:
-
-```json
-{
-	"type": "extension_ui_request",
-	"id": "8a8e…",
-	"method": "panel",
-	"payload": { "messages": [], "surfaceId": "main", "title": "Form", "mode": "sheet" },
-	"timeout": 60000
-}
-```
-
-The client answers with the existing `extension_ui_response` shape:
-
-```json
-{ "type": "extension_ui_response", "id": "8a8e…", "value": "{\"name\":\"submit\"}" }
-{ "type": "extension_ui_response", "id": "8a8e…", "cancelled": true }
-```
-
-`value` is passed through verbatim: the host does not parse or validate A2UI or
-any other panel schema. That belongs to the extension and the client. An
-extension calls it as `ctx.ui.panel(payload, opts?)`; `AbortSignal` and
-`timeout` resolve the call with `undefined`, like the other dialogs.
-
-All other command, response, event and extension UI shapes are unchanged from
-Pi RPC. The command surface covers `prompt`, `steer`, `follow_up`, `abort`,
+All command, response, event and extension UI shapes are unchanged from Pi RPC.
+The command surface also includes `reload`, and covers `prompt`, `steer`, `follow_up`, `abort`,
 `clear_queue`, `get_state`, `get_entries`, `get_tree`,
 `get_last_assistant_text`, `get_session_stats`, `get_available_models`,
 `set_model`, `cycle_model`, `get_available_thinking_levels`,
@@ -132,5 +107,7 @@ folder, keeping every new session inside the pixip data dir.
 
 The host speaks only to the pixip hub. The hub remains the only process that
 owns the browser protocol; the host adds no server, no auth, and no client
-surface. `src/protocol.ts` is the pure protocol loop (fake-runtime testable);
+surface. Inline extension panels arrive at the hub over the extension-to-hub
+direct channel (`POST /api/extension/ui`), not as a host RPC method.
+`src/protocol.ts` is the pure protocol loop (fake-runtime testable);
 `src/runtime.ts` is the real SDK wiring.

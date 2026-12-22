@@ -1016,6 +1016,46 @@ async function runSelectFlow(page, base, sessionId, hub, paths) {
 	await checkNoOverflow(page, "select collapse");
 }
 
+async function tokenForLogical(paths, logicalId) {
+	const records = (await spawns(paths)).filter(
+		(record) =>
+			record.type === "spawn" && record.pixipSessionId === logicalId && typeof record.pixipSessionToken === "string",
+	);
+	assert.ok(records.length > 0, `no spawn token logged for ${logicalId}`);
+	return String(records.at(-1)?.pixipSessionToken ?? "");
+}
+
+async function runDirectWithdrawFlow(page, base, fixture) {
+	await page.goto(`${base}#s=${fixture.sessionId}`, { waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
+	await waitForSession(page);
+	const info = (await fixture.hub.list()).find((session) => session.id === fixture.sessionId);
+	assert.ok(info?.logicalId, "session is listed with a logical id for the direct panel token");
+	const token = await tokenForLogical(fixture.paths, info.logicalId);
+	const controller = new AbortController();
+	const request = fetch(new URL("api/extension/ui", base), {
+		method: "POST",
+		headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+		body: JSON.stringify({ method: "panel", payload: { title: "Direct withdraw", mode: "inline" } }),
+		signal: controller.signal,
+	}).then(
+		async (response) => ({ status: response.status, body: await response.json() }),
+		(error) => ({ error }),
+	);
+	await waitSurface(page);
+	assert.equal(
+		await page.evaluate(() => document.querySelector("#surface .surface-title")?.textContent ?? ""),
+		"Direct withdraw",
+	);
+	controller.abort();
+	const outcome = await request;
+	assert.match(String(outcome.error ?? ""), /abort/i);
+	await waitSurface(page, false);
+	await delay(100);
+	const toastText = await page.evaluate(() => document.querySelector("#toast")?.textContent ?? "");
+	assert.equal(toastText.includes("timed out"), false, "withdraw is silent, not a timeout re-ask");
+	await checkNoOverflow(page, "direct withdraw");
+}
+
 async function runPanelFlow(page, base, sessionId) {
 	const url = (step) => `${base}?panel=fixture&step=${step}#s=${sessionId}`;
 	// The dev panel has no Pi request id, so assert the client half on the wire:
@@ -1608,6 +1648,7 @@ async function runViewport(browser, base, fixture, viewport) {
 		await runTranscriptRefChipsFlow(page, base, fixture.sessionId, fixture.hub);
 		await runAgentMessageFlow(page, base, fixture.sessionId, fixture.peerLogicalId);
 		await runSelectFlow(page, base, fixture.sessionId, fixture.hub, fixture.paths);
+		await runDirectWithdrawFlow(page, base, fixture);
 		await runPanelFlow(page, base, fixture.sessionId);
 		await runHistoryFlow(page, base, fixture.sessionId);
 		await runCompactionFlow(page, base, fixture.sessionId, fixture.hub);

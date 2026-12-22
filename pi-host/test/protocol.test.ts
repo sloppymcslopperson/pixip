@@ -224,10 +224,11 @@ test("start emits hello first and binds RPC extensions", async () => {
 		type: "hello",
 		protocol: 1,
 		piVersion: "1.5.2-test",
-		capabilities: ["panel", "reload"],
+		capabilities: ["reload"],
 	});
 	assert.equal(runtime.session.bindings?.mode, "rpc");
 	assert.equal(typeof runtime.session.listener, "function");
+	assert.equal("panel" in (runtime.session.bindings?.uiContext as object), false);
 });
 
 test("reload calls the session loader and answers success", async () => {
@@ -331,63 +332,6 @@ test("select resolves from extension_ui_response", async () => {
 	};
 	await host.handleLine(JSON.stringify(response));
 	assert.equal(await pending, "b");
-});
-
-test("panel forwards an opaque payload and raw value", async () => {
-	const { host, output, runtime } = makeHost();
-	await host.start();
-	const ui = runtime.session.bindings?.uiContext;
-	assert.ok(ui);
-	const payload = {
-		messages: [{ version: "v1.0", createSurface: { surfaceId: "main" } }],
-		surfaceId: "main",
-		title: "Form",
-		mode: "sheet",
-	};
-	const pending = ui.panel(payload, { timeout: 1000 });
-	await tick();
-	const request = output.find((record) => record.method === "panel");
-	assert.ok(request);
-	assert.deepEqual(request.payload, payload);
-	assert.equal(request.timeout, 1000);
-
-	const value = { name: "submit", context: { answer: 42 } };
-	await host.handleLine(JSON.stringify({ type: "extension_ui_response", id: request.id, value }));
-	assert.deepEqual(await pending, value);
-});
-
-test("cancelled panel resolves undefined and unknown ids are ignored", async () => {
-	const { host, output, runtime } = makeHost();
-	await host.start();
-	const ui = runtime.session.bindings?.uiContext;
-	assert.ok(ui);
-
-	const pending = ui.panel({ messages: [] });
-	await tick();
-	const request = output.find((record) => record.method === "panel");
-	assert.ok(request);
-	await host.handleLine(
-		JSON.stringify({ type: "extension_ui_response", id: "missing", value: 1 }),
-	);
-	await host.handleLine(
-		JSON.stringify({ type: "extension_ui_response", id: request.id, cancelled: true }),
-	);
-	assert.equal(await pending, undefined);
-});
-
-test("panel aborts and times out to undefined", async () => {
-	const { host, runtime } = makeHost();
-	await host.start();
-	const ui = runtime.session.bindings?.uiContext;
-	assert.ok(ui);
-
-	const controller = new AbortController();
-	const aborted = ui.panel({}, { signal: controller.signal });
-	controller.abort();
-	assert.equal(await aborted, undefined);
-
-	const timedOut = ui.panel({}, { timeout: 5 });
-	assert.equal(await timedOut, undefined);
 });
 
 test("shutdown responds, disposes once and exits", async () => {

@@ -58,3 +58,44 @@ describe("blocking surface composer", () => {
 		assert.deepEqual(nextComposerState(null, true, hidden.saved), { hidden: true, saved: null });
 	});
 });
+
+describe("inline surface withdraw/drop", () => {
+	it("drops the active or queued request without sending an answer", async () => {
+		const previousDocument = globalThis.document;
+		const previousWindow = globalThis.window;
+		globalThis.document = { querySelector: () => null };
+		globalThis.window = { matchMedia: () => ({ matches: false }) };
+		try {
+			const { dropSurface, openSurfaceRequest, surfaceStatus } = await import("../src/client/surface.js");
+			openSurfaceRequest({ id: "direct-1", method: "panel", payload: { title: "Withdraw me" } });
+			openSurfaceRequest({ id: "direct-2", method: "panel", payload: { title: "Queued" } });
+			openSurfaceRequest({ id: "direct-3", method: "panel", payload: { title: "Also queued" } });
+			assert.equal(surfaceStatus().active?.id, "direct-1");
+			assert.deepEqual(
+				surfaceStatus().queued.map((entry) => entry.id),
+				["direct-2", "direct-3"],
+			);
+
+			// A late/duplicate drop is a no-op; dropping a queued request leaves the active one.
+			dropSurface("direct-3");
+			assert.equal(surfaceStatus().active?.id, "direct-1");
+			assert.deepEqual(
+				surfaceStatus().queued.map((entry) => entry.id),
+				["direct-2"],
+			);
+			dropSurface("direct-1");
+			assert.equal(surfaceStatus().active?.id, "direct-2");
+			assert.deepEqual(surfaceStatus().queued, []);
+			dropSurface("direct-1");
+			assert.equal(surfaceStatus().active?.id, "direct-2");
+			dropSurface("direct-2");
+			assert.equal(surfaceStatus().active, null);
+			assert.deepEqual(surfaceStatus().queued, []);
+		} finally {
+			if (previousDocument === undefined) delete globalThis.document;
+			else globalThis.document = previousDocument;
+			if (previousWindow === undefined) delete globalThis.window;
+			else globalThis.window = previousWindow;
+		}
+	});
+});

@@ -18,7 +18,7 @@ import type {
  *
  * The host owns a small protocol delta over stock Pi RPC:
  * - a `hello` record at startup
- * - a blocking `panel` extension UI method with an opaque JSON payload
+ * - a `reload` command that calls `session.reload()`
  *
  * `toJsonEvent` mirrors Pi's RPC event transform: cumulative `partial`
  * snapshots are stripped from `message_update`, and `toolcall_start` gains
@@ -40,13 +40,6 @@ export interface UiResponse {
 	value?: unknown;
 	confirmed?: boolean;
 	cancelled?: boolean;
-}
-
-export type PanelUIDialogOptions = ExtensionUIDialogOptions;
-
-export interface PanelUIContext extends ExtensionUIContext {
-	/** Blocking opaque panel request. Resolves with the raw `value` or `undefined`. */
-	panel(payload: unknown, opts?: PanelUIDialogOptions): Promise<unknown>;
 }
 
 /** One JSON record per LF. Values may contain U+2028/U+2029; split on LF only. */
@@ -180,7 +173,7 @@ export class PiHost {
 	private readonly exit: (code: number) => void;
 	private readonly piVersion: string;
 	private readonly pending = new Map<string, PendingRequest>();
-	private readonly ui: PanelUIContext;
+	private readonly ui: ExtensionUIContext;
 	private session: AgentSession;
 	private unsubscribe?: () => void;
 	private inputReady = false;
@@ -202,7 +195,7 @@ export class PiHost {
 			type: "hello",
 			protocol: RPC_PROTOCOL_VERSION,
 			piVersion: this.piVersion,
-			capabilities: ["panel", "reload"],
+			capabilities: ["reload"],
 		};
 	}
 
@@ -319,7 +312,7 @@ export class PiHost {
 		});
 	}
 
-	private createUiContext(): PanelUIContext {
+	private createUiContext(): ExtensionUIContext {
 		const theme = noopTheme();
 		return {
 			select: (title, options, opts) =>
@@ -346,13 +339,6 @@ export class PiHost {
 			editor: (title, prefill) =>
 				this.dialog(undefined, undefined, { method: "editor", title, prefill }, (r) =>
 					r.cancelled ? undefined : (r.value as string | undefined),
-				),
-			panel: (payload, opts) =>
-				this.dialog(
-					opts,
-					undefined,
-					{ method: "panel", payload, timeout: opts?.timeout },
-					(r) => (r.cancelled ? undefined : r.value),
 				),
 			notify: (message, type) => {
 				this.output({

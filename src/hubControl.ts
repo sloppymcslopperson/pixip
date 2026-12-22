@@ -104,7 +104,7 @@ interface LiveSession {
 	subs: Set<Subscriber>;
 	/** Latest setStatus/setWidget records, replayed to a late subscriber. */
 	addonUi?: AddonUiCache;
-	/** Unanswered select/confirm/input/editor/panel requests, replayed on reattach. */
+	/** Unanswered Pi dialogs and direct panels, replayed on reattach. */
 	pendingUi?: Map<string, PendingUiRequest>;
 	/** Consumed `hello` from `pixip-pi-host`; never forwarded as a transcript event. */
 	host?: { protocol?: number; piVersion?: string; capabilities?: string[] };

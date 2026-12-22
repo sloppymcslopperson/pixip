@@ -92,7 +92,7 @@ A session idle for `--idle-ms` (default 15 minutes, `0` disables) has its Pi chi
 
 The default is the embedded `pixip-pi-host` package. `PIXIP_PI_HOST` overrides the executable; the path must exist, and a missing package or bin fails with an install hint, never a global `pi` fallback.
 
-The legacy backend is the explicit `--use-system-pi` opt-in and requires `--pi` or `PIXIP_PI`. Either without `--use-system-pi` is an error, and `--use-system-pi` with neither is an error, so the choice is deliberate. An explicit flag wins over the environment unless the flag is the literal default `pi`. The system path logs that host-only capabilities such as the panel are unavailable. `PIXIP_PI_HOST` is recorded in the state file so a restart reproduces the host choice.
+The legacy backend is the explicit `--use-system-pi` opt-in and requires `--pi` or `PIXIP_PI`. Either without `--use-system-pi` is an error, and `--use-system-pi` with neither is an error, so the choice is deliberate. An explicit flag wins over the environment unless the flag is the literal default `pi`. The system path logs that embedded-host reload support is unavailable; direct extension panels still work through `PIXIP_SESSION_TOKEN`/`POST /api/extension/ui`. `PIXIP_PI_HOST` is recorded in the state file so a restart reproduces the host choice.
 
 Both backends speak the same Pi RPC; hub state, wire frames and browser protocol do not change with the choice. Reload keeps it: host children answer `reload`, system-pi children are respawned through the current host configuration.
 
@@ -114,7 +114,7 @@ Command policy is restrict-only: `<data-dir>/pixip.json` plus `<cwd>/.pixip.json
 
 Serve flags that change behaviour are `--host`, `--port`, `--data-dir`, `--use-system-pi`, `--pi`, `--idle-ms`, the three `--pending-ui-*` timeouts (`--pending-ui-timeout-ms`, `--pending-ui-open-timeout-ms`, `--pending-ui-more-time-ms`), `--title-model`, `--serious-mode`, `--watch`, `--inbox-limit`, `--inbox-token`, `--allow-command`, `--deny-command` and `--no-bash`. The pending-UI timeouts are 5 hours with no browser, 10 hours with one, and 2 minutes for a `more time?` card; `0` disables each. `--title-model`/`PIXIP_TITLE_MODEL` selects the model for automatic names.
 
-Startup environment: `PIXIP_DATA_DIR`, `PIXIP_PI_HOST`, `PIXIP_PI` (system mode only), `PIXIP_TITLE_MODEL` and `PIXIP_INBOX_TOKEN`. Every Pi child receives `PIXIP_SESSION_ID`, `PIXIP_INSIDE=1`, `PIXIP_DAEMON_URL` and, when set, `PIXIP_INBOX_TOKEN`. Child spawning strips `PI_SESSION_ID`/`PI_SESSION_FILE` (they describe whichever Pi session started the daemon) and repairs `XDG_RUNTIME_DIR` to a user-owned directory (falling back to `~/.run`) without mutating the daemon's environment. Provider auth, Pi config, `PATH` and proxy variables pass through.
+Startup environment: `PIXIP_DATA_DIR`, `PIXIP_PI_HOST`, `PIXIP_PI` (system mode only), `PIXIP_TITLE_MODEL` and `PIXIP_INBOX_TOKEN`. Every Pi child receives `PIXIP_SESSION_ID`, `PIXIP_SESSION_TOKEN`, `PIXIP_INSIDE=1`, `PIXIP_DAEMON_URL` and, when set, `PIXIP_INBOX_TOKEN`. Child spawning strips `PI_SESSION_ID`/`PI_SESSION_FILE` (they describe whichever Pi session started the daemon) and repairs `XDG_RUNTIME_DIR` to a user-owned directory (falling back to `~/.run`) without mutating the daemon's environment. Provider auth, Pi config, `PATH` and proxy variables pass through.
 
 ## Other CLI verbs
 
