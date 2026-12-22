@@ -2,10 +2,10 @@
  * Questionnaire tool for Pi.
  *
  * Transport order:
- * 1. `ctx.ui.panel(payload, { signal })` from `pixip-pi-host`: build an A2UI
- *    v1.0 surface for pixip's inline panel and wait for the action. The A2UI
- *    Cancel button is an explicit cancel; a panel that closes with no message is
- *    an error, not a dismissal.
+ * 1. The shared `pixip-panel` client (injected channel, direct pixip endpoint,
+ *    or legacy `ctx.ui.panel`): build an A2UI v1.0 surface for the host's inline
+ *    panel and wait for the action. The A2UI Cancel button is an explicit
+ *    cancel; a panel that closes with no message is an error, not a dismissal.
  * 2. `ctx.ui.custom` on the TUI: an inline tabbed widget with the same answers.
  * 3. Sequential `select`/`input` dialogs (RPC/ACP), with the ACP "answer in
  *    chat" hand-off when the host cannot collect typed text.
@@ -14,8 +14,15 @@
  * response channel.
  */
 import { readFileSync } from "node:fs";
-import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import {
+	hasPanelTransport,
+	PanelUnavailableError,
+	requestPanel,
+	type PanelContext,
+	type PanelRequestOptions,
+} from "pixip-panel";
 import { Type } from "typebox";
 
 import { decodePanelValue, type AskResult } from "./ask.ts";
@@ -27,7 +34,7 @@ import {
 	type QuestionnaireDetails,
 	validateQuestions,
 } from "./questions.ts";
-import { buildSurface, type PanelPayload } from "./surface.ts";
+import { buildSurface } from "./surface.ts";
 import { askWithTui } from "./tui.ts";
 
 const OptionSchema = Type.Object({
@@ -62,9 +69,6 @@ const ADD_CHOICE = "Add an item in chat";
 const DONE_CHOICE = "Done";
 const MORE_INFO_CHOICE = "More information";
 const ANSWER_HERE_CHOICE = "Answer here";
-
-type PanelFn = (payload: PanelPayload, opts?: { timeout?: number; signal?: AbortSignal }) => Promise<unknown>;
-type PanelUi = ExtensionUIContext & { panel?: PanelFn };
 
 interface DialogOptions {
 	signal?: AbortSignal;
@@ -127,19 +131,24 @@ function dialogOptions(signal: AbortSignal | undefined): DialogOptions | undefin
 }
 
 export async function askWithPanel(
-	ui: PanelUi,
+	ctx: PanelContext | undefined,
 	questions: Question[],
 	signal: AbortSignal | undefined,
+	panelOptions: Omit<PanelRequestOptions, "signal"> = {},
 ): Promise<AskResult> {
-	if (typeof ui.panel !== "function") {
+	if (!hasPanelTransport(ctx, panelOptions)) {
 		return { kind: "unavailable", error: "This host has no questionnaire panel." };
 	}
 	try {
-		const raw = await ui.panel(buildSurface(questions), {
+		const raw = await requestPanel(ctx, buildSurface(questions), {
+			...panelOptions,
 			...(signal ? { signal } : {}),
 		});
 		return decodePanelValue(questions, raw);
 	} catch (error) {
+		if (error instanceof PanelUnavailableError) {
+			return { kind: "unavailable", error: "This host has no questionnaire panel." };
+		}
 		return {
 			kind: "lost",
 			error: `The questionnaire panel failed (${error instanceof Error ? error.message : String(error)}). Ask the question in plain text instead.`,
@@ -397,11 +406,11 @@ export default function pixipQuestionnaire(pi: ExtensionAPI) {
 			const parsed = validateQuestions(params.questions);
 			if (!parsed.ok) return errorResult(parsed.error);
 			const questions = parsed.questions;
-			const ui = ctx.ui as PanelUi;
+			const panelCtx = ctx as PanelContext;
 
 			let result: AskResult;
-			if (typeof ui.panel === "function") {
-				result = await askWithPanel(ui, questions, signal);
+			if (hasPanelTransport(panelCtx)) {
+				result = await askWithPanel(panelCtx, questions, signal);
 			} else if (ctx.mode === "tui" && typeof ctx.ui.custom === "function") {
 				const tui = await askWithTui(ctx.ui, questions);
 				result = tui.moreInfo

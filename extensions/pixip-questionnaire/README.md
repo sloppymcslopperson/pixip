@@ -9,18 +9,21 @@ by installing this one.
 
 The tool picks the first transport the host offers:
 
-1. **A2UI panel** — `ctx.ui.panel(payload, { signal })` from
-   `pixip-pi-host`. The hub owns the pending-request lifetime; the extension
-   does not impose its own timeout. The payload is `{title, mode: "a2ui", surfaceId, messages}`
-   with one `createSurface` and the Basic catalog. Every question gets a
-   `ChoicePicker` (choice widgets) and/or a `TextField` ("Type your own answer"),
-   one `Tabs` entry per question, a per-question "I need more information"
-   checkbox at the bottom, and a footer with Cancel and Submit all. The checkbox
-   is an answer field for that question (`moreInfo: true`), so it never closes
-   the panel or discards other questions. Submit all returns the A2UI action
-   `{name:"submit", context:{answers:{...}}}`, Cancel returns
-   `{name:"cancel"}`. A panel that closes with no message is an **error**, not a
-   dismissal: the result asks the model to ask in plain text.
+1. **A2UI panel** — the shared `pixip-panel` client, which resolves a panel
+   transport in order: an injected channel, the direct pixip extension channel
+   when `PIXIP_DAEMON_URL` and `PIXIP_SESSION_TOKEN` are present, or a legacy
+   `ctx.ui.panel(payload, { signal })` if the host still provides it. The hub
+   owns the pending-request lifetime; the extension does not impose its own
+   timeout. The payload is `{title, mode: "a2ui", surfaceId, messages}` with one
+   `createSurface` and the Basic catalog. Every question gets a `ChoicePicker`
+   (choice widgets) and/or a `TextField` ("Type your own answer"), one `Tabs`
+   entry per question, a per-question "I need more information" checkbox at the
+   bottom, and a footer with Cancel and Submit all. The checkbox is an answer
+   field for that question (`moreInfo: true`), so it never closes the panel or
+   discards other questions. Submit all returns the A2UI action
+   `{name:"submit", context:{answers:{...}}}`, Cancel returns `{name:"cancel"}`.
+   A panel that closes with no message is an **error**, not a dismissal: the
+   result asks the model to ask in plain text.
 2. **TUI custom UI** — `ctx.ui.custom`: tabs per question, Up/Down and Enter,
    multi-select toggles, a free-form row, and a Submit tab for multi-question
    calls.
@@ -30,7 +33,10 @@ The tool picks the first transport the host offers:
    `PIXIP_QUESTIONNAIRE_TYPED_TEXT=0|1` to force either behaviour.
 
 The tool is blocking in every path. There is no deferred result and no second
-response channel.
+response channel. The extension itself only knows the shared `pixip-panel`
+client, not pixip's HTTP endpoint or environment variables; stock Pi and other
+hosts work with the extension and the panel client installed, falling back to
+TUI or dialogs when no panel transport is available.
 
 ## Input
 
@@ -63,7 +69,9 @@ that question only and Submit all still returns all other answers.
 pi install /path/to/pixip/extensions/pixip-questionnaire
 ```
 
-The package is local-checkout only and unpublished. To migrate from
+The package is local-checkout only and unpublished. It depends on the workspace
+`pixip-panel` package, so standalone installs must include/vendor that panel
+client alongside the extension for Pi to resolve it. To migrate from
 `pi_questionare`, install this package, try it in a pixip session, then remove
 the old one:
 
