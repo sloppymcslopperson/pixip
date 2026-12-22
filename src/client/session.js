@@ -30,6 +30,7 @@ let deps;
 export function configureSession(next) {
 	deps = installDeps("session", "configureSession", next, [
 		"clearPendingAttachment",
+		"resetSearch",
 		"resetSurface",
 		"renderTranscript",
 	]);
@@ -58,6 +59,7 @@ export function showPendingSession() {
 	state.liveThought = null;
 	clearPendingInputs();
 	deps.clearPendingAttachment();
+	deps.resetSearch();
 	resetPeerNotice();
 	state.entries = [];
 	state.more = false;
@@ -80,6 +82,7 @@ export function showPendingSession() {
 	ui.stop.hidden = true;
 	ui.back.hidden = false;
 	ui.settings.hidden = true;
+	ui.searchToggle.hidden = true;
 	ui.inboxBar.hidden = true;
 	ui.inboxPage.hidden = true;
 	ui.log.innerHTML = pendingSessionHtml();
@@ -132,6 +135,7 @@ export function openSession(id) {
 	state.liveThought = null;
 	clearPendingInputs();
 	deps.clearPendingAttachment();
+	deps.resetSearch();
 	resetPeerNotice();
 	state.policy = null;
 	state.dynamicCommands = [];
@@ -149,6 +153,7 @@ export function openSession(id) {
 	ui.stop.hidden = false;
 	ui.back.hidden = false;
 	ui.settings.hidden = true;
+	ui.searchToggle.hidden = false;
 	ui.inboxBar.hidden = true;
 	ui.inboxPage.hidden = true;
 	ui.log.textContent = "";

@@ -70,6 +70,17 @@ export const state = {
 	compactionMeta: null, // { id, estimatedTokensAfter, durationMs } for the boundary
 
 	// composer: the pending attachment and command/menu/queue state.
+	search: {
+		open: false,
+		requestId: 0,
+		results: [],
+		total: 0,
+		occurrences: 0,
+		truncated: false,
+		tookMs: 0,
+		previewId: null,
+		previewRequestId: 0,
+	},
 	pendingAttachment: null, // one image or file, never both: { kind, name, size, ... }
 	attachmentSeq: 0, // invalidates an in-flight image prepare/upload after replace/clear
 	dynamicCommands: [], // live get_commands entries for the `/` menu

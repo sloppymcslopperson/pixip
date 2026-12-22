@@ -26,6 +26,7 @@ import { resolveSessionPolicy, type CommandLayer } from "./commands.ts";
 import type { ReloadBlocker, ReloadChildResult } from "./reload.ts";
 import { isSlashPrompt } from "./titles.ts";
 import { queueKey, removeStoredQueue } from "./queueStore.ts";
+import { searchSessionFile, type SearchResponse } from "./search.ts";
 import { framePolicy, frameQueueState } from "./wire.ts";
 import type { BashResult, CommandPolicy, SessionInfo } from "./wire.ts";
 
@@ -370,6 +371,19 @@ export async function sessionPath(this: any, id: string): Promise<string | undef
 	if (live?.info.sessionFile) return live.info.sessionFile;
 	const found = (await this.scan()).find((entry) => entry.header.id === id);
 	return found?.path;
+}
+
+/**
+ * Full-history search over the session JSONL. The hub streams the file once per
+ * request and returns snippets only, so no transcript entries are loaded into
+ * hub memory or rendered by the client for searching.
+ */
+export async function search(this: any, id: string, options: unknown): Promise<SearchResponse> {
+	const path = await this.sessionPath(id);
+	if (!path) {
+		return await searchSessionFile("", options);
+	}
+	return await searchSessionFile(path, options);
 }
 
 export async function prompt(

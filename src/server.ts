@@ -33,6 +33,8 @@ import {
 	framePolicy,
 	frameQueue,
 	frameReask,
+	frameSearch,
+	frameSearchEntry,
 	frameSnapshot,
 	frameThinking,
 	frameTree,
@@ -1318,6 +1320,20 @@ async function handleCommand(
 				const window = await hub.earlier(sessionId, before);
 				send(frameHistory(window.entries, window.more));
 				break;
+			}
+			case "search": {
+				const requestId = String(message["requestId"] ?? "");
+				const result = await hub.search(sessionId, message["options"] ?? {});
+				send(frameSearch(requestId, result as unknown as Record<string, unknown>));
+				return;
+			}
+			case "search_entry": {
+				const requestId = String(message["requestId"] ?? "");
+				const entryId = String(message["id"] ?? "");
+				const entry = entryId ? await hub.entry(sessionId, entryId) : undefined;
+				if (entry === undefined) send(frameSearchEntry(requestId, entryId, null, "message is not on disk yet"));
+				else send(frameSearchEntry(requestId, entryId, entry));
+				return;
 			}
 			case "models": {
 				const result = await hub.models(sessionId);

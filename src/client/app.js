@@ -32,6 +32,7 @@ import {
 	openSession,
 	parkCurrentSession,
 } from "./session.js";
+import { installSearch, resetSearch } from "./search.js";
 import { dismissSheet } from "./sheetShell.js";
 import { configureSheets, handleUiRequest, openSessionSheet, sheet } from "./sheets.js";
 import { appendRestartResult } from "./restart.js";
@@ -392,7 +393,7 @@ configureDashboardList({ archiveInactive, openSessionActions });
 configureDashboardWorktree({ refresh: refreshDashboard, openSessionActions });
 configureDashboardSettings({ sheet });
 configureMenu({ submit });
-configureSession({ clearPendingAttachment, resetSurface, renderTranscript });
+configureSession({ clearPendingAttachment, resetSearch, resetSurface, renderTranscript });
 configureSessionEffects({
 	clearPendingAttachment,
 	failPendingSession,
@@ -429,5 +430,6 @@ configureNavigation({
 	hasPendingCreate: () => Boolean(state.pendingCreate),
 });
 initialInbox();
+installSearch();
 route();
 void openFixturePanel();
