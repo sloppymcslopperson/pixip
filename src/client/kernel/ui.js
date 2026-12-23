@@ -56,6 +56,7 @@ export const ui = {
 	footerAbove: $("#footer .addon-widgets.above"),
 	footerStatuses: $("#footer .addon-statuses"),
 	footerBelow: $("#footer .addon-widgets.below"),
+	displaySurface: $("#display-surface"),
 	surface: $("#surface"),
 	sheet: $("#sheet"),
 	toast: $("#toast"),

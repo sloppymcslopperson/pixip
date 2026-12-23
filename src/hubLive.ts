@@ -50,6 +50,11 @@ import {
 	writeInterrupted,
 } from "./recoveryStore.ts";
 import {
+	frameDisplayActive,
+	frameDisplayDelete,
+	frameDisplayReset,
+	frameDisplayShow,
+	frameDisplayState,
 	frameError,
 	frameEvent,
 	frameFooter,
@@ -67,6 +72,19 @@ import {
 } from "./wire.ts";
 import type { CommandPolicy, FooterData, PendingInput, QueueState, SessionInfo, WorktreeInfo } from "./wire.ts";
 import { DirectUiError, type DirectUiResult } from "./directUi.ts";
+import {
+	MAX_DISPLAY_PAYLOAD_BYTES,
+	MAX_DISPLAY_SURFACES,
+	clearStoredDisplaySurfaces,
+	displaySurfaceKey,
+	emptyDisplaySurfaceState,
+	formatDisplayActionPrompt,
+	readStoredDisplaySurfaces,
+	settledDisplaySurfaceWrite,
+	writeStoredDisplaySurfaces,
+	type DisplaySurface,
+	type DisplaySurfaceState,
+} from "./displaySurfaces.ts";
 
 /**
  * The supervisor. One `pi --mode rpc` child per live session, nothing else.
@@ -176,6 +194,8 @@ interface LiveSession {
 	directUiIds?: Set<string>;
 	/** Per-child bearer capability for POST /api/extension/ui. */
 	capabilityToken?: string;
+	/** Non-blocking display surfaces, keyed by surfaceId in MRU order. */
+	display?: DisplaySurfaceState;
 	/**
 	 * Raw `tool_execution_start` frames for calls with no `end` yet, keyed by
 	 * `toolCallId` in start order. A client that attaches mid-tool never saw the
@@ -384,6 +404,172 @@ export function requestDirectPanel(
 		this.broadcast(live, pending.frame);
 		if (signal?.aborted) withdrawDirectUi.call(this, live, id);
 	});
+}
+
+function requireExtensionLive(this: any, token: string): LiveSession {
+	const status = extensionTokenStatus.call(this, token);
+	if (status === "invalid") throw new DirectUiError(401, "session token required");
+	if (status === "gone") throw new DirectUiError(409, "session is not live");
+	const live = (this.sessionTokens as Map<string, LiveSession | undefined>).get(token);
+	if (!live) throw new DirectUiError(409, "session is not live");
+	return live;
+}
+
+function publicDisplaySurface(surface: DisplaySurface): Record<string, unknown> {
+	return {
+		surfaceId: surface.surfaceId,
+		payload: surface.payload,
+		...(surface.state !== undefined ? { state: surface.state } : {}),
+	};
+}
+
+async function ensureDisplaySurfaces(this: any, live: LiveSession): Promise<DisplaySurfaceState> {
+	if (live.display) return live.display;
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	const key = displaySurfaceKey(live.info);
+	await settledDisplaySurfaceWrite(this.pendingWrites, dataDir, key);
+	live.display = await readStoredDisplaySurfaces(dataDir, key);
+	return live.display;
+}
+
+function persistDisplaySurfaces(this: any, live: LiveSession): Promise<void> {
+	if (!live.display) return Promise.resolve();
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	const key = displaySurfaceKey(live.info);
+	return writeStoredDisplaySurfaces(this.pendingWrites, dataDir, key, live.display).catch((error: unknown) => {
+		this.options.log(`display surface persistence failed for ${key}: ${(error as Error).message}`);
+	});
+}
+
+function checkDisplayPayload(payload: unknown): void {
+	let size: number;
+	try {
+		size = Buffer.byteLength(JSON.stringify(payload) ?? "", "utf8");
+	} catch {
+		throw new DirectUiError(400, "surface payload must be JSON serializable");
+	}
+	if (size > MAX_DISPLAY_PAYLOAD_BYTES) {
+		throw new DirectUiError(413, `surface payload is too large (max ${MAX_DISPLAY_PAYLOAD_BYTES / 1024} KiB)`);
+	}
+}
+
+/** Replay the whole display-surface cache on attach/resume. */
+export async function displaySurfaceFrames(this: any, id: string): Promise<string[]> {
+	const live = liveBySession(this, id);
+	if (!live) return [frameDisplayReset([], null)];
+	const state = await ensureDisplaySurfaces.call(this, live);
+	return [frameDisplayReset(state.surfaces.map(publicDisplaySurface), state.activeId)];
+}
+
+/** Show or replace one non-blocking surface and return after the hub accepts it. */
+export async function showDisplaySurface(this: any, token: string, surfaceId: string, payload: unknown): Promise<void> {
+	const live = requireExtensionLive.call(this, token);
+	checkDisplayPayload(payload);
+	const state = await ensureDisplaySurfaces.call(this, live);
+	const existing = state.surfaces.some((surface) => surface.surfaceId === surfaceId);
+	if (!existing && state.surfaces.length >= MAX_DISPLAY_SURFACES) {
+		throw new DirectUiError(409, `too many display surfaces (max ${MAX_DISPLAY_SURFACES})`);
+	}
+	const surface: DisplaySurface = { surfaceId, payload, updatedAt: new Date().toISOString() };
+	state.surfaces = [surface, ...state.surfaces.filter((item) => item.surfaceId !== surfaceId)];
+	state.activeId = surfaceId;
+	await persistDisplaySurfaces.call(this, live);
+	this.broadcast(live, frameDisplayShow(publicDisplaySurface(surface), state.activeId));
+}
+
+/** Replace an existing display surface; a missing surface is an error. */
+export async function updateDisplaySurface(
+	this: any,
+	token: string,
+	surfaceId: string,
+	payload: unknown,
+): Promise<void> {
+	const live = requireExtensionLive.call(this, token);
+	checkDisplayPayload(payload);
+	const state = await ensureDisplaySurfaces.call(this, live);
+	const index = state.surfaces.findIndex((surface) => surface.surfaceId === surfaceId);
+	if (index === -1) throw new DirectUiError(404, `unknown display surface ${surfaceId}`);
+	const surface: DisplaySurface = { surfaceId, payload, updatedAt: new Date().toISOString() };
+	const next = state.surfaces.slice();
+	next[index] = surface;
+	state.surfaces = next;
+	if (!state.activeId || !state.surfaces.some((item) => item.surfaceId === state.activeId)) {
+		state.activeId = state.surfaces[0]?.surfaceId ?? null;
+	}
+	await persistDisplaySurfaces.call(this, live);
+	this.broadcast(live, frameDisplayShow(publicDisplaySurface(surface), state.activeId));
+}
+
+/** Delete one display surface; deleting a missing id is an idempotent success. */
+export async function deleteDisplaySurface(this: any, token: string, surfaceId: string): Promise<void> {
+	const live = requireExtensionLive.call(this, token);
+	const state = await ensureDisplaySurfaces.call(this, live);
+	const index = state.surfaces.findIndex((surface) => surface.surfaceId === surfaceId);
+	if (index === -1) return;
+	state.surfaces = state.surfaces.filter((surface) => surface.surfaceId !== surfaceId);
+	if (state.activeId === surfaceId) state.activeId = state.surfaces[0]?.surfaceId ?? null;
+	await persistDisplaySurfaces.call(this, live);
+	this.broadcast(live, frameDisplayDelete(surfaceId, state.activeId));
+}
+
+/** Browser switcher: make one cached surface active and move it to MRU front. */
+export async function selectDisplaySurface(this: any, id: string, surfaceId: string): Promise<void> {
+	const live = liveBySession(this, id);
+	if (!live) throw new Error(`session ${id} is not attached`);
+	const state = await ensureDisplaySurfaces.call(this, live);
+	const target = state.surfaces.find((surface) => surface.surfaceId === surfaceId);
+	if (!target) throw new Error(`unknown display surface ${surfaceId}`);
+	state.surfaces = [target, ...state.surfaces.filter((surface) => surface.surfaceId !== surfaceId)];
+	state.activeId = surfaceId;
+	await persistDisplaySurfaces.call(this, live);
+	this.broadcast(live, frameDisplayActive(surfaceId));
+}
+
+/** Keep browser-reported input state in the cache and on disk. */
+export async function displayDraft(this: any, id: string, surfaceId: string, draft: unknown): Promise<void> {
+	const live = liveBySession(this, id);
+	if (!live) return;
+	let size: number;
+	try {
+		size = JSON.stringify(draft ?? null).length;
+	} catch {
+		return;
+	}
+	if (size > MAX_UI_DRAFT_CHARS) return;
+	const state = await ensureDisplaySurfaces.call(this, live);
+	const index = state.surfaces.findIndex((surface) => surface.surfaceId === surfaceId);
+	if (index === -1) return;
+	const surface = state.surfaces[index];
+	const next = state.surfaces.slice();
+	next[index] = { ...surface, state: draft };
+	state.surfaces = next;
+	void persistDisplaySurfaces.call(this, live);
+	this.broadcast(live, frameDisplayState(surfaceId, draft));
+}
+
+/** Deliver a display-surface action to the agent: steer when busy, prompt when idle. */
+export async function displayAction(this: any, id: string, surfaceId: string, value: unknown): Promise<void> {
+	const live = liveBySession(this, id);
+	if (!live) throw new Error(`session ${id} is not attached`);
+	const state = await ensureDisplaySurfaces.call(this, live);
+	if (!state.surfaces.some((surface) => surface.surfaceId === surfaceId)) {
+		throw new Error(`unknown display surface ${surfaceId}`);
+	}
+	const text = formatDisplayActionPrompt(surfaceId, value);
+	const behavior = live.info.state === "busy" ? "steer" : undefined;
+	await this.prompt(live.info.id, text, behavior);
+}
+
+/** Session end/archive/delete/rekey: remove the persisted cache and in-memory copy. */
+export async function clearDisplaySurfaces(this: any, id: string): Promise<void> {
+	const live = liveBySession(this, id);
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	const key = live ? displaySurfaceKey(live.info) : id;
+	if (live) {
+		live.display = emptyDisplaySurfaceState();
+		this.broadcast(live, frameDisplayReset([], null));
+	}
+	await clearStoredDisplaySurfaces(this.pendingWrites, dataDir, key);
 }
 
 export async function create(
@@ -907,6 +1093,12 @@ export async function spawn(
 	if (previous && previous !== live) this.retireSessionToken(previous.capabilityToken);
 	if (previous && !input.keepPrevious) await previous.proc.close();
 	this.live.set(info.id, live);
+	{
+		const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+		const key = displaySurfaceKey(info);
+		await settledDisplaySurfaceWrite(this.pendingWrites, dataDir, key);
+		live.display = await readStoredDisplaySurfaces(dataDir, key);
+	}
 
 	// Persist the logical -> Pi id mapping. A broken index must never take a
 	// session down, so a failed write is only logged.

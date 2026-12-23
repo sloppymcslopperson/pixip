@@ -2,6 +2,8 @@
 // session list to dashboardList. HTTP, rendering, picker and settings live in
 // dashboardApi, dashboardList, dashboardPicker and dashboardSettings.
 import { createAddonUi } from "./addonUi.js";
+import { createDisplayState } from "./displayState.js";
+import { resetDisplaySurface } from "./displaySurface.js";
 import { installDeps } from "./configure.js";
 import { closeMenu } from "./menuView.js";
 import { renderQueue } from "./queueView.js";
@@ -51,7 +53,9 @@ export async function showList() {
 	state.more = false;
 	state.loadingEarlier = false;
 	state.addon = createAddonUi();
+	state.display = createDisplayState();
 	deps.resetSurface();
+	resetDisplaySurface();
 	ui.session.hidden = true;
 	ui.composer.hidden = true;
 	ui.footer.hidden = true;

@@ -112,12 +112,15 @@ function defaultFallback(container, { title, detail, types, cancel }) {
 	const text = document.createElement("div");
 	text.className = "panel-fallback-detail";
 	text.textContent = types?.length ? `${detail} (${types.join(", ")})` : detail;
-	const button = document.createElement("button");
-	button.type = "button";
-	button.className = "primary";
-	button.textContent = "cancel request";
-	button.addEventListener("click", cancel);
-	card.append(heading, text, button);
+	card.append(heading, text);
+	if (typeof cancel === "function") {
+		const button = document.createElement("button");
+		button.type = "button";
+		button.className = "primary";
+		button.textContent = "cancel request";
+		button.addEventListener("click", cancel);
+		card.append(button);
+	}
 	container.append(card);
 }
 
@@ -251,12 +254,15 @@ function defaultFailure(container, error, api) {
 	const detail = document.createElement("div");
 	detail.className = "panel-fallback-detail";
 	detail.textContent = String(error?.message ?? error);
-	const button = document.createElement("button");
-	button.type = "button";
-	button.className = "primary";
-	button.textContent = "cancel request";
-	button.addEventListener("click", api.cancel);
-	card.append(heading, detail, button);
+	card.append(heading, detail);
+	if (typeof api.cancel === "function") {
+		const button = document.createElement("button");
+		button.type = "button";
+		button.className = "primary";
+		button.textContent = "cancel request";
+		button.addEventListener("click", api.cancel);
+		card.append(button);
+	}
 	container.append(card);
 }
 

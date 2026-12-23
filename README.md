@@ -56,6 +56,15 @@ Questions are not cancelled just because the browser is closed: the hub waits
 5 hours detached or 10 hours with a browser attached, then records a timed-out
 request so the session can offer a re-ask when it is reopened.
 
+Non-blocking display surfaces use the same endpoint and A2UI renderer through
+`pixip-panel`'s `showSurface`, `updateSurface` and `deleteSurface` helpers. They
+return as soon as the hub accepts the surface and render in a separate slot
+above the blocking surface, with a switcher when several surfaces are cached.
+Surfaces persist per logical session under the data dir (never in session
+history), replay on attach, sync input state to the hub, and deliver interactive
+actions to the agent as a prompt or steer. The agent-facing display tool is
+tracked as a follow-up.
+
 `extensions/pixip-questionnaire` registers the `questionnaire` tool with a
 widget-shaped schema (`choice` or `text`). Transport order is A2UI inline panel
 through `pixip-panel` when available (direct pixip channel, injected channel or

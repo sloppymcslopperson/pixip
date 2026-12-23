@@ -70,6 +70,7 @@ describe("kernel ui map", () => {
 		assert.deepEqual($("#probe"), { selector: "#probe" });
 		assert.deepEqual(ui.bar, { selector: "#bar" });
 		assert.deepEqual(ui.footerAbove, { selector: "#footer .addon-widgets.above" });
+		assert.deepEqual(ui.displaySurface, { selector: "#display-surface" });
 		assert.deepEqual(ui.surface, { selector: "#surface" });
 		assert.deepEqual(ui.toast, { selector: "#toast" });
 		assert.deepEqual(ui.inboxBar, { selector: "#inbox-bar" });
@@ -80,7 +81,7 @@ describe("kernel ui map", () => {
 		assert.deepEqual(ui.searchPanel, { selector: "#search-panel" });
 		assert.deepEqual(ui.searchInput, { selector: "#search-input" });
 		assert.deepEqual(ui.searchResults, { selector: "#search-results" });
-		assert.equal(Object.keys(ui).length, 56);
+		assert.equal(Object.keys(ui).length, 57);
 		assert.equal(selectors.filter((selector) => selector === "#bar").length, 1);
 	});
 });

@@ -97,12 +97,15 @@ function fallback(body, api, id, mode) {
 	const detail = document.createElement("div");
 	detail.className = "panel-fallback-detail";
 	detail.textContent = `No renderer for “${mode}” is loaded. Request ${id}.`;
-	const cancel = document.createElement("button");
-	cancel.type = "button";
-	cancel.className = "primary";
-	cancel.textContent = "cancel request";
-	cancel.addEventListener("click", () => api.cancel());
-	card.append(title, detail, cancel);
+	card.append(title, detail);
+	if (typeof api.cancel === "function") {
+		const cancel = document.createElement("button");
+		cancel.type = "button";
+		cancel.className = "primary";
+		cancel.textContent = "cancel request";
+		cancel.addEventListener("click", () => api.cancel());
+		card.append(cancel);
+	}
 	body.append(card);
 }
 

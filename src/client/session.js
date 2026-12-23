@@ -1,5 +1,7 @@
 // Client session module; shared state lives in kernel/state.js.
 import { createAddonUi } from "./addonUi.js";
+import { createDisplayState } from "./displayState.js";
+import { resetDisplaySurface, restoreDisplaySurface } from "./displaySurface.js";
 import { installDeps } from "./configure.js";
 import { resize } from "./composerInput.js";
 import { clearCompaction } from "./compaction.js";
@@ -65,7 +67,9 @@ export function showPendingSession() {
 	state.more = false;
 	state.loadingEarlier = false;
 	state.addon = createAddonUi();
+	state.display = createDisplayState();
 	deps.resetSurface();
+	resetDisplaySurface();
 	state.policy = null;
 	state.dynamicCommands = [];
 	state.queue = { steering: [], followUp: [] };
@@ -161,7 +165,9 @@ export function openSession(id) {
 	state.more = false;
 	state.loadingEarlier = false;
 	state.addon = createAddonUi();
+	state.display = createDisplayState();
 	deps.resetSurface();
+	resetDisplaySurface();
 	state.stick = true;
 	updateJump();
 	ui.title.textContent = "connecting…";
@@ -223,6 +229,7 @@ export function cacheCurrentSession() {
 			policy: state.policy,
 			commands: state.dynamicCommands,
 			addon: state.addon,
+			display: state.display,
 			queue: state.queue,
 			input: ui.input.value,
 			lastEntryId: lastEntryId(state.entries),
@@ -243,6 +250,7 @@ export function restoreCachedSession(cached) {
 	state.policy = restored.policy;
 	state.dynamicCommands = restored.commands;
 	state.addon = restored.addon ?? createAddonUi();
+	state.display = restored.display ?? createDisplayState();
 	state.queue = restored.queue;
 	ui.input.value = restored.input;
 	deps.renderTranscript(restored.distance ?? (state.stick ? ui.log.clientHeight : null));
@@ -252,6 +260,7 @@ export function restoreCachedSession(cached) {
 	renderQueue();
 	renderFooter();
 	restoreSurface(restored.surface);
+	restoreDisplaySurface();
 	if (state.info) applyInfo();
 	resize();
 }

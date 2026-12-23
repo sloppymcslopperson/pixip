@@ -36,6 +36,7 @@ import { installSearch, resetSearch } from "./search.js";
 import { dismissSheet } from "./sheetShell.js";
 import { configureSheets, handleUiRequest, openSessionSheet, sheet } from "./sheets.js";
 import { appendRestartResult } from "./restart.js";
+import { resetDisplaySurface } from "./displaySurface.js";
 import { cancelSurface, openFixturePanel, openSurfaceRequest, resetSurface, surfaceOpen } from "./surface.js";
 import { openImageSheet } from "./toast.js";
 import { handleRefTagAction } from "./reftagActions.js";
@@ -422,6 +423,7 @@ configureNavigation({
 		cacheCurrentSession();
 		parkCurrentSession();
 		state.sessionId = null;
+		resetDisplaySurface();
 		return showInboxPage();
 	},
 	beginNewSession,

@@ -34,6 +34,25 @@ resolves `undefined`.
 There is no local timeout option: the hub owns pending-panel lifetime, and
 `signal` is the only cancellation mechanism.
 
+### Non-blocking display surfaces
+
+- `showSurface(surfaceId, payload, opts?)` — show or replace a display surface
+  and resolve once the hub accepts it (upsert + activate).
+- `updateSurface(surfaceId, payload, opts?)` — full-replacement update of an
+  existing surface; a missing id is an HTTP 404 `PanelTransportError`.
+- `deleteSurface(surfaceId, opts?)` — remove a surface; deleting a missing id is
+  an idempotent success.
+- `hasSurfaceTransport(opts?)` — true when a `SurfaceChannel` or direct
+  credentials are available. There is no legacy `ctx.ui.panel` fallback for
+  non-blocking surfaces.
+
+Surface helpers post `{ method: "surface.show" | "surface.update" |
+"surface.delete", surfaceId, payload? }` to the same `/api/extension/ui`
+endpoint with the same bearer token. `opts` accepts
+`{ channel?, env?, fetch?, daemonUrl?, sessionToken?, signal? }`; an injected
+`SurfaceChannel` exposes
+`request(operation, surfaceId, payload, { signal? }): Promise<void>`.
+
 ### Resolution order
 
 1. `opts.channel`, if supplied.

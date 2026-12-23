@@ -2,6 +2,7 @@
 // are documented groupings, not separate reactive stores. Feature modules import
 // this object directly; nothing here touches the DOM (that is kernel/ui.js).
 import { createAddonUi } from "../addonUi.js";
+import { createDisplayState } from "../displayState.js";
 import { createSessionCache } from "../sessionCache.js";
 import { COLLAPSED_STORAGE_KEY, KEEP_ACTIVE_STORAGE_KEY, parseCollapsed, parseKeepActive } from "../sessionGroups.js";
 import { DEFAULT_PERCENT } from "../transcriptScale.js";
@@ -90,6 +91,7 @@ export const state = {
 
 	// addon/panel: Pi extension status/widgets and device-local presentation.
 	addon: createAddonUi(), // Pi extension setStatus/setWidget state
+	display: createDisplayState(), // non-blocking display surfaces, MRU cache
 	models: [],
 	levels: [],
 	scale: DEFAULT_PERCENT, // transcript text size, percent (device-local)

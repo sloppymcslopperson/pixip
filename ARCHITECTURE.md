@@ -245,7 +245,7 @@ opaque panel through the hub without a custom host RPC method:
   exit, stop and hub shutdown settles all held direct waiters cancelled and
   clears their pending UI.
 - Pi-origin `ui` responses still go to `live.proc.send({type:
-  "extension_ui_response",...})`; direct-origin responses resolve the held HTTP
+"extension_ui_response",...})`; direct-origin responses resolve the held HTTP
   response instead and never send to Pi. Timeout still follows the existing
   hub-owned re-ask flow: direct requests resolve cancelled and broadcast
   `ui_timeout`, then the agent is asked whether to keep the request. Persisted
@@ -253,6 +253,39 @@ opaque panel through the hub without a custom host RPC method:
   (the HTTP handler/extension call is gone) but keeps direct timed-out records
   for a later re-ask prompt. In-memory reattach while the extension is still
   waiting replays the panel and accepts the browser answer.
+
+## Non-blocking display surfaces
+
+`POST /api/extension/ui` also accepts `surface.show`, `surface.update` and
+`surface.delete` with the same per-child bearer token, cross-site guard and
+1 MiB body cap as the blocking `panel` method. `show` upserts and activates by
+`surfaceId`; `update` replaces an existing surface and errors when missing;
+`delete` is idempotent. The hub caps a session at 16 surfaces and 256 KiB per
+serialized payload, returns immediately after accepting, and never writes
+surfaces to Pi session history.
+
+The hub owns the display cache per logical session, ordered most-recently-active
+first. It persists to `<data-dir>/display-surfaces/<logical-id>.json` atomically,
+survives hub restart, explicit session stop and child crash/exit, and is removed
+on explicit delete or when the session leaves the board (archive/delete). A
+reattach replays the whole cache as one `display_reset` frame; live changes use
+`display_show`, `display_delete`, `display_active` and `display_state`.
+
+The client renders the active surface in a dedicated `#display-surface` slot
+between the transcript and the blocking `#surface` slot, so a non-blocking
+surface and a blocking dialog coexist; the display never hides the composer or
+sets `awaitingUser`. Multiple cached surfaces share one visible slot with a
+compact tab/chip switcher in the header. The slot reuses `panelHost.js` and the
+A2UI renderer, including lazy bundle loading and fallback cards.
+
+Interactive components work on display surfaces: A2UI actions arrive as
+`display_action`, and the hub delivers them to the session as a normal prompt
+when idle or a steer when busy, formatted as a human summary plus the action
+JSON in a fenced block. The surface stays live after an action until updated or
+deleted. Input data-model changes sync through `display_draft` / `display_state`
+so reattach and restart restore the in-progress state. The agent-facing
+non-blocking tool mode is a follow-up ticket; this path is the direct extension
+API.
 
 ## Embedded host boundary
 
@@ -545,7 +578,7 @@ Client → hub:
 | `copy`                                   | –                                           | `get_last_assistant_text`, answered with a `copy` frame                                                                                                                                                                                                              |
 | `set_model_query` / `set_thinking_query` | `query`                                     | resolve against `get_available_models` / levels, then set                                                                                                                                                                                                            |
 | `abort`                                  | –                                           | `abort`                                                                                                                                                                                                                                                              |
-| `continue`                               | –                                           | user-gated continuation of an interrupted turn: send one fixed prompt, clear the live/persisted marker; a second frame is refused because the first clears it synchronously |
+| `continue`                               | –                                           | user-gated continuation of an interrupted turn: send one fixed prompt, clear the live/persisted marker; a second frame is refused because the first clears it synchronously                                                                                          |
 | `earlier`                                | `before` (entry id)                         | hub reads the preceding window from the JSONL and replies with `history`                                                                                                                                                                                             |
 | `entry`                                  | `id` (entry id)                             | hub reads that one full entry from the JSONL and replies with `entry`, or an error while it is not on disk                                                                                                                                                           |
 | `stop`                                   | –                                           | detach process, keep JSONL                                                                                                                                                                                                                                           |
@@ -1214,11 +1247,11 @@ protocol path is still one obvious place to start:
 | module                                                                      | owns                                                                                                                                   |
 | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/backend.ts`                                                            | the spawn seam; the hub defaults to `pixip-pi-host` and `--use-system-pi` selects the `pi --mode rpc` child without changing hub state |
-| `src/directUi.ts`                                                           | direct panel HTTP contract: 1 MiB body cap, explicit errors, opaque result type                                                       |
+| `src/directUi.ts`                                                           | direct panel HTTP contract: 1 MiB body cap, explicit errors, opaque result type                                                        |
 | `src/rpc.ts`                                                                | LF framing, response correlation, original-record passthrough                                                                          |
 | `src/hub.ts`                                                                | public `Hub` facade and shared state; one method per operation                                                                         |
-| `src/hubLive.ts`                                                            | one child: spawn, records/events, pending UI timers, footer, idle detach, bounded crash recovery  |
-| `src/recoveryStore.ts`                                                      | durable `<data-dir>/interrupted/<logical-id>.json` marker for an interrupted turn (write, read, remove)                          |
+| `src/hubLive.ts`                                                            | one child: spawn, records/events, pending UI timers, footer, idle detach, bounded crash recovery                                       |
+| `src/recoveryStore.ts`                                                      | durable `<data-dir>/interrupted/<logical-id>.json` marker for an interrupted turn (write, read, remove)                                |
 | `src/hubStore.ts`                                                           | `sessions.json`, JSONL disk scan, archive/trash store, restore                                                                         |
 | `src/queueStore.ts`                                                         | durable `<data-dir>/queue/<logical-id>.json` record for the hub-owned pending queue (replace, read, remove)                            |
 | `src/hubControl.ts`                                                         | snapshot/history, prompt/steer, queue/bash, policy, soft refresh                                                                       |

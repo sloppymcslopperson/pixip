@@ -483,6 +483,7 @@ export async function storeSession(
 	// it, so a later restore cannot resurrect texts that were never attached.
 	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
 	await removeStoredQueue(this.pendingWrites, dataDir, target.record.logicalId);
+	await this.clearDisplaySurfaces(target.record.logicalId);
 	await this.removeRecord(target.record);
 	this.files.clear();
 	for (const piId of target.record.piIds) this.exported.delete(piId);

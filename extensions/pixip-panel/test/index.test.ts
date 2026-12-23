@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+	deleteSurface,
 	hasPanelTransport,
+	hasSurfaceTransport,
 	PanelTransportError,
 	PanelUnavailableError,
 	requestPanel,
+	showSurface,
+	updateSurface,
 	type PanelChannel,
 } from "../src/index.ts";
 
@@ -359,5 +363,103 @@ describe("single-argument minimal API", () => {
 			else process.env["PIXIP_SESSION_TOKEN"] = originalToken;
 			globalThis.fetch = originalFetch;
 		}
+	});
+});
+
+describe("non-blocking display surface transport", () => {
+	it("requires a channel or direct env, and never uses legacy ctx.ui.panel", async () => {
+		assert.equal(hasSurfaceTransport({ env: {} }), false);
+		assert.equal(hasSurfaceTransport({ env: { PIXIP_DAEMON_URL: ENV.PIXIP_DAEMON_URL } }), false);
+		assert.equal(hasSurfaceTransport({ env: { PIXIP_SESSION_TOKEN: ENV.PIXIP_SESSION_TOKEN } }), false);
+		assert.equal(hasSurfaceTransport({ env: ENV }), true);
+		assert.equal(hasSurfaceTransport({ env: {}, channel: { request: async () => {} } }), true);
+		await assert.rejects(
+			() => showSurface("s", { title: "x" }, { env: {}, fetch: () => assert.fail("must not fetch") }),
+			(error) => error instanceof PanelUnavailableError,
+		);
+	});
+
+	it("posts surface.show, surface.update and surface.delete with bearer auth", async () => {
+		const payload = { title: "Deploy", mode: "a2ui", messages: [] };
+		const { fetchImpl, calls } = recordingFetch(() => jsonResponse({ ok: true }));
+		await showSurface("deploy", payload, { env: ENV, fetch: fetchImpl });
+		await updateSurface("deploy", { ...payload, title: "Deploy v2" }, { env: ENV, fetch: fetchImpl });
+		await deleteSurface("deploy", { env: ENV, fetch: fetchImpl });
+		assert.equal(calls.length, 3);
+		for (const call of calls) {
+			assert.equal(call.url.href, "http://127.0.0.1:8137/api/extension/ui");
+			assert.equal(call.init.method, "POST");
+			assert.equal((call.init.headers as Record<string, string>).authorization, "Bearer secret-token");
+		}
+		assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), {
+			method: "surface.show",
+			surfaceId: "deploy",
+			payload,
+		});
+		assert.deepEqual(JSON.parse(String(calls[1]?.init.body)), {
+			method: "surface.update",
+			surfaceId: "deploy",
+			payload: { ...payload, title: "Deploy v2" },
+		});
+		assert.deepEqual(JSON.parse(String(calls[2]?.init.body)), {
+			method: "surface.delete",
+			surfaceId: "deploy",
+		});
+	});
+
+	it("uses an injected channel and forwards the abort signal", async () => {
+		const seen: Array<{ op: string; surfaceId: string; payload: unknown; signal?: AbortSignal }> = [];
+		const controller = new AbortController();
+		const channel = {
+			async request(op: string, surfaceId: string, payload: unknown, opts: { signal?: AbortSignal }) {
+				seen.push({ op, surfaceId, payload, signal: opts.signal });
+			},
+		};
+		await showSurface("s", { title: "x" }, { env: {}, channel, signal: controller.signal });
+		await deleteSurface("s", { env: {}, channel });
+		assert.deepEqual(seen, [
+			{ op: "show", surfaceId: "s", payload: { title: "x" }, signal: controller.signal },
+			{ op: "delete", surfaceId: "s", payload: undefined, signal: undefined },
+		]);
+	});
+
+	it("maps HTTP, network and malformed-URL failures to typed errors", async () => {
+		for (const status of [401, 404, 409, 413]) {
+			const { fetchImpl } = recordingFetch(() => jsonResponse({ error: `detail-${status}` }, { status }));
+			await assert.rejects(
+				() => showSurface("s", {}, { env: ENV, fetch: fetchImpl }),
+				(error) => {
+					assert.ok(error instanceof PanelTransportError);
+					assert.equal(error.kind, "http");
+					assert.equal(error.status, status);
+					assert.match(error.message, new RegExp(`detail-${status}`));
+					return true;
+				},
+			);
+		}
+		const network = (async () => {
+			throw new TypeError("connection refused");
+		}) as typeof fetch;
+		await assert.rejects(
+			() => showSurface("s", {}, { env: ENV, fetch: network }),
+			(error) => error instanceof PanelTransportError && error.kind === "network",
+		);
+		await assert.rejects(
+			() => showSurface("s", {}, { env: { PIXIP_DAEMON_URL: "not a url", PIXIP_SESSION_TOKEN: "t" } }),
+			(error) => error instanceof PanelTransportError && error.kind === "network",
+		);
+	});
+
+	it("maps an aborted surface request to an aborted transport error", async () => {
+		const controller = new AbortController();
+		controller.abort();
+		const fetchImpl = (async (_url: URL, init?: RequestInit) => {
+			if (init?.signal?.aborted) throw new DOMException("aborted", "AbortError");
+			return jsonResponse({ ok: true });
+		}) as typeof fetch;
+		await assert.rejects(
+			() => showSurface("s", {}, { env: ENV, fetch: fetchImpl, signal: controller.signal }),
+			(error) => error instanceof PanelTransportError && error.kind === "aborted",
+		);
 	});
 });

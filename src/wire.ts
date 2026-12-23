@@ -163,6 +163,31 @@ export function frameUiWithdraw(id: string): string {
 	return JSON.stringify({ t: "ui_withdraw", id });
 }
 
+/** Authoritative display-surface cache replayed on attach/reset. */
+export function frameDisplayReset(surfaces: unknown[], activeId: string | null): string {
+	return JSON.stringify({ t: "display_reset", surfaces, activeId });
+}
+
+/** One display surface was shown, updated or replaced (full replacement). */
+export function frameDisplayShow(surface: unknown, activeId: string | null): string {
+	return JSON.stringify({ t: "display_show", surface, activeId });
+}
+
+/** One display surface was deleted; `activeId` is the new fallback. */
+export function frameDisplayDelete(surfaceId: string, activeId: string | null): string {
+	return JSON.stringify({ t: "display_delete", surfaceId, activeId });
+}
+
+/** The visible display surface changed. */
+export function frameDisplayActive(surfaceId: string): string {
+	return JSON.stringify({ t: "display_active", surfaceId });
+}
+
+/** Synced data-model state for one display surface. */
+export function frameDisplayState(surfaceId: string, state: unknown): string {
+	return JSON.stringify({ t: "display_state", surfaceId, state });
+}
+
 /** A timed-out request recorded for a possible re-ask after resume. */
 export function frameReask(request: unknown): string {
 	return JSON.stringify({ t: "reasks", requests: [request] });

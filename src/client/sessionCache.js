@@ -2,6 +2,7 @@
 // plus the reading distance lets a route change repaint before the socket
 // snapshot arrives. Pure so node --test can cover the eviction rules.
 import { copyFrameLog } from "./backgroundStore.js";
+import { copyDisplayState } from "./displayState.js";
 import { copyPending } from "./pendingInput.js";
 
 export function createSessionCache(limit = 8) {
@@ -82,6 +83,7 @@ export function snapshotSession(view) {
 		policy: view?.policy ?? null,
 		commands: Array.isArray(view?.commands) ? [...view.commands] : [],
 		addon: view?.addon ?? null,
+		display: copyDisplayState(view?.display),
 		queue: copyQueue(view?.queue),
 		input: typeof view?.input === "string" ? view.input : "",
 		lastEntryId: typeof view?.lastEntryId === "string" ? view.lastEntryId : null,
@@ -102,6 +104,7 @@ export function restoreSession(cached) {
 		policy: cached?.policy ?? null,
 		commands: Array.isArray(cached?.commands) ? [...cached.commands] : [],
 		addon: cached?.addon ?? null,
+		display: copyDisplayState(cached?.display),
 		queue: copyQueue(cached?.queue),
 		input: typeof cached?.input === "string" ? cached.input : "",
 		lastEntryId: typeof cached?.lastEntryId === "string" ? cached.lastEntryId : null,

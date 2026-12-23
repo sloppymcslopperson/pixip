@@ -31,6 +31,7 @@ import { handleNotice } from "./reload.js";
 import { handleRestartNotice, markRestartPending } from "./restart.js";
 import { handleWatchNotice } from "./watch.js";
 import { openExportSheet, openModelSheet, openThinkingSheet, openTreeSheet } from "./sheets.js";
+import { handleDisplayFrame } from "./displaySurface.js";
 import { dropSurface, handleNeedTime, handleReasks } from "./surface.js";
 import {
 	applyFullEntry,
@@ -212,6 +213,13 @@ export function handleFrame(fromSessionId, frame) {
 			break;
 		case "reasks":
 			handleReasks(frame.requests ?? []);
+			break;
+		case "display_reset":
+		case "display_show":
+		case "display_delete":
+		case "display_active":
+		case "display_state":
+			handleDisplayFrame(frame);
 			break;
 		case "status":
 			handleStatus(frame);

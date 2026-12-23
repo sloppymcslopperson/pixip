@@ -134,11 +134,13 @@ function httpFailure(status: number, text: string): PanelTransportError {
 	const label =
 		status === 401
 			? "panel request unauthorized (401)"
-			: status === 409
-				? "panel session is not live (409)"
-				: status === 413
-					? "panel request too large (413)"
-					: `panel request failed (${status})`;
+			: status === 404
+				? "panel surface not found (404)"
+				: status === 409
+					? "panel session is not live (409)"
+					: status === 413
+						? "panel request too large (413)"
+						: `panel request failed (${status})`;
 	return new PanelTransportError("http", detail ? `${label}: ${detail}` : label, { status });
 }
 
@@ -248,4 +250,148 @@ export async function requestPanel(
 	if (transport.kind === "channel") return requestChannel(payload, transport.channel, opts.signal);
 	if (transport.kind === "direct") return requestDirect(payload, transport, opts);
 	return requestLegacy(payload, transport, opts.signal);
+}
+
+// ---------------------------------------------------------------------------
+// Non-blocking display surfaces. These use the direct pixip endpoint (or an
+// injected channel) and return once the hub accepts the surface; there is no
+// blocking response and no legacy `ctx.ui.panel` fallback.
+
+export type SurfaceOperation = "show" | "update" | "delete";
+
+export interface SurfaceChannelOptions {
+	signal?: AbortSignal;
+}
+
+/** Injected transport for tests or alternate hosts. */
+export interface SurfaceChannel {
+	request(operation: SurfaceOperation, surfaceId: string, payload: unknown, opts: SurfaceChannelOptions): Promise<void>;
+}
+
+export interface SurfaceRequestOptions {
+	channel?: SurfaceChannel;
+	env?: PanelEnv;
+	fetch?: typeof fetch;
+	daemonUrl?: string;
+	sessionToken?: string;
+	signal?: AbortSignal;
+}
+
+type ResolvedSurfaceTransport =
+	{ kind: "channel"; channel: SurfaceChannel } | { kind: "direct"; daemonUrl: string; sessionToken: string };
+
+function resolveSurfaceTransport(opts: SurfaceRequestOptions): ResolvedSurfaceTransport | undefined {
+	if (opts.channel && typeof opts.channel.request === "function") {
+		return { kind: "channel", channel: opts.channel };
+	}
+	const env = opts.env ?? process.env;
+	const daemonUrl = optionOrEnv(opts.daemonUrl, env["PIXIP_DAEMON_URL"]);
+	const sessionToken = optionOrEnv(opts.sessionToken, env["PIXIP_SESSION_TOKEN"]);
+	if (daemonUrl && sessionToken) return { kind: "direct", daemonUrl, sessionToken };
+	return undefined;
+}
+
+/** True when showSurface/updateSurface/deleteSurface can resolve a transport. */
+export function hasSurfaceTransport(opts: SurfaceRequestOptions = {}): boolean {
+	return resolveSurfaceTransport(opts) !== undefined;
+}
+
+function surfaceFailure(error: unknown, signal: AbortSignal | undefined, context: string): never {
+	if (cancelled(signal, error) || isAbortError(error)) {
+		throw new PanelTransportError("aborted", `${context}: request was aborted`, { cause: error });
+	}
+	if (error instanceof PanelTransportError || error instanceof PanelUnavailableError) throw error;
+	throw new PanelTransportError("network", `${context}: ${errorMessage(error)}`, { cause: error });
+}
+
+async function requestSurfaceDirect(
+	operation: SurfaceOperation,
+	surfaceId: string,
+	payload: unknown,
+	transport: Extract<ResolvedSurfaceTransport, { kind: "direct" }>,
+	opts: SurfaceRequestOptions,
+): Promise<void> {
+	const fetchImpl = opts.fetch ?? fetch;
+	let url: URL;
+	try {
+		url = directUrl(transport.daemonUrl);
+	} catch (error) {
+		throw new PanelTransportError("network", `invalid pixip daemon URL: ${errorMessage(error)}`, { cause: error });
+	}
+	const body =
+		operation === "delete"
+			? { method: `surface.${operation}`, surfaceId }
+			: { method: `surface.${operation}`, surfaceId, payload };
+	let response: Response;
+	try {
+		response = await fetchImpl(url, {
+			method: "POST",
+			headers: {
+				authorization: `Bearer ${transport.sessionToken}`,
+				"content-type": "application/json",
+			},
+			body: JSON.stringify(body),
+			...(opts.signal ? { signal: opts.signal } : {}),
+		});
+	} catch (error) {
+		surfaceFailure(error, opts.signal, `could not reach the pixip surface endpoint at ${url.origin}`);
+	}
+	let text: string;
+	try {
+		text = await response.text();
+	} catch (error) {
+		surfaceFailure(error, opts.signal, "could not read the pixip surface response");
+	}
+	if (!response.ok) throw httpFailure(response.status, text);
+}
+
+async function requestSurfaceChannel(
+	channel: SurfaceChannel,
+	operation: SurfaceOperation,
+	surfaceId: string,
+	payload: unknown,
+	opts: SurfaceRequestOptions,
+): Promise<void> {
+	try {
+		await channel.request(operation, surfaceId, payload, opts.signal ? { signal: opts.signal } : {});
+	} catch (error) {
+		surfaceFailure(error, opts.signal, `surface channel ${operation} failed`);
+	}
+}
+
+async function requestSurface(
+	operation: SurfaceOperation,
+	surfaceId: string,
+	payload: unknown,
+	opts: SurfaceRequestOptions = {},
+): Promise<void> {
+	const transport = resolveSurfaceTransport(opts);
+	if (!transport) throw new PanelUnavailableError("No surface transport is available in this host.");
+	if (transport.kind === "channel") {
+		return await requestSurfaceChannel(transport.channel, operation, surfaceId, payload, opts);
+	}
+	return await requestSurfaceDirect(operation, surfaceId, payload, transport, opts);
+}
+
+/** Show or replace a non-blocking display surface by `surfaceId`. */
+export async function showSurface(
+	surfaceId: string,
+	payload: unknown,
+	opts: SurfaceRequestOptions = {},
+): Promise<void> {
+	await requestSurface("show", surfaceId, payload, opts);
+}
+
+/** Replace an existing non-blocking display surface by `surfaceId`. */
+export async function updateSurface(
+	surfaceId: string,
+	payload: unknown,
+	opts: SurfaceRequestOptions = {},
+): Promise<void> {
+	await requestSurface("update", surfaceId, payload, opts);
+}
+
+/** Delete a non-blocking display surface by `surfaceId` (missing is idempotent). */
+export async function deleteSurface(surfaceId: string, opts: SurfaceRequestOptions = {}): Promise<void> {
+	await requestSurface("delete", surfaceId, undefined, opts);
 }

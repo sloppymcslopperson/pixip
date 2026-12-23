@@ -16,7 +16,7 @@
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import puppeteer from "puppeteer-core";
 
@@ -207,20 +207,24 @@ async function waitSurface(page, visible = true) {
 }
 
 /** Click a button inside the A2UI Lit tree, which nests shadow roots. */
-async function clickA2uiButton(page, label) {
-	const clicked = await page.evaluate((label) => {
-		const walk = (root) => {
-			for (const element of root.querySelectorAll("*")) {
-				if (element.shadowRoot && walk(element.shadowRoot)) return true;
-				if (element.tagName === "BUTTON" && (element.textContent ?? "").trim() === label) {
-					element.click();
-					return true;
+async function clickA2uiButton(page, label, scope = "body") {
+	const clicked = await page.evaluate(
+		({ label, scope }) => {
+			const walk = (root) => {
+				for (const element of root.querySelectorAll("*")) {
+					if (element.shadowRoot && walk(element.shadowRoot)) return true;
+					if (element.tagName === "BUTTON" && (element.textContent ?? "").trim() === label) {
+						element.click();
+						return true;
+					}
 				}
-			}
-			return false;
-		};
-		return walk(document);
-	}, label);
+				return false;
+			};
+			const root = document.querySelector(scope);
+			return root ? walk(root) : false;
+		},
+		{ label, scope },
+	);
 	assert.equal(clicked, true, `A2UI button ${label} is present`);
 }
 
@@ -1056,6 +1060,117 @@ async function runDirectWithdrawFlow(page, base, fixture) {
 	await checkNoOverflow(page, "direct withdraw");
 }
 
+async function runDisplayFlow(page, base, fixture) {
+	await page.goto(`${base}#s=${fixture.sessionId}`, { waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
+	await waitForSession(page);
+	const info = (await fixture.hub.list()).find((session) => session.id === fixture.sessionId);
+	assert.ok(info?.logicalId, "display flow session has a logical id");
+	const token = await tokenForLogical(fixture.paths, info.logicalId);
+	const payload = JSON.parse(
+		await readFile(fileURLToPath(new URL("../test/fixtures/a2ui-tool.json", import.meta.url)), "utf8"),
+	);
+	const post = async (body) => {
+		const response = await fetch(new URL("api/extension/ui", base), {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+			body: JSON.stringify(body),
+		});
+		assert.equal(response.status, 200, `display ${body.method} status`);
+	};
+	const waitDisplay = async (visible) => {
+		await page.waitForFunction(
+			(visible) => {
+				const root = document.querySelector("#display-surface");
+				return Boolean(root) && root.hidden !== visible;
+			},
+			{ timeout: FLOW_TIMEOUT },
+			visible,
+		);
+	};
+	try {
+		await post({ method: "surface.show", surfaceId: "a2ui-tool", payload });
+		await waitDisplay(true);
+		await page.waitForFunction(() => document.querySelector("#display-surface a2ui-surface") !== null, {
+			timeout: FLOW_TIMEOUT,
+		});
+		assert.equal(
+			await page.evaluate(() => document.querySelector("#composer").hidden),
+			false,
+			"a display surface never hides the composer",
+		);
+		assert.equal(
+			await page.evaluate(() => document.querySelector("#display-surface .display-tab.active")?.textContent ?? ""),
+			"A2UI tool fixture",
+		);
+
+		// A second surface becomes active; the switcher changes back.
+		await post({
+			method: "surface.show",
+			surfaceId: "second",
+			payload: { ...payload, title: "Second display" },
+		});
+		await page.waitForFunction(() => document.querySelectorAll("#display-surface .display-tab").length === 2, {
+			timeout: FLOW_TIMEOUT,
+		});
+		assert.equal(
+			await page.evaluate(() => document.querySelector("#display-surface .display-tab.active")?.textContent ?? ""),
+			"Second display",
+		);
+		await page.click('#display-surface .display-tab[data-surface-id="a2ui-tool"]');
+		await page.waitForFunction(
+			() =>
+				document
+					.querySelector('#display-surface .display-tab[data-surface-id="a2ui-tool"]')
+					?.classList.contains("active") === true,
+			{ timeout: FLOW_TIMEOUT },
+		);
+		await page.waitForFunction(() => document.querySelector("#display-surface a2ui-surface") !== null, {
+			timeout: FLOW_TIMEOUT,
+		});
+
+		// An action from the display surface is delivered to Pi as a prompt.
+		await clickA2uiButton(page, "Approve", "#display-surface");
+		await logHas(
+			fixture.paths,
+			(record) =>
+				record.type === "prompt" &&
+				String(record.text ?? "").includes('A2UI action "approve" on surface "a2ui-tool"') &&
+				String(record.text ?? "").includes("```json"),
+			"display action prompt",
+		);
+
+		// A blocking request coexists above the composer while the display stays put.
+		await inject(fixture.hub, fixture.sessionId, selectRequest("display-coexist"));
+		await waitSurface(page);
+		assert.equal(
+			await page.evaluate(() => document.querySelector("#display-surface").hidden),
+			false,
+			"blocking request does not hide the display slot",
+		);
+		assert.equal(
+			await page.evaluate(() => document.querySelector("#composer").hidden),
+			true,
+			"blocking request still gates the composer",
+		);
+		await page.click("#surface .surface-close");
+		await waitSurface(page, false);
+		assert.equal(
+			await page.evaluate(() => document.querySelector("#display-surface").hidden),
+			false,
+			"display returns after the blocking request settles",
+		);
+
+		// Explicit delete removes each surface and hides the slot when empty.
+		await post({ method: "surface.delete", surfaceId: "second" });
+		await post({ method: "surface.delete", surfaceId: "a2ui-tool" });
+		await waitDisplay(false);
+		await checkNoOverflow(page, "display surfaces");
+	} finally {
+		await post({ method: "surface.delete", surfaceId: "second" }).catch(() => {});
+		await post({ method: "surface.delete", surfaceId: "a2ui-tool" }).catch(() => {});
+	}
+}
+
 async function runPanelFlow(page, base, sessionId) {
 	const url = (step) => `${base}?panel=fixture&step=${step}#s=${sessionId}`;
 	// The dev panel has no Pi request id, so assert the client half on the wire:
@@ -1671,6 +1786,7 @@ async function runViewport(browser, base, fixture, viewport) {
 		await runTranscriptRefChipsFlow(page, base, fixture.sessionId, fixture.hub);
 		await runAgentMessageFlow(page, base, fixture.sessionId, fixture.peerLogicalId);
 		await runSelectFlow(page, base, fixture.sessionId, fixture.hub, fixture.paths);
+		await runDisplayFlow(page, base, fixture);
 		await runDirectWithdrawFlow(page, base, fixture);
 		await runPanelFlow(page, base, fixture.sessionId);
 		await runHistoryFlow(page, base, fixture.sessionId);

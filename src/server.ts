@@ -409,16 +409,38 @@ async function handleHttp(
 				send(400, JSON.stringify({ error: "request body must be JSON" }));
 				return;
 			}
-			if (
-				!parsed ||
-				typeof parsed !== "object" ||
-				Array.isArray(parsed) ||
-				(parsed as Record<string, unknown>)["method"] !== "panel"
-			) {
-				send(400, JSON.stringify({ error: 'body must be {"method":"panel","payload":...}' }));
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+				send(400, JSON.stringify({ error: 'body must be {"method":"panel","payload":...} or a surface method' }));
 				return;
 			}
-			const payload = (parsed as Record<string, unknown>)["payload"];
+			const body = parsed as Record<string, unknown>;
+			const method = body["method"];
+			if (method === "surface.show" || method === "surface.update" || method === "surface.delete") {
+				const surfaceId = body["surfaceId"];
+				if (typeof surfaceId !== "string" || !surfaceId.trim() || surfaceId.length > 200) {
+					send(400, JSON.stringify({ error: "surface methods need a non-empty surfaceId" }));
+					return;
+				}
+				if (method !== "surface.delete" && !Object.prototype.hasOwnProperty.call(body, "payload")) {
+					send(400, JSON.stringify({ error: `${method} needs a payload` }));
+					return;
+				}
+				try {
+					if (method === "surface.show") await hub.showDisplaySurface(token, surfaceId, body["payload"]);
+					else if (method === "surface.update") await hub.updateDisplaySurface(token, surfaceId, body["payload"]);
+					else await hub.deleteDisplaySurface(token, surfaceId);
+					send(200, JSON.stringify({ ok: true, surfaceId }));
+				} catch (error) {
+					if (!(error instanceof DirectUiError)) throw error;
+					send(error.status, JSON.stringify({ error: error.message }));
+				}
+				return;
+			}
+			if (method !== "panel") {
+				send(400, JSON.stringify({ error: 'body must be {"method":"panel","payload":...} or a surface method' }));
+				return;
+			}
+			const payload = body["payload"];
 			const controller = new AbortController();
 			let finished = false;
 			const onAbort = () => {
@@ -1011,6 +1033,12 @@ async function handleSocket(
 				}),
 			);
 			watchSubs.push(hub.watch((frame) => send(frame)));
+			// Non-blocking display surfaces: authoritative cache replay before the
+			// snapshot, so a reattaching tab paints them without waiting for an update.
+			for (const frame of await hub.displaySurfaceFrames(info.id)) {
+				if (gen !== generation || closed || parked) return;
+				send(frame);
+			}
 
 			let resumeFrom = cursor ?? (hasBase ? (base?.leafId ?? undefined) : undefined);
 			const piWindow = !cursor && !hasBase;
@@ -1483,6 +1511,21 @@ async function handleCommand(
 				// loaded before a compaction or a `/new`.
 				const full = await hub.snapshot(sessionId);
 				send(frameSnapshot(full.info, full.entries, full.leafId, full.more, false, true));
+				break;
+			}
+			case "display_action": {
+				const surfaceId = String(message["surfaceId"] ?? "");
+				await hub.displayAction(active.id ?? sessionId, surfaceId, message["value"]);
+				break;
+			}
+			case "display_select": {
+				const surfaceId = String(message["surfaceId"] ?? "");
+				await hub.selectDisplaySurface(active.id ?? sessionId, surfaceId);
+				break;
+			}
+			case "display_draft": {
+				const surfaceId = String(message["surfaceId"] ?? "");
+				await hub.displayDraft(active.id ?? sessionId, surfaceId, message["draft"]);
 				break;
 			}
 			case "ui": {

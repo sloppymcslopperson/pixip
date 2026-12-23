@@ -864,6 +864,39 @@ export class Hub {
 		return hubLive.requestDirectPanel.apply(this, arguments as any);
 	}
 
+	/** Non-blocking display surfaces: show/update/delete and attach replay. */
+	async displaySurfaceFrames(id: string): Promise<string[]> {
+		return await hubLive.displaySurfaceFrames.apply(this, arguments as any);
+	}
+
+	async showDisplaySurface(token: string, surfaceId: string, payload: unknown): Promise<void> {
+		return await hubLive.showDisplaySurface.apply(this, arguments as any);
+	}
+
+	async updateDisplaySurface(token: string, surfaceId: string, payload: unknown): Promise<void> {
+		return await hubLive.updateDisplaySurface.apply(this, arguments as any);
+	}
+
+	async deleteDisplaySurface(token: string, surfaceId: string): Promise<void> {
+		return await hubLive.deleteDisplaySurface.apply(this, arguments as any);
+	}
+
+	async selectDisplaySurface(id: string, surfaceId: string): Promise<void> {
+		return await hubLive.selectDisplaySurface.apply(this, arguments as any);
+	}
+
+	async displayDraft(id: string, surfaceId: string, draft: unknown): Promise<void> {
+		return await hubLive.displayDraft.apply(this, arguments as any);
+	}
+
+	async displayAction(id: string, surfaceId: string, value: unknown): Promise<void> {
+		return await hubLive.displayAction.apply(this, arguments as any);
+	}
+
+	async clearDisplaySurfaces(id: string): Promise<void> {
+		return await hubLive.clearDisplaySurfaces.apply(this, arguments as any);
+	}
+
 	private issueSessionToken(token: string, live: LiveSession): void {
 		hubLive.issueSessionToken.apply(this, arguments as any);
 	}
