@@ -10,7 +10,7 @@ import * as hubWorktree from "./hubWorktree.ts";
 import { PENDING_UI_GRACE_MS, PENDING_UI_OPEN_MS, REASK_REPLY_MS } from "./pendingReask.ts";
 import { AgentDeliveryLog, type AgentDeliveryReceipt, type AgentDeliveryRecord } from "./agentDeliveries.ts";
 import type { AgentSendAck, AgentSendRequest } from "./agents.ts";
-import type { PiBackend } from "./backend.ts";
+import type { BackendInfo, PiBackend, VersionProbe } from "./backend.ts";
 import { WINDOW_BYTES, WINDOW_ENTRIES } from "./jsonl.ts";
 import type { SearchResponse } from "./search.ts";
 import {
@@ -86,6 +86,10 @@ export interface HubOptions {
 	env?: Record<string, string | undefined>;
 	/** Spawn seam for the RPC host; defaults to the real `pi --mode rpc` child. */
 	backend?: PiBackend;
+	/** Version probe seam; defaults to `<command> --version` with a short timeout. */
+	versionProbe?: VersionProbe;
+	/** Version probe timeout in ms. Default 1000. */
+	versionProbeTimeoutMs?: number;
 	/**
 	 * Fresh logical id allocation seam; defaults to `crypto.randomUUID()`. Tests
 	 * use it to force a collision with an archived identity.
@@ -160,10 +164,10 @@ interface LiveSession {
 	runningTools?: Map<string, string>;
 	/** A timeout prompt is waiting for the agent's YES/NO reply. */
 	reaskAsk?: ReaskAsk;
-	/** Consumed `hello` from `pixip-pi-host`; never forwarded as a transcript event. */
-	host?: { protocol?: number; piVersion?: string; capabilities?: string[] };
-	/** Effective backend for this child, used by `/reload` to migrate system-pi sessions. */
-	backend?: "host" | "system";
+	/** Effective backend descriptor (kind, command, version, capabilities). */
+	backend?: BackendInfo;
+	/** Whether a missing print-titles capability has already been logged. */
+	titleCapabilityWarned?: boolean;
 	idleTimer?: NodeJS.Timeout;
 	branch?: string;
 	footerTimer?: NodeJS.Timeout;
@@ -226,6 +230,8 @@ export class Hub {
 	inboxExtensionSeen = false;
 	/** Daemon URL injected into every Pi child, set once the server is listening. */
 	private daemonUrl?: string;
+	/** Cached per-command version probes; success and failure both stay cached. */
+	private readonly backendVersionProbes = new Map<string, Promise<string | undefined>>();
 
 	constructor(options: HubOptions) {
 		this.options = options;

@@ -47,12 +47,15 @@ The host is Pi RPC v1 plus these additions:
 The first stdout record is:
 
 ```json
-{ "type": "hello", "protocol": 1, "piVersion": "1.5.2", "capabilities": ["reload"] }
+{ "type": "hello", "protocol": 1, "piVersion": "1.5.2", "capabilities": ["reload", "print-titles"] }
 ```
 
 `protocol` is an integer, `piVersion` is the SDK version in use, and
 `capabilities` lists protocol features beyond Pi RPC v1. `reload` adds the
-`{"type":"reload"}` command that calls `session.reload()` for `/reload`.
+`{"type":"reload"}` command that calls `session.reload()` for `/reload`;
+`print-titles` declares the one-shot `--print` path used for automatic session
+labels. The hub always treats Pi RPC v1 as baseline and gates optional extras on
+these declarations.
 
 All command, response, event and extension UI shapes are unchanged from Pi RPC.
 The command surface also includes `reload`, and covers `prompt`, `steer`, `follow_up`, `abort`,

@@ -4,7 +4,14 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 
 import type { RpcChild } from "./rpc.ts";
-import { piRpcBackend, type PiBackend } from "./backend.ts";
+import {
+	baselineCapabilities,
+	helloCapabilities,
+	piRpcBackend,
+	probePiVersion,
+	type BackendInfo,
+	type PiBackend,
+} from "./backend.ts";
 import { type NameSource } from "./sessionIndex.ts";
 import { isBlockingUiMethod, SYMBOL_PENDING, coverageKey, pathExists } from "./jsonl.ts";
 import {
@@ -206,8 +213,6 @@ interface LiveSession {
 	runningTools?: Map<string, string>;
 	/** A timeout prompt is waiting for the agent's YES/NO reply. */
 	reaskAsk?: ReaskAsk;
-	/** Consumed `hello` from `pixip-pi-host`; never forwarded as a transcript event. */
-	host?: { protocol?: number; piVersion?: string; capabilities?: string[] };
 	/** Latest complete `queue_update`, replayed to a late subscriber and on resume. */
 	queue?: QueueState;
 	/**
@@ -217,8 +222,10 @@ interface LiveSession {
 	 * consumes a prompt without an echo cannot grow this forever.
 	 */
 	pendingInputs?: Map<string, PendingInput>;
-	/** Effective backend for this child, used by `/reload` to migrate system-pi sessions. */
-	backend?: "host" | "system";
+	/** Effective backend descriptor; the same object as `info.backend`. */
+	backend: BackendInfo;
+	/** Whether a missing print-titles capability has already been logged. */
+	titleCapabilityWarned?: boolean;
 	idleTimer?: NodeJS.Timeout;
 	branch?: string;
 	footerTimer?: NodeJS.Timeout;
@@ -938,6 +945,46 @@ export function announceRestart(this: any): void {
 export async function shutdown(this: any): Promise<void> {
 	for (const key of [...this.recoveries.keys()]) this.cancelRecovery(key);
 	await Promise.all([...this.live.keys()].map((id) => this.stop(id).catch(() => {})));
+	// Do not leave a version probe writing into a fixture directory after the
+	// hub is gone; failures are already handled inside each cached promise.
+	const probes = this.backendVersionProbes as Map<string, Promise<string | undefined>> | undefined;
+	if (probes?.size) await Promise.allSettled([...probes.values()]);
+}
+
+/** Run the cached version probe when neither hello nor a probe supplied a version. */
+export function applyVersionProbe(this: any, live: LiveSession): void {
+	const backend = live.info.backend ?? live.backend;
+	if (!backend || backend.piVersion) return;
+	const command = backend.command;
+	const cache = this.backendVersionProbes as Map<string, Promise<string | undefined>>;
+	let pending = cache.get(command);
+	if (!pending) {
+		const probe =
+			this.options.versionProbe ??
+			((cmd: string) =>
+				probePiVersion({
+					command: cmd,
+					env: this.options.env,
+					dataDir: this.options.dataDir,
+					timeoutMs: this.options.versionProbeTimeoutMs,
+				}));
+		pending = Promise.resolve()
+			.then(() => probe(command))
+			.then((value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined))
+			.catch((error: unknown) => {
+				this.options.log(`pi version probe failed for ${command}: ${(error as Error).message}`);
+				return undefined;
+			});
+		cache.set(command, pending);
+	}
+	void pending.then((version: string | undefined) => {
+		if (!version) return;
+		const current = live.info.backend;
+		if (!current || current.piVersion || current.versionSource === "hello") return;
+		current.piVersion = version;
+		current.versionSource = "probe";
+		if (this.live.get(live.info.id) === live) this.emitStatus(live);
+	});
 }
 
 export async function spawn(
@@ -966,21 +1013,28 @@ export async function spawn(
 
 	const worktree = input.worktree ?? (await detectWorktree(input.cwd));
 	const repo = worktree?.repo ?? (await detectRepo(input.cwd));
+	const host = this.options.piHostBin;
+	const command = host ?? this.options.piBin;
+	const backend: BackendInfo = {
+		kind: host ? "pi-host" : "rpc",
+		command,
+		capabilities: baselineCapabilities(),
+	};
 	const info: SessionInfo = {
 		id: "",
 		logicalId,
 		cwd: input.cwd,
 		state: "starting",
 		peers: [],
+		backend,
 		...(repo ? { repo } : {}),
 		...(worktree ? { worktree } : {}),
 		lastActivity: started,
 	};
 
-	const host = this.options.piHostBin;
 	const sessionToken = randomBytes(32).toString("hex");
 	const proc = (this.options.backend ?? piRpcBackend).create({
-		command: host ?? this.options.piBin,
+		command,
 		// The host accepts the same session flags; extra Pi-only args belong to the
 		// legacy child and would be rejected by the host's strict parser.
 		args: host ? input.args : [...input.args, ...this.options.extraPiArgs],
@@ -1024,7 +1078,7 @@ export async function spawn(
 		proc,
 		info,
 		subs: new Set(),
-		backend: host ? "host" : "system",
+		backend,
 		capabilityToken: sessionToken,
 	};
 	// Register before the first command so records that arrive early find it.
@@ -1111,6 +1165,9 @@ export async function spawn(
 	// A recorded re-ask belongs to this logical session even after a reattach.
 	await this.refreshAwaitingUser(live);
 	this.emitStatus(live);
+	// Probe only after startup so hello (which arrives before get_state)
+	// already supplied the version when the backend has one.
+	if (!live.info.backend?.piVersion) applyVersionProbe.call(this, live);
 	if (info.state === "idle") this.scheduleIdle(live);
 	resolveState(info);
 	return await ready;
@@ -1144,20 +1201,35 @@ export function onRecord(this: any, info: SessionInfo, raw: string, record: unkn
 	const key = coverageKey(target, typed);
 
 	switch (typed.type) {
-		case "hello":
-			// Protocol handshake, not transcript. Record it for diagnostics/replay tests
-			// and never hand it to the client as an event.
-			target.host = {
-				...(typeof typed.protocol === "number" ? { protocol: typed.protocol } : {}),
-				...(typeof typed.piVersion === "string" ? { piVersion: typed.piVersion } : {}),
-				capabilities: Array.isArray(typed.capabilities)
-					? typed.capabilities.filter((value): value is string => typeof value === "string")
-					: [],
-			};
+		case "hello": {
+			// Protocol handshake, not transcript. Record it for diagnostics and
+			// never hand it to the client as an event.
+			const backend = target.info.backend ?? target.backend;
+			if (typeof typed.protocol !== "number" || typed.protocol !== 1) {
+				this.options.log(
+					`pi host hello ignored from ${backend?.command ?? "?"}: unsupported protocol ${String(typed.protocol ?? "?")}`,
+				);
+				return;
+			}
+			let declared: string[] = [];
+			if (Array.isArray(typed.capabilities)) {
+				declared = typed.capabilities.filter((value): value is string => typeof value === "string");
+			} else {
+				this.options.log(`pi host hello from ${backend?.command ?? "?"} has no capabilities array; treating as empty`);
+			}
+			if (!backend) return;
+			backend.protocol = typed.protocol;
+			backend.capabilities = helloCapabilities(declared);
+			if (typeof typed.piVersion === "string" && typed.piVersion) {
+				backend.piVersion = typed.piVersion;
+				backend.versionSource = "hello";
+			}
 			this.options.log(
-				`pi host hello: protocol ${target.host.protocol ?? "?"} pi ${target.host.piVersion ?? "?"} [${target.host.capabilities?.join(", ") ?? ""}]`,
+				`pi host hello: protocol ${backend.protocol} pi ${backend.piVersion ?? "?"} [${backend.capabilities.join(", ")}]`,
 			);
+			if (target.info.id) this.emitStatus(target);
 			return;
+		}
 		case "agent_start":
 			// A new run cannot inherit a tool from an aborted turn; a stale start
 			// would otherwise replay as a phantom running card.

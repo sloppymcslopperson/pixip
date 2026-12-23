@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import type { RpcChild } from "./rpc.ts";
-import { type PiBackend } from "./backend.ts";
+import { PRINT_TITLES, hasBackendCapability, type BackendInfo, type PiBackend } from "./backend.ts";
 import { type NameSource } from "./sessionIndex.ts";
 import { nameFromLines } from "./jsonl.ts";
 import { type CommandLayer } from "./commands.ts";
@@ -62,6 +62,10 @@ export interface HubOptions {
 	env?: Record<string, string | undefined>;
 	/** Spawn seam for the RPC host; defaults to the real `pi --mode rpc` child. */
 	backend?: PiBackend;
+	/** Version probe seam; defaults to `<command> --version`. */
+	versionProbe?: import("./backend.ts").VersionProbe;
+	/** Version probe timeout in ms. */
+	versionProbeTimeoutMs?: number;
 	/** How long deleted sessions stay restorable in the trash. Default 60 s. */
 	trashGraceMs?: number;
 	/** Model for automatic session labels (`provider/id`); defaults to the session's model. */
@@ -98,8 +102,10 @@ interface LiveSession {
 	addonUi?: AddonUiCache;
 	/** Unanswered Pi dialogs and direct panels, replayed on reattach. */
 	pendingUi?: Map<string, PendingUiRequest>;
-	/** Consumed `hello` from `pixip-pi-host`; never forwarded as a transcript event. */
-	host?: { protocol?: number; piVersion?: string; capabilities?: string[] };
+	/** Effective backend descriptor for this child. */
+	backend?: BackendInfo;
+	/** Whether a missing print-titles capability has already been logged. */
+	titleCapabilityWarned?: boolean;
 	/** Latest complete `queue_update`, replayed to a late subscriber and on resume. */
 	queue?: import("./wire.ts").QueueState;
 	idleTimer?: NodeJS.Timeout;
@@ -237,15 +243,23 @@ export async function setName(this: any, id: string, name: string, source: NameS
 
 export async function autoLabel(this: any, live: LiveSession, prompt: string, retry = false): Promise<void> {
 	let title = "";
-	try {
-		const model = await this.resolveTitleModel(live);
-		title = normalizeTitle(await this.runTitlePi(live, prompt, model));
-	} catch (error) {
-		const stderr = (error as { stderr?: unknown }).stderr;
-		const detail = typeof stderr === "string" ? stderr.trim().slice(0, 500) : "";
-		this.options.log(
-			`auto title failed for ${live.info.id}: ${(error as Error).message}${detail ? ` (${detail})` : ""}`,
-		);
+	const backend = live.info.backend ?? live.backend;
+	if (!hasBackendCapability(backend, PRINT_TITLES)) {
+		if (!live.titleCapabilityWarned) {
+			live.titleCapabilityWarned = true;
+			this.options.log(`backend ${backend?.command ?? "?"} lacks ${PRINT_TITLES}; using local session labels`);
+		}
+	} else {
+		try {
+			const model = await this.resolveTitleModel(live);
+			title = normalizeTitle(await this.runTitlePi(live, prompt, model));
+		} catch (error) {
+			const stderr = (error as { stderr?: unknown }).stderr;
+			const detail = typeof stderr === "string" ? stderr.trim().slice(0, 500) : "";
+			this.options.log(
+				`auto title failed for ${live.info.id}: ${(error as Error).message}${detail ? ` (${detail})` : ""}`,
+			);
+		}
 	}
 	// The title call shares the provider with the first turn. If it loses that
 	// race, wait for `agent_settled` and try once more before using local words.
@@ -282,26 +296,24 @@ export async function resolveTitleModel(this: any, live: LiveSession): Promise<s
 }
 
 export async function runTitlePi(this: any, live: LiveSession, prompt: string, model?: string): Promise<string> {
-	const host = this.options.piHostBin;
-	const args = host
-		? ["--print", ...(model ? ["--model", model] : []), titlePrompt(prompt)]
-		: [
-				"--print",
-				"--no-session",
-				"--no-tools",
-				"--no-extensions",
-				"--no-skills",
-				"--no-prompt-templates",
-				"--no-context-files",
-				"--no-mcp",
-				"--thinking",
-				"off",
-				...(model ? ["--model", model] : []),
-				titlePrompt(prompt),
-			];
+	const command = (live.info.backend ?? live.backend)?.command ?? this.options.piHostBin ?? this.options.piBin;
+	const args = [
+		"--print",
+		"--no-session",
+		"--no-tools",
+		"--no-extensions",
+		"--no-skills",
+		"--no-prompt-templates",
+		"--no-context-files",
+		"--no-mcp",
+		"--thinking",
+		"off",
+		...(model ? ["--model", model] : []),
+		titlePrompt(prompt),
+	];
 	return await new Promise<string>((resolve, reject) => {
 		const child = execFile(
-			host ?? this.options.piBin,
+			command,
 			args,
 			{
 				cwd: live.info.cwd,

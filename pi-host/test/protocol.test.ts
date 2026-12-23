@@ -224,7 +224,7 @@ test("start emits hello first and binds RPC extensions", async () => {
 		type: "hello",
 		protocol: 1,
 		piVersion: "1.5.2-test",
-		capabilities: ["reload"],
+		capabilities: ["reload", "print-titles"],
 	});
 	assert.equal(runtime.session.bindings?.mode, "rpc");
 	assert.equal(typeof runtime.session.listener, "function");

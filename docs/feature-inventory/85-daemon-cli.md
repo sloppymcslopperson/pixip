@@ -70,7 +70,7 @@ Bare `pixip` and `pixip run` serve in the foreground. The process stays attached
 
 The gate refuses while any live session is not `idle`/`stopped`/`error`, has a pending UI request, is running bash, or has an unsettled turn. A refusal names every blocker and changes nothing; `/reload` never forces. The browser may offer a pause/resume opt-in; the CLI reports the refusal.
 
-A successful reload imports the next code generation first and fails closed, then swaps the hub prototype and server implementation. The listener, sockets and live children stay up. It re-reads assets and policy, rotates the browser nonce, sends `reload` to every host child and respawns system-pi children through the current host configuration. Child failures are per session and do not roll back code or assets. Changes to `bin/pixip.ts`, serve flags, `HubOptions` or the environment require a restart rather than being half-applied.
+A successful reload imports the next code generation first and fails closed, then swaps the hub prototype and server implementation. The listener, sockets and live children stay up. It re-reads assets and policy, rotates the browser nonce, sends `reload` to every child that declares the capability and respawns the rest from JSONL through the current spawn configuration. Child failures are per session and do not roll back code or assets. Changes to `bin/pixip.ts`, serve flags, `HubOptions` or the environment require a restart rather than being half-applied.
 
 ## Restart and session survival
 
@@ -92,9 +92,9 @@ A session idle for `--idle-ms` (default 15 minutes, `0` disables) has its Pi chi
 
 The default is the embedded `pixip-pi-host` package. `PIXIP_PI_HOST` overrides the executable; the path must exist, and a missing package or bin fails with an install hint, never a global `pi` fallback.
 
-The legacy backend is the explicit `--use-system-pi` opt-in and requires `--pi` or `PIXIP_PI`. Either without `--use-system-pi` is an error, and `--use-system-pi` with neither is an error, so the choice is deliberate. An explicit flag wins over the environment unless the flag is the literal default `pi`. The system path logs that embedded-host reload support is unavailable; direct extension panels still work through `PIXIP_SESSION_TOKEN`/`POST /api/extension/ui`. `PIXIP_PI_HOST` is recorded in the state file so a restart reproduces the host choice.
+The legacy backend is the explicit `--use-system-pi` opt-in and requires `--pi` or `PIXIP_PI`. Either without `--use-system-pi` is an error, and `--use-system-pi` with neither is an error, so the executable choice is deliberate. An explicit flag wins over the environment unless the flag is the literal default `pi`. `PIXIP_PI_HOST` is recorded in the state file so a restart reproduces the host choice. These flags are spawn hints: features are chosen from the child's effective capability list (`rpc-v1`, `hello`, `reload`, `print-titles`), with `hello` optional, a baseline of `rpc-v1` + `print-titles` for no-hello children and an asynchronous cached `--version` probe reported as `SessionInfo.backend`. Direct extension panels still work through `PIXIP_SESSION_TOKEN`/`POST /api/extension/ui`.
 
-Both backends speak the same Pi RPC; hub state, wire frames and browser protocol do not change with the choice. Reload keeps it: host children answer `reload`, system-pi children are respawned through the current host configuration.
+Both backends speak the same Pi RPC; hub state, wire frames and browser protocol do not change with the choice. Reload keeps the executable hint but chooses the mechanism by capability: children declaring `reload` answer the in-place `reload` command, while children without it are respawned through the current spawn configuration.
 
 ## Bind address, auth posture and tokens
 

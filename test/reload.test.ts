@@ -228,8 +228,10 @@ describe("daemon-wide /reload", () => {
 			const report = await server.reload();
 			assert.equal(report.ok, true);
 			assert.equal(report.children[0]?.migrated, true);
-			const backend = (hub as unknown as { live: Map<string, { backend?: string }> }).live.get(file.id)?.backend;
-			assert.equal(backend, "host");
+			const backend = (hub as unknown as { live: Map<string, { info: { backend?: { kind?: string } } }> }).live.get(
+				file.id,
+			)?.info.backend;
+			assert.equal(backend?.kind, "pi-host");
 		} finally {
 			await server.close();
 			await hub.shutdown();

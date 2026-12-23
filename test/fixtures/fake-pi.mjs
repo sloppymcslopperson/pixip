@@ -15,6 +15,21 @@ const option = (name) => {
 	return at >= 0 ? argv[at + 1] : undefined;
 };
 
+// Cheap version probe (`pi --version`): tests can set, fail or delay it.
+if (argv[0] === "--version") {
+	if (env.FAKE_PI_LOG) {
+		appendFileSync(env.FAKE_PI_LOG, `${JSON.stringify({ type: "version_probe", args: argv })}\n`);
+	}
+	const delay = Number(env.FAKE_PI_VERSION_DELAY_MS ?? 0);
+	if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+	if (env.FAKE_PI_VERSION_FAIL === "1") {
+		process.stderr.write("version unavailable\n");
+		process.exit(1);
+	}
+	process.stdout.write(`${env.FAKE_PI_VERSION ?? "1.11.0"}\n`);
+	process.exit(0);
+}
+
 // One-shot print mode: the title summarizer calls `pi --print` and must not
 // touch the session store. Tests can set the reply, fail it, or delay it.
 if (argv.includes("--print") || argv.includes("-p")) {

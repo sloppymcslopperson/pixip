@@ -1,5 +1,6 @@
 ---
 project: pixip
+grilled: true
 ---
 
 Define pixip's Pi backend contract as RPC v1 plus optional declared capabilities, so stock Pi, Pi-Bolt, and `pixip-pi-host` are all first-class children instead of a `host | system` binary split. Make `hello` optional, derive baseline capabilities and a Pi version with a cheap probe, gate host extras such as in-place `reload` on capabilities, and report backend/version/capabilities in session diagnostics.
@@ -44,3 +45,14 @@ Define pixip's Pi backend contract as RPC v1 plus optional declared capabilities
 
 - Inbox report `stock-pi-bolt-blockers` (message `3f7b9c7f-593f-477c-812a-efc2e9fdfc11`), sections 1, 3, and 6.
 - `ARCHITECTURE.md`, `src/hubLive.ts`, `src/hub.ts`, and `packages/pixip-pi-host` / `src/piHost*` as applicable.
+
+### Decisions
+
+- Capability model: flat `string[]` on the effective backend descriptor. `rpc-v1` is always baseline; `hello` marks a consumed hello handshake; extras `reload` and `print-titles` are hub-consumed capabilities. Unknown declared hello capabilities are preserved and reported.
+- No-hello baseline: children that send no `hello` receive `rpc-v1` + `print-titles`, so stock Pi and Pi-Bolt keep one-shot title calls; in-place `reload` requires the declared `reload` capability. A child that sends `hello` is authoritative for declared extras; `pixip-pi-host` advertises `["reload", "print-titles"]`.
+- Backend identity: spawn hint `kind` (`pi-host` | `rpc`) plus resolved `command` path, with `hello` protocol when present; no binary-name or brand guessing.
+- Diagnostics: nested `backend` object on `SessionInfo` carrying kind, command, optional protocol/piVersion/version source and effective capabilities, flowing through existing status/snapshot/opened, `/api/sessions`, and CLI session output; no new wire frame or version bump.
+- Version probe: run `<command> --version` asynchronously after attach only when no hello version is known, with a short timeout; cache success/failure per command path for the daemon lifetime; hello version wins; failure leaves version unknown, keeps baseline capabilities, and logs once. Never blocks cold attach.
+- Spawn flags: keep `--use-system-pi`, `--pi`/`PIXIP_PI`, and `PIXIP_PI_HOST` as executable-selection spawn hints only; no semantic host/system branch in feature decisions.
+- Mismatch behavior: missing `reload` uses the existing respawn-from-JSONL path and reports it; missing `print-titles` skips the model call and uses local `fallbackTitle`; malformed/unsupported `hello` logs a warning and keeps the RPC baseline. No hard failure or blocking UI card.
+- Title invocation: all backends with `print-titles` use the same isolated one-shot flags (`--print --no-session --no-tools --no-extensions ...`); the host print parser already accepts them.

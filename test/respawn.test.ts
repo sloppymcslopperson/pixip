@@ -18,7 +18,8 @@ after(async () => {
 });
 
 function backendOf(hub: Hub, id: string): string | undefined {
-	return (hub as unknown as { live: Map<string, { backend?: string }> }).live.get(id)?.backend;
+	const live = (hub as unknown as { live: Map<string, { info: { backend?: { kind?: string } } }> }).live.get(id);
+	return live?.info.backend?.kind;
 }
 
 function setOption(hub: Hub, key: string, value: unknown): void {
@@ -36,7 +37,7 @@ describe("respawnSession", () => {
 		try {
 			const before = await hub.attach(file.id);
 			assert.equal(before.id, file.id);
-			assert.equal(backendOf(hub, file.id), "system");
+			assert.equal(backendOf(hub, file.id), "rpc");
 			const logicalId = before.logicalId;
 			const sessionFileBefore = before.sessionFile;
 
@@ -54,7 +55,7 @@ describe("respawnSession", () => {
 			assert.equal(after.id, file.id);
 			assert.equal(after.logicalId, logicalId);
 			assert.equal(after.sessionFile, sessionFileBefore);
-			assert.equal(backendOf(hub, file.id), "host");
+			assert.equal(backendOf(hub, file.id), "pi-host");
 			assert.equal((await hub.list()).filter((info) => info.id === file.id).length, 1);
 
 			// The subscriber moved to the replacement child.
@@ -82,7 +83,7 @@ describe("respawnSession", () => {
 			const before = await spawnCount(paths);
 			await assert.rejects(hub.respawnSession(file.id), /respawn requires idle/);
 			assert.equal(await spawnCount(paths), before);
-			assert.equal(backendOf(hub, file.id), "system");
+			assert.equal(backendOf(hub, file.id), "rpc");
 		} finally {
 			await hub.shutdown();
 		}
@@ -96,7 +97,7 @@ describe("respawnSession", () => {
 			await hub.attach(file.id);
 			setOption(hub, "piHostBin", `${paths.dir}/missing-host`);
 			await assert.rejects(hub.respawnSession(file.id), /ENOENT|spawn/i);
-			assert.equal(backendOf(hub, file.id), "system");
+			assert.equal(backendOf(hub, file.id), "rpc");
 
 			// The previous system child still answers, so it was not closed early.
 			const models = await hub.models(file.id);

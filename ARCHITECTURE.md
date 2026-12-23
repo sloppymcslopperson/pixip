@@ -299,12 +299,57 @@ It is the default: the hub spawns the host for new and reattached sessions.
 `PIXIP_PI_HOST` overrides the host executable; unset resolves the installed
 workspace package, and there is no silent fallback to a global `pi`. The legacy
 `pi --mode rpc` backend is the explicit `--use-system-pi` opt-in, which requires
-a Pi executable from `--pi` or `PIXIP_PI`. `hello` is consumed by the hub for
-diagnostics and never forwarded as a transcript event; extension panels reach
-the hub through the direct channel described above, not a host RPC method, and
-join `select`/`confirm`/`input`/`editor` in the pending-UI cache and replay path.
-Automatic titles use the host's `--print` one-shot mode when the host backend is
-active. The hub remains the only process that owns the browser protocol.
+a Pi executable from `--pi` or `PIXIP_PI`. Those flags are spawn hints only:
+they select the executable and arguments, not which features the hub uses.
+
+### Backend contract and capabilities
+
+Every Pi-speaking child — stock Pi, Pi-Bolt, and `pixip-pi-host` — is a
+first-class RPC v1 backend. Its effective contract is a flat capability list
+plus a Pi version, recorded as `SessionInfo.backend`:
+
+```json
+{
+  "kind": "pi-host",
+  "command": "/path/to/pixip-pi-host",
+  "protocol": 1,
+  "piVersion": "1.11.0",
+  "versionSource": "hello",
+  "capabilities": ["rpc-v1", "hello", "reload", "print-titles"]
+}
+```
+
+`kind` is the spawn hint (`pi-host` or `rpc`); `command` is the resolved
+executable path. The hub never guesses a brand from the binary name.
+`hello` is optional. A valid `hello` (`protocol: 1`) is consumed for
+`protocol`, `piVersion`, and declared extras and is never forwarded as a
+transcript event; malformed or unsupported hello records log a warning and
+leave the baseline intact. Unknown declared capabilities are preserved in the
+list for diagnostics.
+
+| capability     | source                                 | meaning / hub use                                                                                                  | without it                                                                 |
+| -------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| `rpc-v1`       | always baseline                        | Pi RPC v1 framing and command surface                                                                              | not a usable child                                                        |
+| `print-titles` | no-hello baseline, or hello-declared   | one-shot `<command> --print --no-session --no-tools --no-extensions ...` is available for automatic session labels | skip the model title call, log once and use local `fallbackTitle`          |
+| `hello`        | added when a valid `hello` is consumed | handshake presence for diagnostics; the record itself stays off the event path                                     | baseline contract only                                                     |
+| `reload`       | hello-declared only                    | child accepts the hub's in-place `{"type":"reload"}` command                                                       | `/reload` respawns the child from its JSONL through the current spawn hints |
+
+A child with no `hello` gets `rpc-v1` + `print-titles` (stock Pi and Pi-Bolt
+keep model-generated titles); `reload` is never assumed. A child that sends a
+valid `hello` is authoritative for its declared extras, so `pixip-pi-host`
+advertises `["reload", "print-titles"]`. Extension panels still arrive through
+the direct channel described above, not a host RPC method, and join
+`select`/`confirm`/`input`/`editor` in the pending-UI cache and replay path.
+
+The Pi version comes from `hello` when present. Otherwise a cheap `<command>
+--version` probe runs asynchronously after attach with a 1 s timeout, cached per
+command path for the daemon lifetime (success and failure); it never blocks
+cold attach, and failure logs once while leaving the version unknown and the
+baseline capabilities intact. A later hello version wins. Session diagnostics
+ride the existing `SessionInfo` on status/snapshot/opened, `/api/sessions`,
+worktree session listings and reload responses; the field is additive so
+`WIRE_VERSION` stays 1. The hub remains the only process that owns the browser
+protocol.
 
 Every Pi-speaking child is spawned through `src/spawnEnv.ts`: it copies the
 inherited environment, drops `PI_SESSION_ID` and `PI_SESSION_FILE` (which
@@ -920,12 +965,14 @@ claiming a planned restart.
 
 ### Backend and port boundary
 
-The default child is `pixip-pi-host`; `--use-system-pi` selects the legacy
-`pi --mode rpc` child and requires an explicit `--pi`/`PIXIP_PI`. `/reload` and
-`/pixup-restart` keep that choice: host children answer the `reload` command,
-system-pi children are respawned through the daemon's current host configuration,
-and `PIXIP_PI_HOST` is recorded in the state file so a restart reproduces it.
-There is no silent fallback to a global `pi`.
+The default child is `pixip-pi-host`; `--use-system-pi` selects a Pi CLI
+`pi --mode rpc` child and requires an explicit `--pi`/`PIXIP_PI`.
+`PIXIP_PI_HOST` and those flags are spawn hints recorded so a restart
+reproduces the executable choice; there is no silent fallback to a global `pi`.
+`/reload` and `/pixup-restart` keep the executable choice, while the reload
+mechanism is capability-driven: children declaring `reload` answer the in-place
+command, and children without it are respawned from JSONL through the daemon's
+current spawn configuration.
 
 Reload is a Node affordance, not a protocol requirement. A Rust port may
 implement the same user-visible contract as a supervised restart; the wire
@@ -1246,7 +1293,7 @@ protocol path is still one obvious place to start:
 
 | module                                                                      | owns                                                                                                                                   |
 | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/backend.ts`                                                            | the spawn seam; the hub defaults to `pixip-pi-host` and `--use-system-pi` selects the `pi --mode rpc` child without changing hub state |
+| `src/backend.ts`                                                            | spawn seam plus the backend capability/identity model, hello capability rules, and the cached `--version` probe; spawn hints never decide features |
 | `src/directUi.ts`                                                           | direct panel HTTP contract: 1 MiB body cap, explicit errors, opaque result type                                                        |
 | `src/rpc.ts`                                                                | LF framing, response correlation, original-record passthrough                                                                          |
 | `src/hub.ts`                                                                | public `Hub` facade and shared state; one method per operation                                                                         |

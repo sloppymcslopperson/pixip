@@ -37,6 +37,13 @@ node bin/pixip.ts --data-dir ./tmp/dev --use-system-pi --pi /path/to/pi
 PIXIP_PI=/path/to/pi node bin/pixip.ts --data-dir ./tmp/dev --use-system-pi
 ```
 
+Stock Pi, Pi-Bolt and `pixip-pi-host` are all RPC v1 backends with the same
+capability contract: `hello` is optional, no-hello children baseline to
+`rpc-v1` + `print-titles`, and in-place `reload` requires a declared `reload`
+capability (otherwise `/reload` respawns from JSONL). Session diagnostics expose
+each child's backend identity, Pi version and effective capabilities. See
+[ARCHITECTURE.md](ARCHITECTURE.md#backend-contract-and-capabilities).
+
 A missing host executable fails startup with an install hint instead of silently
 falling back. The host embeds the project-local Pi SDK and shares the user's Pi
 agent dir and extension set for now; plugin/config isolation is tracked in

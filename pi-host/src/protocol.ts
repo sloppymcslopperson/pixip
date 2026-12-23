@@ -195,7 +195,7 @@ export class PiHost {
 			type: "hello",
 			protocol: RPC_PROTOCOL_VERSION,
 			piVersion: this.piVersion,
-			capabilities: ["reload"],
+			capabilities: ["reload", "print-titles"],
 		};
 	}
 

@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 import type { RpcChild } from "./rpc.ts";
-import { type PiBackend } from "./backend.ts";
+import { RELOAD, hasBackendCapability, type BackendInfo, type PiBackend } from "./backend.ts";
 import { MAX_UPLOAD_BYTES, normalizeImageAttachments, safeUploadName } from "./attachments.ts";
 import { type NameSource } from "./sessionIndex.ts";
 import {
@@ -72,6 +72,10 @@ export interface HubOptions {
 	env?: Record<string, string | undefined>;
 	/** Spawn seam for the RPC host; defaults to the real `pi --mode rpc` child. */
 	backend?: PiBackend;
+	/** Version probe seam; defaults to `<command> --version`. */
+	versionProbe?: import("./backend.ts").VersionProbe;
+	/** Version probe timeout in ms. */
+	versionProbeTimeoutMs?: number;
 	/** How long deleted sessions stay restorable in the trash. Default 60 s. */
 	trashGraceMs?: number;
 	/** Model for automatic session labels (`provider/id`); defaults to the session's model. */
@@ -106,8 +110,10 @@ interface LiveSession {
 	addonUi?: AddonUiCache;
 	/** Unanswered Pi dialogs and direct panels, replayed on reattach. */
 	pendingUi?: Map<string, PendingUiRequest>;
-	/** Consumed `hello` from `pixip-pi-host`; never forwarded as a transcript event. */
-	host?: { protocol?: number; piVersion?: string; capabilities?: string[] };
+	/** Effective backend descriptor for this child. */
+	backend?: BackendInfo;
+	/** Whether a missing print-titles capability has already been logged. */
+	titleCapabilityWarned?: boolean;
 	/** Latest complete `queue_update`, replayed to a late subscriber and on resume. */
 	queue?: import("./wire.ts").QueueState;
 	idleTimer?: NodeJS.Timeout;
@@ -608,10 +614,10 @@ export function restartBlockers(this: any): ReloadBlocker[] {
 }
 
 /**
- * Reload every live child after the assets/policy have been swapped. A
- * system-pi child is respawned into the current host configuration; host
- * children answer the new `reload` command. Failures are per-child and do not
- * stop the remaining sessions.
+ * Reload every live child after the assets/policy have been swapped. Children
+ * without the `reload` capability are respawned from JSONL; children that
+ * declare it answer the in-place `reload` command. Failures are per-child and
+ * do not stop the remaining sessions.
  */
 export async function reloadChildren(this: any): Promise<ReloadChildResult[]> {
 	const results: ReloadChildResult[] = [];
@@ -620,8 +626,7 @@ export async function reloadChildren(this: any): Promise<ReloadChildResult[]> {
 		const id = live.info.id as string;
 		const name = live.info.name as string | undefined;
 		try {
-			const backend = live.backend ?? (this.options.piHostBin ? "host" : "system");
-			if (backend === "system") {
+			if (!hasBackendCapability(live.info.backend ?? live.backend, RELOAD)) {
 				await this.respawnSession(id);
 				results.push({ id, ...(name ? { name } : {}), ok: true, migrated: true });
 				continue;

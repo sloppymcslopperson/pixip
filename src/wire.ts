@@ -7,6 +7,7 @@
  * to `serde_json::value::RawValue` in Rust without a translation layer.
  */
 
+import type { BackendInfo } from "./backend.ts";
 import type { InboxSummary } from "./inbox.ts";
 import type { ReloadBlocker } from "./reload.ts";
 
@@ -93,6 +94,8 @@ export interface SessionInfo {
 	thinkingLevel?: string;
 	messageCount?: number;
 	sessionFile?: string;
+	/** Live child backend identity, effective Pi version and capabilities. */
+	backend?: BackendInfo;
 	/** Current git branch (or detached short SHA) for the dashboard chip. */
 	branch?: string;
 	/** Main repository root for any git session, including main-repo and worktrees. */

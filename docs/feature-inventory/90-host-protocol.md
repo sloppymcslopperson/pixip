@@ -60,8 +60,8 @@ Spawn arguments match the Pi CLI for the flags pixip uses: `--mode rpc` (accepte
 
 The host adds two things to stock Pi RPC:
 
-- **`hello`** — the first stdout record: `{type:"hello", protocol:1, piVersion, capabilities:["reload"]}`. The hub consumes it for diagnostics and never forwards it as a transcript event.
-- **`reload`** — the `{"type":"reload"}` command that calls `session.reload()` in place; system-pi children are respawned instead.
+- **`hello`** — the first stdout record: `{type:"hello", protocol:1, piVersion, capabilities:["reload","print-titles"]}`. The hub consumes it for diagnostics/capabilities and never forwards it as a transcript event; stock Pi/Pi-Bolt without hello fall back to the `rpc-v1` + `print-titles` baseline.
+- **`reload`** — the `{"type":"reload"}` command that calls `session.reload()` in place, gated on the declared `reload` capability; children without it are respawned from JSONL instead.
 
 Extension panels do not use a host RPC method. They use the direct extension-to-hub channel (`POST /api/extension/ui` with the per-child token), which produces a synthetic `panel` pending-UI frame and joins `select`/`confirm`/`input`/`editor` in the same cache and replay path on both backends.
 

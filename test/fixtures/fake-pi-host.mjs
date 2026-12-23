@@ -25,6 +25,21 @@ const ok = (id, command, data) =>
 		...(data === undefined ? {} : { data }),
 	});
 
+// Cheap version probe (`pixip-pi-host --version`), used only when hello is absent.
+if (argv[0] === "--version") {
+	if (env.FAKE_HOST_LOG) {
+		appendFileSync(env.FAKE_HOST_LOG, `${JSON.stringify({ type: "version_probe", args: argv })}\n`);
+	}
+	const delay = Number(env.FAKE_HOST_VERSION_DELAY_MS ?? 0);
+	if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+	if (env.FAKE_HOST_VERSION_FAIL === "1") {
+		process.stderr.write("version unavailable\n");
+		process.exit(1);
+	}
+	process.stdout.write(`${env.FAKE_HOST_VERSION ?? "9.9.9"}\n`);
+	process.exit(0);
+}
+
 // One-shot print path, used for automatic titles.
 if (argv[0] === "--print" || argv[0] === "-p") {
 	const modelAt = argv.indexOf("--model");
@@ -57,12 +72,17 @@ const models = [{ id: "fake-model", provider: "fake", contextWindow: 100_000, re
 const entries = JSON.parse(env.FAKE_HOST_ENTRIES ?? "[]");
 const onPrompt = JSON.parse(env.FAKE_HOST_ON_PROMPT ?? "[]");
 
-send({
-	type: "hello",
-	protocol: 1,
-	piVersion: "fake-host",
-	capabilities: ["reload"],
-});
+if (env.FAKE_HOST_NO_HELLO !== "1") {
+	const protocol = Number(env.FAKE_HOST_HELLO_PROTOCOL ?? 1);
+	const capabilities =
+		env.FAKE_HOST_CAPABILITIES !== undefined ? JSON.parse(env.FAKE_HOST_CAPABILITIES) : ["reload", "print-titles"];
+	send({
+		type: "hello",
+		protocol,
+		piVersion: env.FAKE_HOST_PI_VERSION ?? "fake-host",
+		capabilities,
+	});
+}
 
 function handle(line) {
 	let command;

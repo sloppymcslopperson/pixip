@@ -224,8 +224,12 @@ describe("pixip-pi-host backend", () => {
 			await waitFor(async () => (await spawns(paths)).some((record) => record["type"] === "title"));
 			const title = (await spawns(paths)).find((record) => record["type"] === "title");
 			const args = title?.["args"] as string[];
-			assert.equal(args.length, 4);
-			assert.deepEqual(args.slice(0, 3), ["--print", "--model", "fake/fake-model"]);
+			assert.equal(args[0], "--print");
+			assert.ok(args.includes("--no-session"));
+			assert.ok(args.includes("--no-extensions"));
+			assert.ok(args.includes("--thinking"));
+			assert.ok(args.includes("--model"));
+			assert.ok(args.includes("fake/fake-model"));
 			assert.equal(title?.["model"], "fake/fake-model");
 			await waitFor(async () =>
 				(await hub.list()).some((info) => info.id === id && info.name === "Host session label"),

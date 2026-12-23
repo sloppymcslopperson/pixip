@@ -308,11 +308,11 @@ describe("backend selection", { concurrency: 3 }, () => {
 		await stopDaemon(dir);
 	});
 
-	it("logs a warning for the system backend", async () => {
+	it("does not warn that the system backend lacks host features", async () => {
 		const dir = await tempRoot("pixip-backend-");
 		await daemon(dir);
 		const logs = await readLogTail(dir, 20);
-		assert.match(logs, /warning: using system pi at/);
+		assert.doesNotMatch(logs, /using system pi at/);
 		await stopDaemon(dir);
 	});
 
