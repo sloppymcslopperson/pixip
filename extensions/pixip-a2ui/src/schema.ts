@@ -253,4 +253,30 @@ export const A2UI_SHOW_PARAMS = Type.Union([TreeSurface, FlatSurface], {
 		'Typed A2UI v1.0 Basic-catalog surface. Use format "tree" with root for nested nodes, or format "a2ui" with a flat components array. Maximum 200 components, tree depth 20, and 256 KiB serialized surface payload.',
 });
 
+const DisplaySurfaceId = Type.String({
+	minLength: 1,
+	description: "Non-empty unique display surface id (max 128 characters).",
+});
+
+const DisplayShowUpdateBase = Type.Object({
+	operation: Type.Union([Type.Literal("show"), Type.Literal("update")], {
+		description:
+			'"show" creates or replaces and activates a surface; "update" fully replaces an existing surface (missing id is an error).',
+	}),
+	surfaceId: DisplaySurfaceId,
+});
+
+const DisplayDelete = Type.Object({
+	operation: Type.Literal("delete"),
+	surfaceId: DisplaySurfaceId,
+});
+
+export const A2UI_DISPLAY_PARAMS = Type.Union(
+	[Type.Intersect([DisplayShowUpdateBase, A2UI_SHOW_PARAMS]), DisplayDelete],
+	{
+		description:
+			"Non-blocking A2UI display surface operation by surfaceId. show/update take the same typed surface fields as a2ui_show; delete removes a surface (missing id is an idempotent success). Maximum 200 components, depth 20, 256 KiB payload, and 16 display surfaces per session.",
+	},
+);
+
 export { Binding, DynamicString };

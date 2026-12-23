@@ -1,24 +1,41 @@
 # pixip-a2ui
 
-An `a2ui_show` tool for Pi that renders a **typed A2UI v1.0 Basic-catalog
-surface** in pixip's inline panel through the shared `pixip-panel` client. The
-tool blocks until the user triggers a Button action, cancels, or dismisses the
-panel, then returns the action context as its tool result.
+Two Pi tools that render **typed A2UI v1.0 Basic-catalog surfaces** in pixip's
+inline panel through the shared `pixip-panel` client:
+
+- **`a2ui_show`** (blocking): shows one surface and blocks until the user
+  triggers a Button action, cancels, or dismisses the panel, then returns the
+  action context as its tool result. `a2ui_show` surfaces are **live-only**: they
+  are not written to session history and are not replayed after they are answered.
+- **`a2ui_display`** (non-blocking): shows, updates, or deletes a display
+  surface by `surfaceId` and returns immediately after the hub accepts it. The
+  surface stays visible while the agent keeps working, is persisted per session,
+  and replays on attach. Button actions on a display surface arrive later as a
+  normal prompt (when idle) or steer message (when busy), not as the
+  tool result.
 
 Use `questionnaire` for structured question sets (choice/text questions with
-built-in answer normalization). Use `a2ui_show` when the task needs a custom
-interactive surface: a specific layout, multiple actions, typed inputs and
-actions with custom context bindings. Surfaces are **live-only**: they are not
-written to session history and are not replayed after they are answered.
+built-in answer normalization). Use `a2ui_show` when the next step needs a
+custom interactive surface's action in the same tool call (a blocking
+confirmation or choice). Use `a2ui_display` for a custom surface that should
+stay visible while work continues (status, draft, progress, dashboard).
 
 ## Registration and availability
 
-The extension registers `a2ui_show` on `session_start` only when
-`hasPanelTransport(ctx)` is true from the shared panel client (injected channel,
-direct pixip endpoint via `PIXIP_DAEMON_URL` + `PIXIP_SESSION_TOKEN`, or legacy
-`ctx.ui.panel`). Plain TUI/ACP hosts without a panel transport do not get a
-dead tool. If a transport disappears after registration, execution returns a
-clear unavailable tool error.
+The extension registers each tool on `session_start` only when its transport
+exists:
+
+- `a2ui_show` is registered when `hasPanelTransport(ctx)` is true (injected
+  channel, direct pixip endpoint via `PIXIP_DAEMON_URL` +
+  `PIXIP_SESSION_TOKEN`, or legacy `ctx.ui.panel`).
+- `a2ui_display` is registered when `hasSurfaceTransport()` is true (injected
+  surface channel or direct pixip endpoint via `PIXIP_DAEMON_URL` +
+  `PIXIP_SESSION_TOKEN`). There is no legacy `ctx.ui.panel` fallback for
+  display surfaces.
+
+Plain TUI/ACP hosts without a transport do not get a dead tool. If a transport
+disappears after registration, execution returns a clear unavailable tool
+error.
 
 ## Input
 
@@ -161,6 +178,86 @@ Clear `isError: true` tool results are returned for validation failures,
 unavailable hosts, transport failures, user cancellation (including an action
 named `cancel`), and a panel that closes without an answer. A tool abort is
 reported as an abort error, not a dismissal.
+
+## `a2ui_display`
+
+`a2ui_display` manages one non-blocking display surface per `surfaceId`. Every
+call requires a non-empty `surfaceId` (max 128 characters, no control
+characters). Show and update accept the same `format`, `title`, `dataModel`,
+`root`/`components` surface fields as `a2ui_show` and reuse the same compiler
+and validation.
+
+| `operation` | Behavior                                                                               |
+| ----------- | -------------------------------------------------------------------------------------- |
+| `"show"`    | Create or replace the surface and make it the active tab.                              |
+| `"update"`  | Fully replace an existing surface; a missing id is an error (use `show` to create it). |
+| `"delete"`  | Remove the surface; deleting a missing id is an idempotent success.                    |
+
+The call returns as soon as the hub accepts the operation; it never waits for a
+user action. On success:
+
+- `content[0].text`: `{"ok":true,"operation":"show","surfaceId":"deploy"}`
+- `details`: `{ ok: true, operation, surfaceId }`
+
+Errors are normal `isError: true` tool results for validation failures,
+unavailable hosts, transport failures (including an update on a missing
+surface), and aborts.
+
+### Display examples
+
+Show a status surface:
+
+```json
+{
+	"operation": "show",
+	"surfaceId": "deploy",
+	"format": "tree",
+	"title": "Deploy",
+	"dataModel": { "env": "staging" },
+	"root": {
+		"component": "Column",
+		"children": [
+			{ "component": "Text", "text": { "path": "/env" } },
+			{
+				"component": "Button",
+				"child": { "component": "Text", "text": "Approve" },
+				"action": { "name": "approve", "context": { "env": { "path": "/env" } } }
+			}
+		]
+	}
+}
+```
+
+Replace it (full replacement, same `surfaceId`):
+
+```json
+{
+	"operation": "update",
+	"surfaceId": "deploy",
+	"format": "a2ui",
+	"title": "Deploy (done)",
+	"components": [{ "id": "root", "component": "Text", "text": "Environment staging is live" }]
+}
+```
+
+Delete it (missing ids succeed):
+
+```json
+{ "operation": "delete", "surfaceId": "deploy" }
+```
+
+### Display actions and limits
+
+- Clicking a Button on a display surface does **not** resolve the `a2ui_display`
+  call. The hub delivers the action to the agent as a prompt when idle or a
+  steer message when busy, using the existing display-action path.
+- Display surfaces are persisted per session and replayed when the client
+  attaches. The hub keeps up to **16** display surfaces per session; showing a
+  new id when 16 already exist fails with HTTP 409.
+- The same surface limits apply as `a2ui_show`: **200 components**, depth **20**,
+  and **256 KiB** serialized payload.
+- When no non-blocking surface transport exists (for example a host that only
+  provides legacy `ctx.ui.panel`), use `a2ui_show` or `questionnaire` instead.
 
 ## Install
 

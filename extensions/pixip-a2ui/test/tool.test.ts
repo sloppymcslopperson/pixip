@@ -211,7 +211,7 @@ describe("a2ui_show registration", () => {
 			process.env["PIXIP_DAEMON_URL"] = "http://127.0.0.1:8137/";
 			process.env["PIXIP_SESSION_TOKEN"] = "token";
 			start({ type: "session_start" }, { ui: {}, mode: "rpc" });
-			assert.equal(tools.length, 1);
+			assert.equal(tools.length, 2);
 			const tool = tools[0] as Record<string, unknown>;
 			assert.equal(tool["name"], A2UI_TOOL_NAME);
 			assert.match(String(tool["promptSnippet"] ?? ""), /A2UI/);
@@ -221,7 +221,7 @@ describe("a2ui_show registration", () => {
 			assert.ok((tool["description"] as string).includes("256 KiB"));
 
 			start({ type: "session_start" }, { ui: {}, mode: "rpc" });
-			assert.equal(tools.length, 1, "session_start does not double-register");
+			assert.equal(tools.length, 2, "session_start does not double-register");
 		} finally {
 			if (originalUrl === undefined) delete process.env["PIXIP_DAEMON_URL"];
 			else process.env["PIXIP_DAEMON_URL"] = originalUrl;
