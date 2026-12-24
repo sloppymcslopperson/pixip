@@ -89,6 +89,16 @@ export async function readFromEnd(
 /** Internal map key while a child is booting and has no Pi id yet. */
 export const SYMBOL_PENDING = "\u0000pending";
 
+/** Unique live-map key for one in-progress spawn, so overlapping spawns never clobber each other. */
+export function pendingKey(token: string): string {
+	return `${SYMBOL_PENDING}:${token}`;
+}
+
+/** True for the legacy single pending sentinel or any per-child pending key. */
+export function isPendingKey(id: string): boolean {
+	return id.startsWith(SYMBOL_PENDING);
+}
+
 /**
  * Coverage key for a live record: the message identity Pi also stores on the
  * entry. Streaming updates belong to the assistant message that last started or

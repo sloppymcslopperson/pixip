@@ -19,7 +19,7 @@ import {
 	safeName,
 	storedInfo,
 } from "./sessionIndex.ts";
-import { moveFile, nameFromLines, pathExists, readFromEnd, readHead, uniquePath, SYMBOL_PENDING } from "./jsonl.ts";
+import { moveFile, nameFromLines, pathExists, readFromEnd, readHead, uniquePath, isPendingKey } from "./jsonl.ts";
 import { type CommandLayer } from "./commands.ts";
 import { clearPendingReasks, pendingUiKey, readPendingReasks, recoverablePendingReasks } from "./pendingReask.ts";
 import { removeStoredQueue } from "./queueStore.ts";
@@ -155,7 +155,7 @@ export async function list(this: any): Promise<SessionInfo[]> {
 	// Live sessions first: a just-created session has no JSONL until its first
 	// message, and it must still appear in the list.
 	for (const [id, live] of this.live) {
-		if (id === SYMBOL_PENDING) continue;
+		if (isPendingKey(id)) continue;
 		seen.add(id);
 		infos.push(live.info);
 	}
@@ -515,7 +515,7 @@ export function findLive(this: any, id: string): LiveSession | undefined {
 
 /**
  * Every live child that belongs to one logical session, including a stale entry
- * under an older Pi id and a spawn still parked under `SYMBOL_PENDING`.
+ * under an older Pi id and a spawn still parked under its per-child pending key.
  */
 export function liveChildren(this: any, record: SessionIndexRecord): LiveSession[] {
 	const ids = new Set([record.logicalId, record.piId, ...record.piIds]);

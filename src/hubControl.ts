@@ -19,7 +19,7 @@ import {
 	readFromEnd,
 	transcriptEntries,
 	truncateEntries,
-	SYMBOL_PENDING,
+	isPendingKey,
 	coverageKeys,
 } from "./jsonl.ts";
 import { resolveSessionPolicy, type CommandLayer } from "./commands.ts";
@@ -542,7 +542,7 @@ export async function reload(this: any): Promise<{ sessions: number; policy: num
 	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
 	const updates: Array<{ live: LiveSession; policy: CommandPolicy }> = [];
 	for (const [id, live] of this.live) {
-		if (id === SYMBOL_PENDING) continue;
+		if (isPendingKey(id)) continue;
 		const policy = await resolveSessionPolicy({
 			dataDir,
 			cwd: live.info.cwd,

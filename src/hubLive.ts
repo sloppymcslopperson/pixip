@@ -22,7 +22,7 @@ import {
 	scanModelsConfig,
 } from "./modelsCompat.ts";
 import { type NameSource } from "./sessionIndex.ts";
-import { isBlockingUiMethod, SYMBOL_PENDING, coverageKey, pathExists } from "./jsonl.ts";
+import { isBlockingUiMethod, isPendingKey, pendingKey, coverageKey, pathExists } from "./jsonl.ts";
 import {
 	applyLiveThinkingEvent,
 	createLiveThinking,
@@ -1076,6 +1076,7 @@ export async function spawn(
 	};
 
 	const sessionToken = randomBytes(32).toString("hex");
+	const pendingLiveKey = pendingKey(sessionToken);
 	const proc = (this.options.backend ?? piRpcBackend).create({
 		command,
 		args: [...input.args, ...this.options.extraPiArgs],
@@ -1123,7 +1124,7 @@ export async function spawn(
 		capabilityToken: sessionToken,
 	};
 	// Register before the first command so records that arrive early find it.
-	this.live.set(SYMBOL_PENDING, live);
+	this.live.set(pendingLiveKey, live);
 	this.issueSessionToken(sessionToken, live);
 
 	let state: {
@@ -1140,20 +1141,20 @@ export async function spawn(
 	} catch (error) {
 		// A child that never answered is not a session: drop the pending entry
 		// and close the pipe so a failed create rejects instead of leaking it.
-		this.live.delete(SYMBOL_PENDING);
+		this.live.delete(pendingLiveKey);
 		this.retireSessionToken(sessionToken);
 		await proc.close().catch(() => {});
 		throw error;
 	}
 
 	if (backend.compatibility?.status === "blocked") {
-		this.live.delete(SYMBOL_PENDING);
+		this.live.delete(pendingLiveKey);
 		this.retireSessionToken(sessionToken);
 		await proc.close().catch(() => {});
 		throw new Error(modelsGuardError(backend.compatibility, command, backend.piVersion));
 	}
 	if (!state.sessionId) {
-		this.live.delete(SYMBOL_PENDING);
+		this.live.delete(pendingLiveKey);
 		this.retireSessionToken(sessionToken);
 		await proc.close().catch(() => {});
 		throw new Error("pi did not report a session id");
@@ -1183,13 +1184,13 @@ export async function spawn(
 			log: this.options.log,
 		});
 	} catch (error) {
-		this.live.delete(SYMBOL_PENDING);
+		this.live.delete(pendingLiveKey);
 		this.retireSessionToken(sessionToken);
 		await proc.close();
 		throw error;
 	}
 
-	this.live.delete(SYMBOL_PENDING);
+	this.live.delete(pendingLiveKey);
 	const previous = this.live.get(info.id);
 	if (previous && previous !== live) this.retireSessionToken(previous.capabilityToken);
 	if (previous && !input.keepPrevious) await previous.proc.close();
@@ -1956,8 +1957,10 @@ export function cacheAddonUi(
 }
 
 export function pendingSession(this: any, info: SessionInfo): LiveSession | undefined {
-	const candidate = this.live.get(SYMBOL_PENDING);
-	return candidate && candidate.info === info ? candidate : undefined;
+	for (const [key, candidate] of this.live) {
+		if (isPendingKey(key) && candidate.info === info) return candidate;
+	}
+	return undefined;
 }
 
 export async function footer(this: any, id: string): Promise<FooterData> {
