@@ -6,6 +6,7 @@ import { createDisplayState } from "../displayState.js";
 import { createSessionCache } from "../sessionCache.js";
 import { COLLAPSED_STORAGE_KEY, KEEP_ACTIVE_STORAGE_KEY, parseCollapsed, parseKeepActive } from "../sessionGroups.js";
 import { createLiveActivity, ACTIVITY_MODE_KEY, parseActivityMode } from "../activity.js";
+import { createDrawerState } from "../activityDrawerModel.js";
 import { DEFAULT_PERCENT } from "../transcriptScale.js";
 
 /** Dashboard collapse state from device-local storage; never throws. */
@@ -115,6 +116,7 @@ export const state = {
 		liveActive: false,
 		liveWorking: false,
 		turnSeq: 0,
+		drawer: createDrawerState(),
 	},
 	scale: DEFAULT_PERCENT, // transcript text size, percent (device-local)
 	coarse: window.matchMedia("(pointer: coarse)").matches,

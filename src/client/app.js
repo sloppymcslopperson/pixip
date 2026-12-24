@@ -5,6 +5,7 @@ import { installComposerEditor, insertComposerText, normalizeComposerInput } fro
 import { resize } from "./composerInput.js";
 import { bindScaleButton, readScale, setBarMenu, setScale, softRefresh } from "./controls.js";
 import { installActivityAffordance } from "./activityView.js";
+import { installActivityDrawer } from "./activityDrawer.js";
 import { configureDashboard, showList, showProject } from "./dashboard.js";
 import { configureDashboardList, refreshDashboard } from "./dashboardList.js";
 import { configureDashboardWorktree } from "./dashboardWorktree.js";
@@ -437,5 +438,6 @@ configureNavigation({
 initialInbox();
 installSearch();
 installActivityAffordance();
+installActivityDrawer();
 route();
 void openFixturePanel();

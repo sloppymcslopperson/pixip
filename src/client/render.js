@@ -583,8 +583,9 @@ export function toolBlock(name, summary, output, extraClass, durationMs, callId,
 			: "";
 		return `<section class="tool image-card${extraClass ?? ""}" ${attrs}><div class="tool-head">${head}${timing}</div><div class="msg-images tool-images">${thumb}</div>${text}</section>`;
 	}
-	const open = output ? "" : " empty";
-	return `<details class="tool${extraClass ?? ""}${open}" ${attrs}><summary>${head}${timing}</summary><pre class="tool-out">${output}</pre></details>`;
+	const empty = output ? "" : " empty";
+	const openAttr = options.open === true ? " open" : "";
+	return `<details class="tool${extraClass ?? ""}${empty}" ${attrs}${openAttr}><summary>${head}${timing}</summary><pre class="tool-out">${output}</pre></details>`;
 }
 
 export function relativeTime(ms) {
@@ -722,4 +723,60 @@ export function activityRowHtml(ownerKey, items, options = {}) {
 	const card = options.card ? ` data-activity-card="${escapeHtml(options.card)}"` : "";
 	const live = options.live === true ? ' data-activity-live="1"' : "";
 	return `<div class="${classes.join(" ")}" data-activity-owner="${key}"${anchor}${card}${live}>${inner}</div>`;
+}
+
+/**
+ * One drawer log entry reusing the transcript collapsible components. Every
+ * entry carries its stable activity item id and an optional `load full` button
+ * for truncated snapshot entries.
+ */
+export function activityItemHtml(item, options = {}) {
+	if (!item || typeof item !== "object") return "";
+	const itemId = escapeHtml(item.id ?? "");
+	const open = options.open === true;
+	const truncated = item.resultTruncated === true || (item.truncated === true && !item.resultEntryId);
+	const entryId = item.resultTruncated === true ? item.resultEntryId : (item.resultEntryId ?? item.entryId);
+	const loadFull =
+		truncated && entryId
+			? `<button type="button" class="load-full activity-load-full" data-entry="${escapeHtml(entryId)}">load full</button>`
+			: "";
+	if (item.kind === "thinking") {
+		const box = thinkingBoxHtml(item.text ?? "", { active: item.active === true, open });
+		if (!box) return "";
+		return `<div class="activity-entry thinking-entry" data-activity-item="${itemId}">${box}${loadFull}</div>`;
+	}
+	if (item.kind === "tool") {
+		const running = item.running === true || (item.resultMessage == null && item.resultEntryId == null);
+		const output =
+			item.resultMessage != null || item.output
+				? (item.output ?? "")
+				: item.partialOutput
+					? escapeHtml(item.partialOutput)
+					: "";
+		const card = toolBlock(
+			item.name || item.toolName || "tool",
+			item.summary || "",
+			output,
+			item.error === true ? " error" : "",
+			typeof item.durationMs === "number" ? item.durationMs : null,
+			item.callId ?? "",
+			{ open, running },
+		);
+		return `<div class="activity-entry tool-entry${running ? " running" : ""}" data-activity-item="${itemId}">${card}${loadFull}</div>`;
+	}
+	if (item.kind === "bash") {
+		const message = item.message ?? {};
+		const meta = message.error
+			? `failed: ${message.error}`
+			: message.cancelled
+				? "cancelled"
+				: message.running
+					? "running…"
+					: typeof message.exitCode === "number"
+						? `exit ${message.exitCode}`
+						: "done";
+		const summary = `bash · ${meta}`;
+		return `<div class="activity-entry bash-entry" data-activity-item="${itemId}"><details class="bash-disclosure"${open ? " open" : ""}><summary>${escapeHtml(summary)}</summary>${bashCardHtml(message)}</details>${loadFull}</div>`;
+	}
+	return "";
 }

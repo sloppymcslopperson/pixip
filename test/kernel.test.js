@@ -82,7 +82,8 @@ describe("kernel ui map", () => {
 		assert.deepEqual(ui.searchInput, { selector: "#search-input" });
 		assert.deepEqual(ui.searchResults, { selector: "#search-results" });
 		assert.deepEqual(ui.activityMode, { selector: "#activity-mode" });
-		assert.equal(Object.keys(ui).length, 58);
+		assert.deepEqual(ui.activityDrawer, { selector: "#activity-drawer" });
+		assert.equal(Object.keys(ui).length, 59);
 		assert.equal(selectors.filter((selector) => selector === "#bar").length, 1);
 	});
 });

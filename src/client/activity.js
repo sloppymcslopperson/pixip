@@ -36,6 +36,7 @@ function thinkingItem(entry, block, index) {
 		kind: "thinking",
 		entryId: entry.id,
 		text,
+		truncated: entry.truncated === true,
 	};
 }
 
@@ -53,7 +54,7 @@ function callsFromEntries(entries) {
 	return calls;
 }
 
-function newToolItem(entryId, call, index, name = call?.name) {
+function newToolItem(entryId, call, index, name = call?.name, truncated = false) {
 	const toolName = typeof name === "string" && name ? name : "tool";
 	return {
 		id: toolItemId(entryId, call, index),
@@ -70,6 +71,8 @@ function newToolItem(entryId, call, index, name = call?.name) {
 		error: false,
 		durationMs: null,
 		running: false,
+		truncated: truncated === true,
+		resultTruncated: false,
 	};
 }
 
@@ -89,6 +92,7 @@ function mergeToolResult(item, entry, message, sessionId) {
 	item.output = output;
 	item.partialOutput = "";
 	item.error = message.isError === true;
+	item.resultTruncated = entry?.truncated === true;
 	return item;
 }
 
@@ -173,7 +177,7 @@ export function groupEntries(entries, options = {}) {
 				}
 				const callList = toolCallsOf(content);
 				callList.forEach((call, index) => {
-					const item = newToolItem(entry.id, call, index);
+					const item = newToolItem(entry.id, call, index, call?.name, entry.truncated === true);
 					addPending(item);
 				});
 				continue;
@@ -194,7 +198,13 @@ export function groupEntries(entries, options = {}) {
 					continue;
 				}
 				const call = known?.call ?? { id: callId, name: toolName, arguments: null };
-				const item = newToolItem(known?.entryId ?? entry.id, call, 0, toolName);
+				const item = newToolItem(
+					known?.entryId ?? entry.id,
+					call,
+					0,
+					toolName,
+					known ? false : entry.truncated === true,
+				);
 				mergeToolResult(item, entry, message, sessionId);
 				addPending(item);
 				continue;
@@ -205,6 +215,7 @@ export function groupEntries(entries, options = {}) {
 					kind: "bash",
 					entryId: entry.id,
 					message,
+					truncated: entry.truncated === true,
 				});
 				continue;
 			}

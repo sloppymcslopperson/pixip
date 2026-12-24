@@ -15,6 +15,7 @@ export const ui = {
 	inboxPage: $("#inbox-page"),
 	settings: $("#settings"),
 	activityMode: $("#activity-mode"),
+	activityDrawer: $("#activity-drawer"),
 	searchToggle: $("#search-toggle"),
 	searchPanel: $("#search-panel"),
 	searchInput: $("#search-input"),

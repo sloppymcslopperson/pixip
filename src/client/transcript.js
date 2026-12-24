@@ -12,6 +12,8 @@ import {
 	liveToolStartEvent,
 	liveToolUpdateEvent,
 	placeLiveRow,
+	configureActivityDrawerSeam,
+	notifyEntryUpdated,
 	renderLiveRow,
 	setActivityModel,
 	settleLiveTurn,
@@ -87,6 +89,8 @@ function requestFull(entryId) {
 	pendingFull.add(entryId);
 	send({ t: "entry", id: entryId });
 }
+
+configureActivityDrawerSeam({ requestFull });
 
 function detailsKey(details) {
 	return details.dataset.call || details.className;
@@ -307,6 +311,7 @@ export function applyFullEntry(frame) {
 			button.disabled = false;
 			button.textContent = "load full";
 		}
+		notifyEntryUpdated(null, id);
 		return;
 	}
 	const entry = frame.entry;
@@ -325,6 +330,7 @@ export function applyFullEntry(frame) {
 		if (open.has(`${anchor}|${detailsKey(details)}`)) details.open = true;
 	}
 	ui.log.scrollTop = restoreScrollTop(distance, ui.log.scrollHeight);
+	notifyEntryUpdated(entry);
 }
 
 ui.log.addEventListener("click", (event) => {

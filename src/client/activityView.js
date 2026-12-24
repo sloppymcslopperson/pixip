@@ -25,12 +25,22 @@ const handlers = {
 	update: null, // (ownerKey, owner) => void
 	rekey: null, // (oldKey, newKey, owner) => void
 	liveReset: null, // (ownerKey, owner) => void
+	requestFull: null, // (entryId) => void
+	entryUpdated: null, // (entry, id) => void
 };
 
 export function configureActivityDrawerSeam(next = {}) {
 	for (const key of Object.keys(handlers)) {
 		if (typeof next[key] === "function") handlers[key] = next[key];
 	}
+}
+
+export function requestFullEntry(id) {
+	handlers.requestFull?.(id);
+}
+
+export function notifyEntryUpdated(entry, id) {
+	handlers.entryUpdated?.(entry, id);
 }
 
 export function currentOwner(key) {
@@ -357,12 +367,6 @@ function completeLiveRow(owner, { live = false } = {}) {
 
 function moveSelectionFromLive(newKey, owner) {
 	if (state.activity.selectedKey !== LIVE_OWNER_KEY) return;
-	if ((owner.items?.length ?? 0) === 0) {
-		state.activity.selectedKey = null;
-		syncActivitySelection();
-		handlers.close?.();
-		return;
-	}
 	state.activity.selectedKey = newKey;
 	syncActivitySelection();
 	handlers.rekey?.(LIVE_OWNER_KEY, newKey, owner);
