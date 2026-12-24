@@ -2,6 +2,8 @@
 // JSONL) and renders only snippets. Clicking a result jumps to its transcript
 // block when loaded, or previews the full message without painting the whole
 // history.
+import { focusActivityItem } from "./activityDrawer.js";
+import { hasElidedSearchFields, resolveActivityItem } from "./activity.js";
 import { renderEntry } from "./render.js";
 import { setBarMenu } from "./controls.js";
 import { send } from "./transport.js";
@@ -168,6 +170,19 @@ function previewResult(result) {
 function activateResult(result) {
 	if (!result?.id) return;
 	const node = findEntryNode(result.id);
+	const hit = resolveActivityItem(state.activity.model, result);
+	if (hit) {
+		const elided = hasElidedSearchFields(result);
+		// A mixed answer+thinking hit routes to the drawer; a visible-only hit
+		// jumps to the transcript block as before.
+		if (elided || !node) {
+			const itemId = hit.itemId ?? hit.item?.id;
+			if (focusActivityItem(hit.ownerKey, itemId)) {
+				closeSearch();
+				return;
+			}
+		}
+	}
 	if (node) {
 		jumpToNode(node);
 		return;

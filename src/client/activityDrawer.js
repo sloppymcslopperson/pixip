@@ -12,7 +12,13 @@ import {
 	scrollDrawerState,
 	toggleDrawerItem,
 } from "./activityDrawerModel.js";
-import { clearActivitySelection, configureActivityDrawerSeam, currentOwner, requestFullEntry } from "./activityView.js";
+import {
+	clearActivitySelection,
+	configureActivityDrawerSeam,
+	currentOwner,
+	requestFullEntry,
+	setActivitySelectedFromDrawer,
+} from "./activityView.js";
 import { LIVE_OWNER_KEY } from "./activity.js";
 import { activityItemHtml } from "./render.js";
 import { state } from "./kernel/state.js";
@@ -116,6 +122,33 @@ function handleEntryUpdated(entry, id) {
 
 function closeFromUi() {
 	clearActivitySelection({ notify: true });
+}
+
+/** Search jump: open/switch the drawer on an owner, expand one item and flash it. */
+export function focusActivityItem(ownerKey, itemId) {
+	if (!els) return false;
+	const owner = currentOwner(ownerKey);
+	if (!owner) return false;
+	const items = Array.isArray(owner.items) ? owner.items : [];
+	const targetId = items.some((item) => item.id === itemId) ? itemId : items[0]?.id;
+	if (!targetId) {
+		// An owner with no elided items still has no drawer content to focus.
+		return false;
+	}
+	keepScrollOnce = false;
+	setActivitySelectedFromDrawer(ownerKey);
+	state.activity.drawer = openDrawerState(drawer(), ownerKey, { live: ownerKey === LIVE_OWNER_KEY });
+	state.activity.drawer = toggleDrawerItem(drawer(), targetId, true);
+	syncDrawer();
+	const entry = els.log.querySelector(`[data-activity-item="${CSS.escape(targetId)}"]`);
+	if (!entry) return false;
+	// Expanded details are already open from the state above; scroll the entry in.
+	for (const details of entry.querySelectorAll("details")) details.open = true;
+	entry.scrollIntoView({ block: "center", behavior: state.coarse ? "auto" : "smooth" });
+	els.log.querySelectorAll(".search-hit").forEach((node) => node.classList.remove("search-hit"));
+	entry.classList.add("search-hit");
+	setTimeout(() => entry.classList.remove("search-hit"), 1800);
+	return true;
 }
 
 export function installActivityDrawer() {

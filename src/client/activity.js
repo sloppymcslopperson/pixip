@@ -447,3 +447,106 @@ export function liveOwnerFrom(activity, { key, kind = "assistant", entryId = nul
 	if (timestamp !== undefined) owner.timestamp = timestamp;
 	return owner;
 }
+
+// ---------------------------------------------------------- search jump routing
+
+const ELIDED_FIELD_KINDS = Object.freeze({
+	thinking: "thinking",
+	"tool-call": "tool",
+	"tool-result": "tool",
+	bash: "bash",
+});
+
+function elidedKindsOf(result) {
+	const fields = Array.isArray(result?.fields) ? result.fields : [];
+	const kinds = [];
+	for (const field of fields) {
+		const kind = ELIDED_FIELD_KINDS[field];
+		if (kind && !kinds.includes(kind)) kinds.push(kind);
+	}
+	return kinds;
+}
+
+/** True when a search hit includes elided thinking, tool or bash content. */
+export function hasElidedSearchFields(result) {
+	return elidedKindsOf(result).length > 0;
+}
+
+function collectSearchStrings(value, out, depth = 0) {
+	if (depth > 6 || out.length > 200) return;
+	if (typeof value === "string") {
+		if (value) out.push(value);
+		return;
+	}
+	if (typeof value === "number" || typeof value === "boolean") {
+		out.push(String(value));
+		return;
+	}
+	if (Array.isArray(value)) {
+		for (const item of value) collectSearchStrings(item, out, depth + 1);
+		return;
+	}
+	if (value && typeof value === "object") {
+		for (const item of Object.values(value)) collectSearchStrings(item, out, depth + 1);
+	}
+}
+
+function searchTextOfItem(item) {
+	if (!item || typeof item !== "object") return "";
+	if (item.kind === "thinking") return item.text ?? "";
+	if (item.kind === "tool") {
+		const parts = [item.name ?? ""];
+		const args = [];
+		collectSearchStrings(item.arguments, args);
+		parts.push(...args);
+		if (item.resultMessage?.content !== undefined) parts.push(textOf(item.resultMessage.content));
+		if (item.partialOutput) parts.push(item.partialOutput);
+		return parts.filter(Boolean).join("\n");
+	}
+	if (item.kind === "bash") {
+		const message = item.message ?? {};
+		return [message.command ?? "", textOf(message.output ?? message.content ?? "")].filter(Boolean).join("\n");
+	}
+	return "";
+}
+
+function normalizedSearchText(value) {
+	return String(value ?? "")
+		.replace(/\s+/g, " ")
+		.trim()
+		.toLowerCase();
+}
+
+function snippetCore(text) {
+	return normalizedSearchText(String(text ?? "").replace(/^…|…$/g, ""));
+}
+
+/**
+ * Resolve a server search result to an elided activity owner/item. Returns null
+ * when the hit is not elided or the owning entry is outside the loaded window.
+ */
+export function resolveActivityItem(model, result) {
+	const id = typeof result?.id === "string" ? result.id : "";
+	if (!id || !model?.byEntry) return null;
+	const refs = model.byEntry.get(id);
+	if (!Array.isArray(refs) || refs.length === 0) return null;
+	const kinds = elidedKindsOf(result);
+	if (kinds.length === 0) return null;
+	const snippets = (Array.isArray(result.snippets) ? result.snippets : [])
+		.map((snippet) => snippetCore(snippet?.text))
+		.filter(Boolean);
+	for (const kind of kinds) {
+		const candidates = refs.filter((ref) => ref.kind === kind);
+		if (candidates.length === 0) continue;
+		if (candidates.length === 1) return candidates[0];
+		const matched = candidates.find((candidate) => {
+			const haystack = normalizedSearchText(searchTextOfItem(candidate.item));
+			return snippets.some((snippet) => {
+				if (haystack.includes(snippet)) return true;
+				return snippet.split(" ").some((token) => token.length >= 3 && haystack.includes(token));
+			});
+		});
+		return matched ?? candidates[0];
+	}
+	return null;
+}

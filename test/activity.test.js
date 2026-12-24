@@ -16,7 +16,9 @@ import {
 	liveToolStart,
 	liveToolUpdate,
 	liveVisibleToolResult,
+	hasElidedSearchFields,
 	parseActivityMode,
+	resolveActivityItem,
 } from "../src/client/activity.js";
 import { activityRowHtml, activityRowInnerHtml, activitySummaryText } from "../src/client/render.js";
 
@@ -421,5 +423,76 @@ describe("live temp-row owner transitions", () => {
 		assert.equal(owner.entryId, null);
 		assert.equal(owner.items.length, 2);
 		assert.equal(createLiveActivity().items.length, 0);
+	});
+});
+
+describe("search hit activity routing", () => {
+	const model = groupEntries([
+		assistant("a1", [
+			{ type: "thinking", thinking: "needle thought about login" },
+			{ type: "text", text: "visible answer" },
+		]),
+		assistant("a2", [
+			{ type: "toolCall", id: "c1", name: "read", arguments: { path: "alpha.js" } },
+			{ type: "toolCall", id: "c2", name: "grep", arguments: { pattern: "beta" } },
+		]),
+		toolResult("r1", "c1", "read", "alpha output"),
+		toolResult("r2", "c2", "grep", "beta output"),
+		assistant("a3", [{ type: "text", text: "done" }]),
+		bash("b1", "echo gamma", "gamma"),
+		assistant("a4", [{ type: "text", text: "after bash" }]),
+	]);
+
+	it("recognises elided fields only when thinking/tool/bash content is hit", () => {
+		assert.equal(hasElidedSearchFields({ fields: ["text"] }), false);
+		assert.equal(hasElidedSearchFields({ fields: ["meta"] }), false);
+		assert.equal(hasElidedSearchFields({ fields: ["text", "thinking"] }), true);
+		assert.equal(hasElidedSearchFields({ fields: ["tool-call"] }), true);
+		assert.equal(hasElidedSearchFields({ fields: ["tool-result"] }), true);
+		assert.equal(hasElidedSearchFields({ fields: ["bash"] }), true);
+	});
+
+	it("routes thinking, tool and bash hits to their owning message/item", () => {
+		const thinking = resolveActivityItem(model, {
+			id: "a1",
+			fields: ["thinking"],
+			snippets: [{ field: "thinking", text: "…needle thought about login…" }],
+		});
+		assert.equal(thinking.ownerKey, "entry:a1");
+		assert.equal(thinking.kind, "thinking");
+
+		const mixed = resolveActivityItem(model, { id: "a1", fields: ["text", "thinking"] });
+		assert.equal(mixed.kind, "thinking");
+
+		const tool = resolveActivityItem(model, {
+			id: "a2",
+			fields: ["tool-call"],
+			snippets: [{ field: "tool-call", text: "grep\nbeta" }],
+		});
+		assert.equal(tool.ownerKey, "entry:a3");
+		assert.equal(tool.kind, "tool");
+		assert.equal(tool.item.callId, "c2");
+
+		const toolResult = resolveActivityItem(model, {
+			id: "r1",
+			fields: ["tool-result"],
+			snippets: [{ field: "tool-result", text: "read\nalpha output" }],
+		});
+		assert.equal(toolResult.ownerKey, "entry:a3");
+		assert.equal(toolResult.item.callId, "c1");
+
+		const bashHit = resolveActivityItem(model, {
+			id: "b1",
+			fields: ["bash"],
+			snippets: [{ field: "bash", text: "echo gamma\ngamma" }],
+		});
+		assert.equal(bashHit.ownerKey, "entry:a4");
+		assert.equal(bashHit.kind, "bash");
+	});
+
+	it("returns null for visible-only or unloaded entries", () => {
+		assert.equal(resolveActivityItem(model, { id: "a1", fields: ["text"] }), null);
+		assert.equal(resolveActivityItem(model, { id: "outside", fields: ["thinking"] }), null);
+		assert.equal(resolveActivityItem(null, { id: "a1", fields: ["thinking"] }), null);
 	});
 });

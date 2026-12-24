@@ -92,6 +92,113 @@ entries.push({
 	},
 });
 
+// Activity fixture: one thinking item, one non-visible tool call/result and one
+// bash card that stay elided from main chat and live behind activity rows.
+entries.push({
+	type: "message",
+	id: "h323",
+	parentId: "h322",
+	timestamp: "2026-11-21T00:00:05.000Z",
+	message: {
+		role: "assistant",
+		content: [
+			{ type: "thinking", thinking: "fixture-needle thought about login" },
+			{ type: "text", text: "Visible answer with fixture thinking elided." },
+		],
+	},
+});
+entries.push({
+	type: "message",
+	id: "h324",
+	parentId: "h323",
+	timestamp: "2026-11-21T00:00:06.000Z",
+	message: {
+		role: "assistant",
+		content: [{ type: "toolCall", id: "fixture-call-1", name: "read", arguments: { path: "fixture-noise.js" } }],
+	},
+});
+entries.push({
+	type: "message",
+	id: "h325",
+	parentId: "h324",
+	timestamp: "2026-11-21T00:00:07.000Z",
+	message: {
+		role: "toolResult",
+		toolCallId: "fixture-call-1",
+		toolName: "read",
+		content: [{ type: "text", text: "fixture-tool-needle output" }],
+	},
+});
+entries.push({
+	type: "message",
+	id: "h326",
+	parentId: "h325",
+	timestamp: "2026-11-21T00:00:08.000Z",
+	message: { role: "assistant", content: [{ type: "text", text: "Answer after fixture tool." }] },
+});
+entries.push({
+	type: "message",
+	id: "h327",
+	parentId: "h326",
+	timestamp: "2026-11-21T00:00:09.000Z",
+	message: {
+		role: "bashExecution",
+		command: "echo fixture-bash-needle",
+		output: "fixture-bash-needle",
+		exitCode: 0,
+		cancelled: false,
+		truncated: false,
+		fullOutputPath: null,
+	},
+});
+entries.push({
+	type: "message",
+	id: "h328",
+	parentId: "h327",
+	timestamp: "2026-11-21T00:00:10.000Z",
+	message: { role: "assistant", content: [{ type: "text", text: "Answer after fixture bash." }] },
+});
+entries.push({
+	type: "message",
+	id: "h329",
+	parentId: "h328",
+	timestamp: "2026-11-21T00:00:11.000Z",
+	message: {
+		role: "assistant",
+		content: [
+			{
+				type: "toolCall",
+				id: "fixture-img-call",
+				name: "show_image_to_user",
+				arguments: { path: "/tmp/fixture.png", caption: "fixture image" },
+			},
+		],
+	},
+});
+entries.push({
+	type: "message",
+	id: "h330",
+	parentId: "h329",
+	timestamp: "2026-11-21T00:00:12.000Z",
+	message: {
+		role: "toolResult",
+		toolCallId: "fixture-img-call",
+		toolName: "show_image_to_user",
+		content: [
+			{ type: "text", text: "fixture image caption" },
+			{ type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+		],
+		details: {
+			path: "/tmp/fixture.png",
+			caption: "fixture image",
+			bytes: 5,
+			thumbnail: false,
+			overSourceLimit: false,
+			tooLarge: false,
+		},
+	},
+});
+
 async function bootFixture() {
 	const paths = await fixtureRoot("pixip-browser-", { flat: true });
 	const { id } = await sessionFile(
@@ -1478,8 +1585,9 @@ async function runToolAttachFlow(page, base, sessionId, hub) {
 		durationMs: 1200,
 		result: { content: [{ type: "text", text: "all green" }] },
 	};
-	const card = '#log .tool[data-call="call-attach"]';
-	const cards = () => page.evaluate((selector) => document.querySelectorAll(selector).length, card);
+	const liveRow = '#log .activity-row[data-activity-live="1"]';
+	const drawerCard = '#activity-drawer .tool[data-call="call-attach"]';
+	const cards = () => page.evaluate((selector) => document.querySelectorAll(selector).length, drawerCard);
 
 	// Start a tool while this page is on the dashboard, then attach: the running
 	// call has no JSONL entry and its original start predates the socket.
@@ -1489,28 +1597,408 @@ async function runToolAttachFlow(page, base, sessionId, hub) {
 	await openProjectForSession(page, sessionId);
 	await page.evaluate((id) => document.querySelector(`.row[data-id="${id}"] .row-open`)?.click(), sessionId);
 	await waitForSession(page);
-	await page.waitForSelector(card, { timeout: FLOW_TIMEOUT });
-	assert.equal(await cards(), 1, "a tool running at attach shows exactly one card");
-	const name = await page.evaluate((selector) => document.querySelector(`${selector} .tool-name`)?.textContent, card);
-	const arg = await page.evaluate((selector) => document.querySelector(`${selector} .tool-arg`)?.textContent, card);
-	assert.equal(name, "bash", "the replayed card carries the tool name");
-	assert.match(arg ?? "", /npm run check/, "the replayed card carries the summarized args");
+	await page.waitForSelector(liveRow, { timeout: FLOW_TIMEOUT });
+	assert.equal(
+		await page.evaluate(() => document.querySelectorAll("#log .tool[data-call='call-attach']").length),
+		0,
+		"a non-visible running tool stays out of main chat",
+	);
+	await page.click(`${liveRow} .activity-chip`);
+	await page.waitForFunction(() => document.querySelector("#activity-drawer")?.hidden === false);
+	await page.waitForSelector(drawerCard, { timeout: FLOW_TIMEOUT });
+	assert.equal(await cards(), 1, "the running tool appears once in the activity drawer");
+	const name = await page.evaluate(
+		(selector) => document.querySelector(`${selector} .tool-name`)?.textContent,
+		drawerCard,
+	);
+	const arg = await page.evaluate(
+		(selector) => document.querySelector(`${selector} .tool-arg`)?.textContent,
+		drawerCard,
+	);
+	assert.equal(name, "bash", "the replayed activity carries the tool name");
+	assert.match(arg ?? "", /npm run check/, "the replayed activity carries the summarized args");
 
 	// A start that also sat in the attach buffer, or a repeated same-id start,
-	// refreshes the existing card instead of adding a second one.
+	// refreshes the existing activity item instead of adding a second one.
 	await inject(hub, sessionId, start);
 	await delay(150);
-	assert.equal(await cards(), 1, "a duplicate start adds no card");
+	assert.equal(await cards(), 1, "a duplicate start adds no second drawer card");
 
-	// The end lands on the replayed card instead of being dropped.
+	// The end lands on the same activity item instead of being dropped.
 	await inject(hub, sessionId, end);
 	await page.waitForFunction(
 		(selector) => document.querySelector(`${selector} .tool-out`)?.textContent === "all green",
 		{ timeout: FLOW_TIMEOUT },
-		card,
+		drawerCard,
 	);
-	assert.equal(await cards(), 1, "the end updates the replayed card, no second card");
-	await checkNoOverflow(page, "running tool card");
+	assert.equal(await cards(), 1, "the end updates the same drawer card, no second card");
+	assert.equal(
+		await page.evaluate(() => document.querySelectorAll("#log .tool[data-call='call-attach']").length),
+		0,
+		"the finished non-visible tool still stays out of main chat",
+	);
+	await page.click("#activity-drawer .activity-drawer-close");
+	await page.waitForFunction(() => document.querySelector("#activity-drawer")?.hidden === true, {
+		timeout: FLOW_TIMEOUT,
+	});
+	await checkNoOverflow(page, "running tool activity drawer");
+}
+
+async function runNoiseReductionFlow(page, base, sessionId, hub) {
+	const gotoSession = async () => {
+		await page.goto(`${base}?flow=noise#s=${sessionId}`, { waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
+		await waitForSession(page);
+	};
+	const clickRow = async (owner) => {
+		const clicked = await page.evaluate((owner) => {
+			const row = document.querySelector(`#log .activity-row[data-activity-owner="${owner}"]`);
+			const button = row?.querySelector(".activity-chip, .activity-summary");
+			button?.click();
+			return Boolean(button);
+		}, owner);
+		assert.equal(clicked, true, `activity row ${owner} is clickable`);
+	};
+	const openMenu = async () => {
+		await page.evaluate(() => document.querySelector("#more")?.click());
+		await page.waitForSelector("#bar-menu:not([hidden])", { timeout: FLOW_TIMEOUT });
+	};
+
+	await gotoSession();
+	const inline = await page.evaluate(() => {
+		const log = document.querySelector("#log");
+		return {
+			thinking: log.querySelectorAll("details.thinking-indicator").length,
+			tool: log.querySelectorAll(".tool[data-call]:not(.image-card), .tool-host").length,
+			bash: log.querySelectorAll(".block.bash").length,
+			rows: log.querySelectorAll(".activity-row").length,
+			text: log.textContent ?? "",
+		};
+	});
+	assert.equal(inline.thinking, 0, "main chat paints no inline thinking box");
+	assert.equal(inline.tool, 0, "main chat paints no non-visible tool card");
+	assert.equal(inline.bash, 0, "main chat paints no inline bash card");
+	assert.ok(inline.rows >= 3, `fixture owners have activity rows (${inline.rows})`);
+	assert.equal(inline.text.includes("fixture-needle thought"), false, "thinking text is absent from main chat");
+	assert.equal(inline.text.includes("fixture-tool-needle output"), false, "tool output is absent from main chat");
+	assert.equal(inline.text.includes("fixture-bash-needle"), false, "bash output is absent from main chat");
+	assert.equal(
+		await page.evaluate(() => document.querySelectorAll('#log .tool.image-card[data-call="fixture-img-call"]').length),
+		1,
+		"visible show_image_to_user card stays in main chat",
+	);
+	assert.equal(
+		await page.evaluate(
+			() =>
+				document
+					.querySelector('#log .tool.image-card[data-call="fixture-img-call"] img')
+					?.getAttribute("src")
+					?.startsWith("data:image/png;base64,") === true,
+		),
+		true,
+		"visible image card renders the image thumbnail",
+	);
+
+	// Historical drawer: opened from a row, switches owners, expands entries and closes.
+	await clickRow("entry:h326");
+	await page.waitForSelector("#activity-drawer:not([hidden]) .tool[data-call='fixture-call-1']", {
+		timeout: FLOW_TIMEOUT,
+	});
+	const drawerLayout = await page.evaluate(() => {
+		const drawer = document.querySelector("#activity-drawer");
+		const log = document.querySelector("#activity-drawer .activity-drawer-log");
+		return {
+			rows: document.querySelectorAll("#activity-drawer .activity-entry").length,
+			overflow: getComputedStyle(log).overflowY,
+			transcriptHeight: document.querySelector("#log").clientHeight,
+			drawerHeight: drawer.getBoundingClientRect().height,
+			composerVisible: document.querySelector("#composer").hidden === false,
+		};
+	});
+	assert.equal(drawerLayout.rows, 1, "tool owner drawer shows its elided tool entry");
+	assert.equal(drawerLayout.overflow, "auto", "drawer log scrolls internally");
+	assert.ok(drawerLayout.transcriptHeight > 0, "capped drawer leaves transcript sliver visible");
+	assert.ok(drawerLayout.composerVisible, "composer stays visible with drawer open");
+	await page.evaluate(() =>
+		document.querySelector("#activity-drawer .tool[data-call='fixture-call-1'] > summary")?.click(),
+	);
+	await page.waitForFunction(
+		() =>
+			document
+				.querySelector("#activity-drawer .tool[data-call='fixture-call-1'] .tool-out")
+				?.textContent?.includes("fixture-tool-needle output") === true,
+		{ timeout: FLOW_TIMEOUT },
+	);
+	assert.equal(
+		await page.evaluate(() =>
+			document.querySelector('#log .activity-row[data-activity-owner="entry:h326"]')?.classList.contains("selected"),
+		),
+		true,
+		"selected affordance row shows active state",
+	);
+	// Switch to the thinking owner in the same drawer.
+	await clickRow("entry:h323");
+	await page.waitForFunction(
+		() =>
+			document
+				.querySelector("#activity-drawer .activity-entry.thinking-entry")
+				?.textContent?.includes("fixture-needle thought about login") === true,
+		{ timeout: FLOW_TIMEOUT },
+	);
+	await page.evaluate(() => document.querySelector("#activity-drawer .thinking-indicator > summary")?.click());
+	await page.waitForFunction(
+		() => document.querySelector("#activity-drawer .thinking-indicator")?.hasAttribute("open") === true,
+		{ timeout: FLOW_TIMEOUT },
+	);
+	await page.click("#activity-drawer .activity-drawer-close");
+	await page.waitForFunction(() => document.querySelector("#activity-drawer")?.hidden === true, {
+		timeout: FLOW_TIMEOUT,
+	});
+	assert.equal(
+		await page.evaluate(() => document.querySelectorAll("#log .activity-row.selected").length),
+		0,
+		"closing the drawer clears selected state",
+	);
+
+	// Overflow-menu affordance mode toggle and persistence across reload.
+	await openMenu();
+	assert.match(
+		await page.$eval("#activity-mode", (node) => node.textContent ?? ""),
+		/activity: icons → summary/,
+		"menu shows the current icons mode and next summary mode",
+	);
+	await checkNoOverflow(page, "activity mode menu");
+	await page.click("#activity-mode");
+	assert.equal(
+		await page.evaluate(() => localStorage.getItem("pixip.activityAffordance")),
+		"summary",
+		"mode preference is stored locally",
+	);
+	assert.equal(
+		(await page.evaluate(() => document.querySelectorAll("#log .activity-summary").length)) > 0,
+		true,
+		"summary mode renders one summary button per activity row",
+	);
+	assert.equal(
+		await page.evaluate(() => document.querySelectorAll("#log .activity-row .activity-chip").length),
+		0,
+		"summary mode replaces the wrapping chips",
+	);
+	await page.evaluate(() => document.body.click());
+	await page.reload({ waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
+	await waitForSession(page);
+	assert.equal(
+		await page.evaluate(() => localStorage.getItem("pixip.activityAffordance")),
+		"summary",
+		"summary mode persists across reload",
+	);
+	assert.equal(
+		(await page.evaluate(() => document.querySelectorAll("#log .activity-summary").length)) > 0,
+		true,
+		"reloaded session renders the persisted summary mode",
+	);
+	await openMenu();
+	assert.match(await page.$eval("#activity-mode", (node) => node.textContent ?? ""), /activity: summary → icons/);
+	await page.click("#activity-mode");
+	assert.equal(
+		(await page.evaluate(() => document.querySelectorAll("#log .activity-chip").length)) > 0,
+		true,
+		"toggling back restores the wrapping icon row",
+	);
+	await page.evaluate(() => document.body.click());
+
+	// Composer stays usable while the drawer is open.
+	await clickRow("entry:h328");
+	await page.waitForSelector("#activity-drawer:not([hidden]) .activity-entry.bash-entry", { timeout: FLOW_TIMEOUT });
+	await setComposer(page, "draft while watching activity");
+	assert.equal(await page.$eval("#input", (node) => node.value), "draft while watching activity");
+	assert.deepEqual(
+		await page.evaluate(() => ({
+			composer: document.querySelector("#composer").hidden === false,
+			drawer: document.querySelector("#activity-drawer").hidden === false,
+			sendDisabled: document.querySelector("#send").disabled,
+		})),
+		{ composer: true, drawer: true, sendDisabled: false },
+	);
+	await setComposer(page, "");
+
+	// Live turn: temp row opens drawer on live, streams, then shows message sent.
+	await inject(hub, sessionId, { type: "agent_start" });
+	await page.waitForSelector('#log .activity-row[data-activity-live="1"]', { timeout: FLOW_TIMEOUT });
+	await inject(hub, sessionId, {
+		type: "message_start",
+		message: { role: "assistant", timestamp: 1735689601000, content: [] },
+	});
+	await inject(hub, sessionId, {
+		type: "message_update",
+		assistantMessageEvent: { type: "thinking_delta", delta: "live needle thought" },
+	});
+	await page.waitForFunction(
+		() =>
+			document
+				.querySelector('#log .activity-row[data-activity-live="1"] .activity-chip')
+				?.textContent?.includes("thinking") === true,
+		{ timeout: FLOW_TIMEOUT },
+	);
+	await page.click('#log .activity-row[data-activity-live="1"] .activity-chip');
+	await page.waitForSelector("#activity-drawer:not([hidden]) .activity-entry.thinking-entry", {
+		timeout: FLOW_TIMEOUT,
+	});
+	await page.waitForFunction(
+		() =>
+			document.querySelector("#activity-drawer .thinking-entry")?.textContent?.includes("live needle thought") === true,
+		{ timeout: FLOW_TIMEOUT },
+	);
+	await inject(hub, sessionId, {
+		type: "message_update",
+		assistantMessageEvent: { type: "thinking_delta", delta: " continues" },
+	});
+	await page.waitForFunction(
+		() =>
+			document
+				.querySelector("#activity-drawer .thinking-entry")
+				?.textContent?.includes("live needle thought continues") === true,
+		{ timeout: FLOW_TIMEOUT },
+	);
+	await inject(hub, sessionId, {
+		type: "tool_execution_start",
+		toolCallId: "live-call-1",
+		toolName: "read",
+		args: { path: "live.js" },
+	});
+	await page.waitForSelector('#activity-drawer .tool[data-call="live-call-1"]', { timeout: FLOW_TIMEOUT });
+	assert.equal(
+		await page.evaluate(() => document.querySelectorAll('#log .tool[data-call="live-call-1"]').length),
+		0,
+		"live non-visible tool stays out of main chat",
+	);
+	await inject(hub, sessionId, {
+		type: "tool_execution_update",
+		toolCallId: "live-call-1",
+		partialResult: { content: [{ type: "text", text: "partial live output" }] },
+	});
+	await page.waitForFunction(
+		() =>
+			document
+				.querySelector('#activity-drawer .tool[data-call="live-call-1"] .tool-out')
+				?.textContent?.includes("partial live output") === true,
+		{ timeout: FLOW_TIMEOUT },
+	);
+	await inject(hub, sessionId, {
+		type: "tool_execution_end",
+		toolCallId: "live-call-1",
+		toolName: "read",
+		isError: false,
+		durationMs: 42,
+		result: { content: [{ type: "text", text: "final live tool output" }] },
+	});
+	await page.waitForFunction(
+		() =>
+			document
+				.querySelector('#activity-drawer .tool[data-call="live-call-1"] .tool-out')
+				?.textContent?.includes("final live tool output") === true,
+		{ timeout: FLOW_TIMEOUT },
+	);
+	await inject(hub, sessionId, {
+		type: "message_end",
+		message: {
+			role: "assistant",
+			timestamp: 1735689601000,
+			content: [{ type: "text", text: "live final answer" }],
+		},
+	});
+	await page.waitForFunction(
+		() => document.querySelector("#activity-drawer .activity-drawer-status")?.textContent === "message sent",
+		{ timeout: FLOW_TIMEOUT },
+	);
+	assert.equal(
+		await page.evaluate(() => document.querySelector("#activity-drawer")?.hidden === false),
+		true,
+		"turn end keeps the drawer open",
+	);
+	assert.equal(
+		await page.evaluate(() => document.querySelectorAll('#log .activity-row[data-activity-live="1"]').length),
+		0,
+		"turn end converts the temporary live row into an owned row",
+	);
+	assert.equal(
+		await page.evaluate(() =>
+			[...document.querySelectorAll("#log .activity-row")].some((row) =>
+				(row.dataset.activityOwner ?? "").startsWith("live-answer:"),
+			),
+		),
+		true,
+		"finished live activity remains available from its completed row",
+	);
+	await inject(hub, sessionId, { type: "agent_settled" });
+	assert.match(await page.$eval("#log", (node) => node.textContent ?? ""), /live final answer/);
+	assert.equal(
+		await page.$eval("#activity-drawer .activity-drawer-status", (node) => node.textContent),
+		"message sent",
+	);
+	await page.click("#activity-drawer .activity-drawer-close");
+	await page.waitForFunction(() => document.querySelector("#activity-drawer")?.hidden === true, {
+		timeout: FLOW_TIMEOUT,
+	});
+
+	// Search hits for elided thinking/tool/bash open the owning drawer entry.
+	const searchHit = async (query, entryId, enableTools, expectedSelector, expectedText) => {
+		await page.keyboard.down("Control");
+		await page.keyboard.press("f");
+		await page.keyboard.up("Control");
+		await page.waitForSelector("#search-panel:not([hidden])", { timeout: FLOW_TIMEOUT });
+		await page.evaluate(
+			({ enableTools }) => {
+				const thinking = document.querySelector("#search-thinking");
+				if (!thinking.checked) thinking.click();
+				const tools = document.querySelector("#search-tools");
+				if (tools.checked !== enableTools) tools.click();
+				const input = document.querySelector("#search-input");
+				input.value = "";
+			},
+			{ enableTools },
+		);
+		await page.type("#search-input", query);
+		await page.waitForSelector(`#search-results .search-result[data-entry="${entryId}"]`, { timeout: FLOW_TIMEOUT });
+		await page.evaluate(
+			(entryId) => document.querySelector(`#search-results .search-result[data-entry="${entryId}"]`)?.click(),
+			entryId,
+		);
+		await page.waitForSelector(`#activity-drawer:not([hidden]) ${expectedSelector}`, { timeout: FLOW_TIMEOUT });
+		await page.waitForFunction(
+			({ selector, expectedText }) =>
+				document.querySelector(`#activity-drawer ${selector}`)?.textContent?.includes(expectedText) === true,
+			{ timeout: FLOW_TIMEOUT },
+			{ selector: expectedSelector, expectedText },
+		);
+		await page.waitForFunction(() => document.querySelector("#activity-drawer .search-hit") !== null, {
+			timeout: FLOW_TIMEOUT,
+		});
+		assert.equal(
+			await page.evaluate(() => document.querySelector("#search-panel").hidden === true),
+			true,
+			"search panel closes after jumping to the activity hit",
+		);
+		await page.click("#activity-drawer .activity-drawer-close");
+		await page.waitForFunction(() => document.querySelector("#activity-drawer")?.hidden === true, {
+			timeout: FLOW_TIMEOUT,
+		});
+	};
+	await searchHit(
+		"fixture-needle thought",
+		"h323",
+		false,
+		".activity-entry.thinking-entry",
+		"fixture-needle thought about login",
+	);
+	await searchHit(
+		"fixture-tool-needle output",
+		"h325",
+		true,
+		'.tool[data-call="fixture-call-1"]',
+		"fixture-tool-needle output",
+	);
+	await searchHit("fixture-bash-needle", "h327", true, ".activity-entry.bash-entry", "fixture-bash-needle");
+	await checkNoOverflow(page, "noise reduction drawer and search");
 }
 
 async function waitProject(page, repo) {
@@ -1839,6 +2327,7 @@ async function runViewport(browser, base, fixture, viewport) {
 		await runCompactionFlow(page, base, fixture.sessionId, fixture.hub);
 		await runParkFlow(page, base, fixture.sessionId);
 		await runToolAttachFlow(page, base, fixture.sessionId, fixture.hub);
+		await runNoiseReductionFlow(page, base, fixture.sessionId, fixture.hub);
 		await delay(50);
 		assert.deepEqual(problems, [], `${viewport.width}px browser problems`);
 	} finally {

@@ -157,15 +157,15 @@ the command policy file (`pixip.json`): that one is per-session and restrict-onl
 ## Live thinking
 
 Pi streams reasoning as `message_update` records whose `assistantMessageEvent`
-is `thinking_start`, `thinking_delta`, or `thinking_end`. The client shows the
-usual `agent is thinking…` marker until text arrives, then turns the marker into
-a disclosure that streams the thought. The live stream and the finalized
-transcript share one `details.block.meta.thinking-indicator` component, so a
-completed thought keeps its line breaks, wrapping and ANSI styling. The
-finalized box is a top-level transcript block before the assistant answer.
-Tapping toggles; if the live box is open at `message_end`, that finalized box
-starts open, while later snapshots render it collapsed. A message with no
-thinking text keeps the plain, non-clickable marker.
+is `thinking_start`, `thinking_delta`, or `thinking_end`. Thinking is elided
+from main chat: the live data path (`state.liveThought`, the derived
+`live_thinking` frame, and the pure `thinkingStream.js` reducer) feeds the
+current live activity owner and the shared activity drawer. In the drawer a
+thought renders through the same `details.block.meta.thinking-indicator`
+component, keeping line breaks, wrapping and ANSI styling as it streams;
+reconnect restores the in-progress thought collapsed while a same-tab reconnect
+keeps its open choice. A message with no thinking text leaves no empty thought
+box behind.
 
 The hub keeps one volatile buffer per attached session for the current assistant
 message (`src/liveThinking.ts`): aggregate text by content block, capped at
@@ -178,11 +178,69 @@ Thinking events carry a monotonic sequence so buffered deltas already folded int
 the derived frame are not appended twice. Completed thoughts are not replayed:
 they come from the normal transcript snapshot.
 
+## Activity grouping, drawer and search
+
+`src/client/activity.js` is the pure, Node-tested grouping model shared by
+snapshot and live paths. Visible human-readable boundaries are assistant
+messages with non-empty answer text or an error, and visible tool results.
+`isVisibleTool(name)` is the single visible-tool policy seam and contains only
+`show_image_to_user`; unknown/future tools default to elided, bash is always
+elided, and the visible image card stays in main chat. Thinking blocks,
+non-visible tool calls/results and `bashExecution` entries are activity items:
+a tool call and result merge by `toolCallId` in call order, item ids derive from
+entry ids so windowing/full-entry replacement stays stable, and compaction,
+branch summary and custom blocks remain inline without creating or splitting an
+owner. Every boundary message owns the activity since the previous boundary;
+tool-only/thinking-only assistant messages paint no empty bubble and their
+activity attaches to the next boundary, while trailing unowned activity gets a
+trailing owner row. Entry-id lookups map search hits to the owning owner/item.
+
+Main chat renders only visible blocks plus a per-owner activity affordance at
+the bottom of the owning block. The affordance has two modes, toggled in the
+overflow menu and persisted at `pixip.activityAffordance` (default `icons`):
+a wrapping row of compact chips (thinking/tool/bash, with accessible
+name/status/duration labels) or one summary button (`thinking · 2 tools · bash`,
+and `agent is working` while live). Both are keyboard-accessible buttons with
+selected state; clicking selects the owner and opens the drawer. While a turn is
+live a temporary row at the bottom of `#log` represents unowned live activity;
+at a visible tool result boundary the visible card owns preceding activity and
+the temp row resets to activity since the boundary; at the final human message
+the temp row becomes that owner's completed row, or remains a trailing row when
+the turn settles without a human message.
+
+`#activity-drawer` is one shared slot between `#log` and the extension display/
+blocking surfaces, inside `#session` and north of `#dock`. It is hidden until an
+affordance or the live temp row is clicked; the composer stays visible and
+usable, and extension surfaces keep their own slots. The drawer is content-sized
+with a max-height cap leaving a transcript sliver, and its log is a deliberate
+second scroll container (the only other internal scroll besides `#log`) while
+`#log` remains the transcript scroll container. Entries reuse the collapsible
+thinking, folded tool card and bash card HTML in model order; each entry is
+individually collapsible and truncated items keep their entry id for `load
+full` via the existing `entry` frame, updating in place without losing open
+state or scroll position. Opening a historical owner never auto-follows a live
+turn. Live owners auto-follow only while the reader is at the bottom; scrolling
+up pauses follow and returning to the bottom resumes it. When the live owner
+finishes, the drawer stops following, stays open and shows `message sent` with a
+close button; clicking the selected owner again, the close button, or Escape
+while focus is inside closes it. If the selected owner leaves the loaded
+snapshot window the drawer closes cleanly.
+
+Search keeps its server-side JSONL scan and thinking/tool toggles. Clicking a
+hit for a visible block still jumps to its node in `#log`; clicking a hit for an
+elided thinking/tool/bash field resolves the owning owner/item through the
+activity model, opens the drawer on that owner, expands the matching entry,
+scrolls it into view and flashes `.search-hit`. Multiple items sharing an entry
+are disambiguated by field kind and snippet text. A hit outside the loaded
+window keeps the existing full-entry search preview; previews still render
+thinking/tool/bash content.
+
 ## Inline panel surface and A2UI
 
 The inline surface is a dedicated slot between the transcript and the composer,
 not a modal and not part of the append-only transcript. It is expanded by
-default, collapses to its header, keeps `#log` as the only scroll container,
+default, collapses to its header, leaves `#log` as the transcript's only scroll
+container (the activity drawer is a separate capped internal scroll slot),
 queues a second blocking request behind a Replace banner, and is replayed from
 the hub's pending-UI cache when a client reattaches. Only unanswered requests
 replay; answered panels are dropped. Timed-out requests are stored separately
@@ -402,10 +460,10 @@ Measured on 2026-12-23 (Node 22.23.5, Pi-Bolt 1.6.0 / Pi 1.10.0
 `linux-x64-baseline`, real extension set, temp data dir; full run in
 [`tools/pi-bolt-acceptance.mjs`](tools/pi-bolt-acceptance.mjs)):
 
-| metric                        | stock Pi-Bolt 1.6.0 | note                         |
-| ----------------------------- | ------------------- | ---------------------------- |
-| spawn to `get_state` (median) | 125-136 ms          | direct child spawn over runs |
-| daemon cold create / attach   | 205-226 ms          | `/api/sessions` create       |
+| metric                        | stock Pi-Bolt 1.6.0 | note                          |
+| ----------------------------- | ------------------- | ----------------------------- |
+| spawn to `get_state` (median) | 125-136 ms          | direct child spawn over runs  |
+| daemon cold create / attach   | 205-226 ms          | `/api/sessions` create        |
 | daemon reattach (stop/resume) | 0.2-0.4 s           | WebSocket snapshot after stop |
 
 `/reload` respawns the child from JSONL; Pi 1.10 sessions are v3 and load under
@@ -1307,8 +1365,9 @@ still the only way to make the child itself fast, and is deliberately not done
   (`textContent += …`), never a full re-render per delta;
 - snapshot only on connect/reconnect: one `innerHTML` for the newest slice, then
   older chunks prepended in tasks (24 KB first paint, 32 KB per chunk);
-- collapsed `<details>` for thinking and tool output (the expensive text stays
-  unparsed until opened… incoming tool output is still ANSI-converted once on end);
+- collapsed `<details>` for visible cards and drawer entries (thinking/tool
+  output stays elided behind activity rows until the drawer is opened; incoming
+  tool output is still ANSI-converted once on end);
 - `#log` is the only scroll container; sticky composer; `dvh` units; safe-area insets;
 - optimistic user block on send, replaced by Pi's own echo when it arrives;
 - text input 16 px so iOS does not zoom; Enter sends on fine pointers, newline on
@@ -1329,63 +1388,66 @@ still the only way to make the child itself fast, and is deliberately not done
 The hub and client are split along the same seams a Rust port needs, so the
 protocol path is still one obvious place to start:
 
-| module                                                                      | owns                                                                                                                                                                                                  |
-| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| module                                                                      | owns                                                                                                                                            |
+| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/backend.ts` + `src/modelsCompat.ts`                                    | spawn seam, backend identity/baseline capabilities, cached `--version` probe, and the version-aware read-only `models.json` compatibility guard |
-| `src/directUi.ts`                                                           | direct panel HTTP contract: 1 MiB body cap, explicit errors, opaque result type                                                                                                                       |
-| `src/rpc.ts`                                                                | LF framing, response correlation, original-record passthrough                                                                                                                                         |
-| `src/hub.ts`                                                                | public `Hub` facade and shared state; one method per operation                                                                                                                                        |
-| `src/hubLive.ts`                                                            | one child: spawn, records/events, pending UI timers, footer, idle detach, bounded crash recovery                                                                                                      |
-| `src/recoveryStore.ts`                                                      | durable `<data-dir>/interrupted/<logical-id>.json` marker for an interrupted turn (write, read, remove)                                                                                               |
-| `src/hubStore.ts`                                                           | `sessions.json`, JSONL disk scan, archive/trash store, restore                                                                                                                                        |
-| `src/queueStore.ts`                                                         | durable `<data-dir>/queue/<logical-id>.json` record for the hub-owned pending queue (replace, read, remove)                                                                                           |
-| `src/hubControl.ts`                                                         | snapshot/history, prompt/steer, queue/bash, policy, soft refresh                                                                                                                                      |
-| `src/hubSession.ts`                                                         | model/thinking/name, tree/fork/clone/import, `/new` re-key, UI replay                                                                                                                                 |
-| `src/jsonl.ts`                                                              | pure parse/window/truncate/coverage helpers (unit-tested)                                                                                                                                             |
-| `src/inboxReport.ts`                                                        | hub-owned report directories, `parse5` allowlist validation, cleanup and serving lookup                                                                                                               |
-| `src/sessionIndex.ts`                                                       | index/archive/trash record shapes and normalization                                                                                                                                                   |
-| `src/worktree.ts` / `src/hubWorktree.ts`                                    | the git boundary (detect/create/list/remove/dirty/merged) and hub list/remove safety rules                                                                                                            |
-| `src/wire.ts`                                                               | the frame constructors; the protocol table above is authoritative                                                                                                                                     |
-| `src/client/app.js`                                                         | composition root: boot, DOM listeners, transport/navigation wiring; imports all features and exports nothing                                                                                          |
-| `src/client/frames.js`                                                      | protocol adapter: one frame switch, routed to feature handlers, plus socket-close reconnect                                                                                                           |
-| `src/client/navigation.js`                                                  | explicit route/navigation intents (`openSession`, `showList`, session cache helpers) installed by the composition root                                                                                |
-| `src/client/kernel/state.js`                                                | the one flat shared state container; slices are connection, dashboard, session, composer, addon/panel                                                                                                 |
-| `src/client/kernel/ui.js`                                                   | the `$` helper and static element map for the shell in `index.html`                                                                                                                                   |
-| `src/client/{sheetShell,clipboard,sendState}.js`                            | small seams: modal shell primitives, clipboard helpers, composer send-state selectors                                                                                                                 |
-| `src/client/dashboard.js`                                                   | dashboard surface: list shell, archive/delete actions, settings entry                                                                                                                                 |
-| `src/client/dashboardApi.js`                                                | dashboard HTTP surface: sessions, archives, directories, uploads                                                                                                                                      |
-| `src/client/dashboardList.js`                                               | dashboard project cards, project pages and worktree groups                                                                                                                                            |
-| `src/client/dashboardPicker.js`                                             | directory picker sheet transitions and DOM                                                                                                                                                            |
-| `src/client/dashboardSettings.js`                                           | settings, archive and trash sheets                                                                                                                                                                    |
-| `src/client/dashboardModel.js`                                              | pure dashboard view model (no DOM, HTTP or kernel state)                                                                                                                                              |
-| `src/client/dashboardWorktree.js`                                           | worktree create confirm and manage/delete sheet, including refusal states                                                                                                                             |
-| `src/client/session.js`                                                     | open/cache/restore and the new-session shell                                                                                                                                                          |
-| `src/client/sessionEffects.js`                                              | snapshot/restart/status/re-key/socket-close frame effects                                                                                                                                             |
-| `src/client/sessionPlan.js`                                                 | pure frame-effect plans used by `session.js` and `sessionEffects.js`                                                                                                                                  |
-| `src/client/transcript.js`                                                  | snapshot/windows, live events, footer, thinking state                                                                                                                                                 |
-| `src/client/sheets.js`                                                      | app-owned modal sheets (settings/model/tree/export/directory/notices) and `notify` routing                                                                                                            |
-| `src/client/surface.js`                                                     | inline blocking-request surface: queue, collapse, Replace banner, answer/cancel                                                                                                                       |
-| `src/client/surfaceQueue.js`                                                | DOM-free active/queued request queue used by `surface.js`                                                                                                                                             |
-| `src/client/panelHost.js`                                                   | generic `panel` renderer registry, fallback card, draft snapshot/restore in `sessionStorage`                                                                                                          |
-| `src/client/a2ui.js`                                                        | A2UI adapter: lazy bundle import, v1.0 lifecycle, action JSON, fallback and draft hooks                                                                                                               |
-| `src/client/vendor/a2ui.esm.js`                                             | prebuilt A2UI v1.0 Lit renderer + Basic catalog, lazy-loaded; license and rebuild note beside it                                                                                                      |
-| `src/client/composer.js`                                                    | composer orchestration, built-in commands                                                                                                                                                             |
-| `src/client/composerAttachments.js`                                         | attachment choose/render/prepare/upload lifecycle                                                                                                                                                     |
-| `src/client/composerBash.js`                                                | optimistic bash cards plus the hub's authoritative result                                                                                                                                             |
-| `src/client/scroll.js`                                                      | shared transcript scroll seam: the only writer of the `#log` reading position                                                                                                                         |
-| `src/client/menuView.js`                                                    | command-menu visibility seam shared by composer/session/dashboard                                                                                                                                     |
-| `src/client/composerInput.js`                                               | composer field clear/resize primitives shared by composer and bash                                                                                                                                    |
-| `src/client/queueView.js`                                                   | queue-chip rendering shared by dashboard/session/menu/transcript                                                                                                                                      |
-| `src/client/transcriptView.js`                                              | append-only transcript DOM primitives other features may use                                                                                                                                          |
-| `src/client/sessionView.js`                                                 | header/status/footer chrome and the busy indicator                                                                                                                                                    |
-| `src/client/configure.js`                                                   | `installDeps` for the per-module `configureX({ ...callbacks })` boundaries                                                                                                                            |
-| `src/client/{addonUi,transcriptScale,transcriptScroll,transcriptWindow}.js` | addon status/widget cache, transcript text scale, pure scroll math, window planning                                                                                                                   |
-| `src/client/{directoryPicker,sessionCache,sessionInfo,sessionGroups}.js`    | pure path math, session cache persistence, session info, cwd grouping                                                                                                                                 |
-| `src/client/backgroundStore.js`                                             | pure warm/cold rules and the bounded frame log for a parked green session's store                                                                                                                     |
-| `src/client/{markdown,render,attachments,commands,tree,footer}.js`          | pure/markup helpers: markdown, HTML painting, attachment encoding, command catalog, session tree, footer formatting                                                                                   |     | `src/client/{menu,controls,toast,transport}.js` | menus/queue, scale/refresh controls, notices, keyed websocket manager with park/resume |
-| `tools/check-client-imports.mjs`                                            | client import-graph guard: cycles, `app.js` imports and feature-cluster boundaries                                                                                                                    |
-| `tools/browser-check.mjs`                                                   | scripted client flows at 390x844 and 1280x900 against an in-process fixture Hub                                                                                                                       |
-| `tools/shot.mjs` / `tools/build-a2ui.mjs`                                   | screenshot/layout probe, and the pinned A2UI bundle rebuild                                                                                                                                           |
+| `src/directUi.ts`                                                           | direct panel HTTP contract: 1 MiB body cap, explicit errors, opaque result type                                                                 |
+| `src/rpc.ts`                                                                | LF framing, response correlation, original-record passthrough                                                                                   |
+| `src/hub.ts`                                                                | public `Hub` facade and shared state; one method per operation                                                                                  |
+| `src/hubLive.ts`                                                            | one child: spawn, records/events, pending UI timers, footer, idle detach, bounded crash recovery                                                |
+| `src/recoveryStore.ts`                                                      | durable `<data-dir>/interrupted/<logical-id>.json` marker for an interrupted turn (write, read, remove)                                         |
+| `src/hubStore.ts`                                                           | `sessions.json`, JSONL disk scan, archive/trash store, restore                                                                                  |
+| `src/queueStore.ts`                                                         | durable `<data-dir>/queue/<logical-id>.json` record for the hub-owned pending queue (replace, read, remove)                                     |
+| `src/hubControl.ts`                                                         | snapshot/history, prompt/steer, queue/bash, policy, soft refresh                                                                                |
+| `src/hubSession.ts`                                                         | model/thinking/name, tree/fork/clone/import, `/new` re-key, UI replay                                                                           |
+| `src/jsonl.ts`                                                              | pure parse/window/truncate/coverage helpers (unit-tested)                                                                                       |
+| `src/inboxReport.ts`                                                        | hub-owned report directories, `parse5` allowlist validation, cleanup and serving lookup                                                         |
+| `src/sessionIndex.ts`                                                       | index/archive/trash record shapes and normalization                                                                                             |
+| `src/worktree.ts` / `src/hubWorktree.ts`                                    | the git boundary (detect/create/list/remove/dirty/merged) and hub list/remove safety rules                                                      |
+| `src/wire.ts`                                                               | the frame constructors; the protocol table above is authoritative                                                                               |
+| `src/client/app.js`                                                         | composition root: boot, DOM listeners, transport/navigation wiring; imports all features and exports nothing                                    |
+| `src/client/frames.js`                                                      | protocol adapter: one frame switch, routed to feature handlers, plus socket-close reconnect                                                     |
+| `src/client/navigation.js`                                                  | explicit route/navigation intents (`openSession`, `showList`, session cache helpers) installed by the composition root                          |
+| `src/client/kernel/state.js`                                                | the one flat shared state container; slices are connection, dashboard, session, composer, addon/panel                                           |
+| `src/client/kernel/ui.js`                                                   | the `$` helper and static element map for the shell in `index.html`                                                                             |
+| `src/client/{sheetShell,clipboard,sendState}.js`                            | small seams: modal shell primitives, clipboard helpers, composer send-state selectors                                                           |
+| `src/client/dashboard.js`                                                   | dashboard surface: list shell, archive/delete actions, settings entry                                                                           |
+| `src/client/dashboardApi.js`                                                | dashboard HTTP surface: sessions, archives, directories, uploads                                                                                |
+| `src/client/dashboardList.js`                                               | dashboard project cards, project pages and worktree groups                                                                                      |
+| `src/client/dashboardPicker.js`                                             | directory picker sheet transitions and DOM                                                                                                      |
+| `src/client/dashboardSettings.js`                                           | settings, archive and trash sheets                                                                                                              |
+| `src/client/dashboardModel.js`                                              | pure dashboard view model (no DOM, HTTP or kernel state)                                                                                        |
+| `src/client/dashboardWorktree.js`                                           | worktree create confirm and manage/delete sheet, including refusal states                                                                       |
+| `src/client/session.js`                                                     | open/cache/restore and the new-session shell                                                                                                    |
+| `src/client/sessionEffects.js`                                              | snapshot/restart/status/re-key/socket-close frame effects                                                                                       |
+| `src/client/sessionPlan.js`                                                 | pure frame-effect plans used by `session.js` and `sessionEffects.js`                                                                            |
+| `src/client/transcript.js`                                                  | snapshot/windows, live events, footer, thinking/activity state                                                                                  |
+| `src/client/activity.js`                                                    | pure activity grouping/visibility model, visible-tool policy, live helpers and search-hit resolution                                            |
+| `src/client/activityView.js`                                                | activity row DOM, mode preference, selected-owner state and live-temp-row transitions                                                           |
+| `src/client/activityDrawer.js` / `activityDrawerModel.js`                   | shared activity drawer DOM (follow, message-sent, full-entry updates) and its pure state transitions                                            |
+| `src/client/sheets.js`                                                      | app-owned modal sheets (settings/model/tree/export/directory/notices) and `notify` routing                                                      |
+| `src/client/surface.js`                                                     | inline blocking-request surface: queue, collapse, Replace banner, answer/cancel                                                                 |
+| `src/client/surfaceQueue.js`                                                | DOM-free active/queued request queue used by `surface.js`                                                                                       |
+| `src/client/panelHost.js`                                                   | generic `panel` renderer registry, fallback card, draft snapshot/restore in `sessionStorage`                                                    |
+| `src/client/a2ui.js`                                                        | A2UI adapter: lazy bundle import, v1.0 lifecycle, action JSON, fallback and draft hooks                                                         |
+| `src/client/vendor/a2ui.esm.js`                                             | prebuilt A2UI v1.0 Lit renderer + Basic catalog, lazy-loaded; license and rebuild note beside it                                                |
+| `src/client/composer.js`                                                    | composer orchestration, built-in commands                                                                                                       |
+| `src/client/composerAttachments.js`                                         | attachment choose/render/prepare/upload lifecycle                                                                                               |
+| `src/client/composerBash.js`                                                | optimistic bash activity items plus the hub's authoritative result                                                                              |
+| `src/client/scroll.js`                                                      | shared transcript scroll seam: the only writer of the `#log` reading position                                                                   |
+| `src/client/menuView.js`                                                    | command-menu visibility seam shared by composer/session/dashboard                                                                               |
+| `src/client/composerInput.js`                                               | composer field clear/resize primitives shared by composer and bash                                                                              |
+| `src/client/queueView.js`                                                   | queue-chip rendering shared by dashboard/session/menu/transcript                                                                                |
+| `src/client/transcriptView.js`                                              | append-only transcript DOM primitives other features may use                                                                                    |
+| `src/client/sessionView.js`                                                 | header/status/footer chrome and the busy indicator                                                                                              |
+| `src/client/configure.js`                                                   | `installDeps` for the per-module `configureX({ ...callbacks })` boundaries                                                                      |
+| `src/client/{addonUi,transcriptScale,transcriptScroll,transcriptWindow}.js` | addon status/widget cache, transcript text scale, pure scroll math, window planning                                                             |
+| `src/client/{directoryPicker,sessionCache,sessionInfo,sessionGroups}.js`    | pure path math, session cache persistence, session info, cwd grouping                                                                           |
+| `src/client/backgroundStore.js`                                             | pure warm/cold rules and the bounded frame log for a parked green session's store                                                               |
+| `src/client/{markdown,render,attachments,commands,tree,footer}.js`          | pure/markup helpers: markdown, HTML painting, attachment encoding, command catalog, session tree, footer formatting                             |     | `src/client/{menu,controls,toast,transport}.js` | menus/queue, scale/refresh controls, notices, keyed websocket manager with park/resume |
+| `tools/check-client-imports.mjs`                                            | client import-graph guard: cycles, `app.js` imports and feature-cluster boundaries                                                              |
+| `tools/browser-check.mjs`                                                   | scripted client flows at 390x844 and 1280x900 against an in-process fixture Hub                                                                 |
+| `tools/shot.mjs` / `tools/build-a2ui.mjs`                                   | screenshot/layout probe, and the pinned A2UI bundle rebuild                                                                                     |
 
 CSS is split into `base`, `transcript`, `list`, `status`, `composer`, `sheets` and
 `surface` files loaded in that order: one asset set, no bundler and no
@@ -1424,9 +1486,9 @@ cluster map lives in that file and nowhere else. `npm run check:imports` fails
 on a cycle, an `app.js` import, a cross-cluster feature import, or a non-feature
 module importing a feature handler. `tools/browser-check.mjs` is the runtime
 counterpart: it drives the real client through dashboard, worktree create/delete
-refusal, peer notice, composer, inline `select`, A2UI panel and transcript-window
-flows at 390x844 and 1280x900, failing on page/console errors or horizontal
-overflow.
+refusal, peer notice, composer, inline `select`, A2UI panel, transcript-window,
+activity-drawer and search-hit flows at 390x844 and 1280x900, failing on
+page/console errors or horizontal overflow.
 
 ## Rust port map
 

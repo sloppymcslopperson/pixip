@@ -670,7 +670,7 @@ function chipOfItem(item) {
 				: typeof message.exitCode === "number"
 					? `exit ${message.exitCode}`
 					: "done";
-	const label = running ? `$ ${command}…` : `$ ${command}`;
+	const label = running ? "$ bash…" : error ? "$ bash !" : "$ bash";
 	return {
 		kind: "bash",
 		label,

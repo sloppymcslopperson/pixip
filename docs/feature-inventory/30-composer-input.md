@@ -85,7 +85,7 @@ Commands the TUI has but pixip has no RPC surface for (`/login`, `/settings`, `/
 
 A line starting with `!` or `!!` is a shell escape, not a prompt. The check is on the trimmed line, so leading spaces still count. The command after the bang is trimmed, an escape with no command is a no-op that keeps the text, and one bash may run per session at a time. A second attempt toasts and keeps the text.
 
-A valid line paints a card immediately with `$`, the command and `running…`; output streams into it. The final result replaces the card: output, exit code, cancellation, truncation and full-output path all come from the terminal frame. A non-zero exit or cancellation tints the card as an error.
+A valid line adds an optimistic bash item to the current live activity owner and opens/updates the activity affordance/temp row, not an inline transcript card; output streams into the item's drawer card. The final result replaces the optimistic item: output, exit code, cancellation, truncation and full-output path all come from the terminal frame. A non-zero exit or cancellation tints the card as an error. See the transcript-reading inventory for the activity drawer itself.
 
 `!!` is the same card with an `excluded` badge, because its output is recorded in the session but kept out of model context. There is no in-card abort control: a long-running bash can only be ended by stopping the session, which detaches the child. This is a known parity gap, not a hidden gesture.
 
@@ -343,7 +343,7 @@ A plain send emits `prompt` when idle and `steer` when busy; the hub maps `steer
 
 ### Bash path
 
-The client generates the id, paints the card, and sends `bash`. Pi repeats that id on every `bash_execution_update`, forwarded verbatim; the client appends each delta. The terminal frame carries output, exit code, cancellation, truncation and full-output path and replaces the optimistic card. The hub allows one bash per session, exempts it from the 20 s timeout, and always uses Pi's RPC bash so cwd and environment apply.
+The client generates the id, adds the optimistic activity item, and sends `bash`. Pi repeats that id on every `bash_execution_update`, forwarded verbatim; the client appends each delta to the live activity item shown in the drawer. The terminal frame carries output, exit code, cancellation, truncation and full-output path and updates that item in place. The hub allows one bash per session, exempts it from the 20 s timeout, and always uses Pi's RPC bash so cwd and environment apply.
 
 ### Attachment handoff
 

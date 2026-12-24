@@ -858,122 +858,122 @@ details.tool.empty > summary {
 /* Shared activity drawer: north of the composer, content-sized with its own
    capped internal scroll (a deliberate second scroll container). */
 #activity-drawer {
-	\tflex: none;
-	\tdisplay: flex;
-	\tflex-direction: column;
-	\twidth: 100%;
-	\tmax-width: 104ch;
-	\tmin-height: 0;
-	\tmax-height: 46%;
-	\tmargin-inline: auto;
-	\tbackground: var(--bg-soft);
-	\tborder-top: 1px solid var(--line);
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	max-width: 104ch;
+	min-height: 0;
+	max-height: 46%;
+	margin-inline: auto;
+	background: var(--bg-soft);
+	border-top: 1px solid var(--line);
 }
 #activity-drawer[hidden] {
-	\tdisplay: none;
+	display: none;
 }
 #session:has(#surface:not([hidden])) #activity-drawer,
 #session:has(#display-surface:not([hidden])) #activity-drawer {
-	\tmax-height: 30%;
+	max-height: 30%;
 }
 .activity-drawer-head {
-	\tflex: none;
-	\tdisplay: flex;
-	\talign-items: center;
-	\tgap: 8px;
-	\tpadding: 8px var(--pad) 5px;
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px var(--pad) 5px;
 }
 .activity-drawer-title {
-	\tfont-size: 10.5px;
-	\tletter-spacing: 0.08em;
-	\ttext-transform: uppercase;
-	\tcolor: var(--fg-faint);
-	\twhite-space: nowrap;
+	font-size: 10.5px;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--fg-faint);
+	white-space: nowrap;
 }
 .activity-drawer-status {
-	\tflex: 1;
-	\tmin-width: 0;
-	\tfont-size: 11.5px;
-	\tcolor: var(--fg-dim);
-	\toverflow-wrap: anywhere;
+	flex: 1;
+	min-width: 0;
+	font-size: 11.5px;
+	color: var(--fg-dim);
+	overflow-wrap: anywhere;
 }
 .activity-drawer-status[data-state="sent"] {
-	\tcolor: var(--ok);
+	color: var(--ok);
 }
 .activity-drawer-status[data-state="live"] {
-	\tcolor: var(--accent);
+	color: var(--accent);
 }
 .activity-drawer-close {
-	\tflex: none;
-	\twidth: 30px;
-	\theight: 30px;
-	\tpadding: 0;
-	\tborder: 1px solid var(--line);
-	\tborder-radius: 8px;
-	\tbackground: var(--bg-raised);
-	\tcolor: var(--fg-dim);
-	\tfont-size: 18px;
-	\tline-height: 1;
-	\tcursor: pointer;
+	flex: none;
+	width: 30px;
+	height: 30px;
+	padding: 0;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--bg-raised);
+	color: var(--fg-dim);
+	font-size: 18px;
+	line-height: 1;
+	cursor: pointer;
 }
 .activity-drawer-close:hover,
 .activity-drawer-close:focus-visible {
-	\tcolor: var(--fg);
-	\tborder-color: var(--accent);
+	color: var(--fg);
+	border-color: var(--accent);
 }
 .activity-drawer-log {
-	\tflex: 0 1 auto;
-	\tmin-height: 0;
-	\toverflow-y: auto;
-	\toverscroll-behavior: contain;
-	\tpadding: 2px var(--pad) 10px;
-	\tdisplay: flex;
-	\tflex-direction: column;
-	\tgap: 8px;
+	flex: 0 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	padding: 2px var(--pad) 10px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
 }
 .activity-drawer-empty {
-	\tfont-size: 12px;
-	\tcolor: var(--fg-dim);
-	\tpadding: 4px 2px;
+	font-size: 12px;
+	color: var(--fg-dim);
+	padding: 4px 2px;
 }
 .activity-entry {
-	\tmin-width: 0;
-	\tdisplay: flex;
-	\tflex-direction: column;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
 }
 .activity-entry .thinking-indicator,
 .activity-entry details.tool {
-	\tmargin: 0;
+	margin: 0;
 }
 .activity-entry .load-full {
-	\tmargin: 4px 0 0;
+	margin: 4px 0 0;
 }
 .bash-disclosure {
-	\tbackground: var(--bg-soft);
-	\tborder: 1px solid var(--line);
-	\tborder-radius: 8px;
-	\toverflow: hidden;
+	background: var(--bg-soft);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	overflow: hidden;
 }
 .bash-disclosure > summary {
-	\tcursor: pointer;
-	\tpadding: 6px 9px;
-	\tfont-size: 0.8em;
-	\tcolor: var(--fg-dim);
-	\tlist-style: none;
+	cursor: pointer;
+	padding: 6px 9px;
+	font-size: 0.8em;
+	color: var(--fg-dim);
+	list-style: none;
 }
 .bash-disclosure > summary::-webkit-details-marker {
-	\tdisplay: none;
+	display: none;
 }
 .bash-disclosure > summary::before {
-	\tcontent: "▸ ";
-	\tcolor: var(--fg-faint);
+	content: "▸ ";
+	color: var(--fg-faint);
 }
 .bash-disclosure[open] > summary::before {
-	\tcontent: "▾ ";
+	content: "▾ ";
 }
 .bash-disclosure > .block.bash {
-	\tborder-left: 0;
-	\tborder-top: 1px solid var(--line);
-	\tborder-radius: 0;
-	\tpadding-left: 0;
+	border-left: 0;
+	border-top: 1px solid var(--line);
+	border-radius: 0;
+	padding-left: 0;
 }
