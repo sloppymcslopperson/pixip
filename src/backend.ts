@@ -120,15 +120,19 @@ function runVersionCommand(options: VersionProbeOptions): Promise<string> {
 
 /** Cheap `--version` probe; never throws to the caller. */
 export function probePiVersion(options: VersionProbeOptions): Promise<string | undefined> {
-	return runVersionCommand(options).then((stdout) => parsePiVersion(stdout));
+	return runVersionCommand(options)
+		.then((stdout) => parsePiVersion(stdout))
+		.catch(() => undefined);
 }
 
 /** Like probePiVersion, but keeps distribution identity as well as the Pi version. */
 export function probePiCommandVersion(options: VersionProbeOptions): Promise<PiVersionInfo | undefined> {
-	return runVersionCommand(options).then((stdout) => {
-		const info = parseVersionOutput(stdout);
-		return info.piVersion ? info : undefined;
-	});
+	return runVersionCommand(options)
+		.then((stdout) => {
+			const info = parseVersionOutput(stdout);
+			return info.piVersion ? info : undefined;
+		})
+		.catch(() => undefined);
 }
 
 /** Per-hub version probe seam; tests may replace it. */

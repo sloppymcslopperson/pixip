@@ -985,6 +985,12 @@ export function cachedBackendVersion(this: any, command: string): Promise<PiVers
 					env: this.options.env,
 					dataDir: this.options.dataDir,
 					timeoutMs: this.options.versionProbeTimeoutMs,
+				}).then((info) => {
+					if (!info?.piVersion) {
+						this.options.log(`pi version probe failed for ${command}: no version reported`);
+						return undefined;
+					}
+					return info;
 				});
 			})
 			.catch((error: unknown) => {

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, describe, it } from "node:test";
 
-import { parsePiVersion, parseVersionOutput } from "../src/backend.ts";
+import { parsePiVersion, parseVersionOutput, probePiCommandVersion, probePiVersion } from "../src/backend.ts";
 import { stopDaemon, fetchSessions, readLogTail, startDaemon, readDaemonState } from "../src/daemon.ts";
 import { optionsFilePath } from "../src/optionsFile.ts";
 import { PiPinMonitor, comparePiPin, sha256File } from "../src/piPin.ts";
@@ -55,6 +55,20 @@ describe("Pi version parsing and diagnostics", () => {
 		assert.deepEqual(parseVersionOutput("1.11.0\n"), { piVersion: "1.11.0" });
 		assert.deepEqual(parseVersionOutput("fake-host"), { piVersion: "fake-host" });
 		assert.equal(parsePiVersion(""), undefined);
+	});
+
+	it("resolves undefined instead of rejecting when the probe cannot run", async () => {
+		const missing = join(await tempRoot("pixip-probe-missing-"), "no-such-pi");
+		assert.equal(await probePiVersion({ command: missing }), undefined);
+		assert.equal(await probePiCommandVersion({ command: missing }), undefined);
+		assert.equal(await probePiVersion({ command: FIXTURE, env: { FAKE_PI_VERSION_FAIL: "1" } }), undefined);
+		assert.equal(await probePiCommandVersion({ command: FIXTURE, env: { FAKE_PI_VERSION_FAIL: "1" } }), undefined);
+
+		assert.equal(await probePiVersion({ command: FIXTURE, env: { FAKE_PI_VERSION: "1.10.0" } }), "1.10.0");
+		assert.deepEqual(await probePiCommandVersion({ command: FIXTURE, env: { FAKE_PI_VERSION: PI_BOLT_VERSION } }), {
+			piVersion: "1.10.0",
+			distribution: { name: "Pi-Bolt", version: "1.6.0" },
+		});
 	});
 });
 
