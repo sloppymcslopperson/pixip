@@ -4,6 +4,7 @@ import { chooseAttachment, clearPendingAttachment, setAttachMenu } from "./compo
 import { installComposerEditor, insertComposerText, normalizeComposerInput } from "./composerEditor.js";
 import { resize } from "./composerInput.js";
 import { bindScaleButton, readScale, setBarMenu, setScale, softRefresh } from "./controls.js";
+import { installActivityAffordance } from "./activityView.js";
 import { configureDashboard, showList, showProject } from "./dashboard.js";
 import { configureDashboardList, refreshDashboard } from "./dashboardList.js";
 import { configureDashboardWorktree } from "./dashboardWorktree.js";
@@ -435,5 +436,6 @@ configureNavigation({
 });
 initialInbox();
 installSearch();
+installActivityAffordance();
 route();
 void openFixturePanel();

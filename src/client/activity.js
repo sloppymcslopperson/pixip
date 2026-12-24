@@ -397,3 +397,42 @@ export function liveBash(activity, { bashId = "", entryId = null, message = {} }
 	};
 	return { ...live, items: replaceItem(live.items, item) };
 }
+
+// -------------------------------------------------------------- affordance mode
+
+export const ACTIVITY_MODE_KEY = "pixip.activityAffordance";
+
+export function parseActivityMode(value) {
+	return value === "summary" ? "summary" : "icons";
+}
+
+export function activityCounts(items) {
+	const counts = { thinking: 0, tool: 0, bash: 0 };
+	for (const item of Array.isArray(items) ? items : []) {
+		if (item?.kind in counts) counts[item.kind] += 1;
+	}
+	return counts;
+}
+
+export function activitySummaryParts(items) {
+	const { thinking, tool, bash } = activityCounts(items);
+	const parts = [];
+	if (thinking > 0) parts.push("thinking");
+	if (tool > 0) parts.push(tool === 1 ? "1 tool" : `${tool} tools`);
+	if (bash > 0) parts.push(bash === 1 ? "bash" : `${bash} bash`);
+	return parts;
+}
+
+/** Freeze the current live items into an owned (or trailing) activity owner. */
+export function liveOwnerFrom(activity, { key, kind = "assistant", entryId = null, trailing = false, timestamp } = {}) {
+	const owner = {
+		key,
+		kind,
+		entryId,
+		items: [...(activity?.items ?? [])],
+		live: true,
+	};
+	if (trailing) owner.trailing = true;
+	if (timestamp !== undefined) owner.timestamp = timestamp;
+	return owner;
+}

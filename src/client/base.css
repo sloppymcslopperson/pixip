@@ -226,8 +226,11 @@ textarea {
 	right: 0;
 	z-index: 12;
 	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
 	align-items: center;
-	gap: 10px;
+	gap: 8px 10px;
+	max-width: calc(100vw - 16px);
 	padding: 6px 8px;
 	white-space: nowrap;
 	background: var(--bg-raised);

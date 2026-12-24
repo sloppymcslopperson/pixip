@@ -786,3 +786,71 @@ details.tool.empty > summary {
 	line-height: 1;
 	padding: 2px 4px;
 }
+
+/* Per-message activity affordance: elided thinking/tools/bash live behind
+   compact chips or one summary button, above the drawer content. */
+.activity-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 5px;
+	margin: 0 0 0 12px;
+	min-width: 0;
+}
+.activity-chip,
+.activity-summary {
+	max-width: 100%;
+	min-width: 0;
+	padding: 2px 9px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--bg-soft);
+	color: var(--fg-dim);
+	font: inherit;
+	font-size: 0.77em;
+	line-height: 1.45;
+	cursor: pointer;
+	overflow-wrap: anywhere;
+}
+.activity-chip {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.activity-chip.thinking {
+	color: var(--fg-faint);
+}
+.activity-chip.tool {
+	color: var(--warn);
+}
+.activity-chip.bash {
+	color: var(--ok);
+}
+.activity-chip.active {
+	border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+	color: var(--accent);
+}
+.activity-chip.error {
+	border-color: color-mix(in srgb, var(--err) 55%, var(--line));
+	color: var(--err);
+}
+.activity-summary {
+	text-align: left;
+	white-space: normal;
+}
+.activity-chip:hover,
+.activity-chip:focus-visible,
+.activity-summary:hover,
+.activity-summary:focus-visible {
+	border-color: var(--accent);
+	color: var(--fg);
+}
+.activity-row.selected .activity-chip,
+.activity-row.selected .activity-summary {
+	border-color: var(--accent);
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg-soft));
+}
+.activity-row.live-temp .activity-chip.active {
+	animation: think-pulse 1.4s ease-in-out infinite;
+}

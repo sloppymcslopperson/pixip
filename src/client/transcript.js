@@ -1,6 +1,21 @@
 // Client transcript module; shared state lives in kernel/state.js.
 import { resolveAgentSender } from "./agentMessage.js";
+import { groupEntries, isVisibleTool } from "./activity.js";
 import { appendBlock, hideThinkingIndicator, scheduleThinkingPaint, showThinkingIndicator } from "./transcriptView.js";
+import {
+	beginLiveAssistantMessage,
+	beginLiveTurn,
+	completeLiveAnswer,
+	flushLiveToVisibleTool,
+	liveBashUpdate,
+	liveToolEndEvent,
+	liveToolStartEvent,
+	liveToolUpdateEvent,
+	placeLiveRow,
+	renderLiveRow,
+	setActivityModel,
+	settleLiveTurn,
+} from "./activityView.js";
 import { endCompaction, startCompaction } from "./compaction.js";
 import { applyLiveThinkingFrame, applyThinkingEvent, createLiveThought } from "./thinkingStream.js";
 import { installDeps } from "./configure.js";
@@ -11,17 +26,15 @@ import { applyInfo, renderPeerNotice, setBusy } from "./sessionView.js";
 import { queueFromEvent } from "./queue.js";
 import { reconcilePendingEcho, reconcilePendingQueue } from "./pendingView.js";
 import {
+	activityRowHtml,
 	assistantErrorBodyHtml,
 	assistantErrorHtml,
 	escapeHtml,
-	renderAssistant,
 	renderAssistantBody,
 	renderEntry,
 	renderUserContent,
 	summarizeArgs,
 	textOf,
-	thinkingBoxHtml,
-	thoughtTextOf,
 	toolBlock,
 	toolCallsOf,
 	toolResultParts,
@@ -201,41 +214,84 @@ function newestCompactionId(entries) {
 	return null;
 }
 
-export function htmlOf(entries, calls) {
+function rowsByAnchor(model) {
+	const anchors = new Map();
+	for (const owner of model?.owners ?? []) {
+		if (!owner?.items?.length) continue;
+		let anchor = owner.entryId;
+		if (!anchor) {
+			for (let index = owner.items.length - 1; index >= 0; index -= 1) {
+				const item = owner.items[index];
+				const id = item?.resultEntryId ?? item?.entryId;
+				if (id) {
+					anchor = id;
+					break;
+				}
+			}
+		}
+		if (!anchor) continue;
+		const list = anchors.get(anchor) ?? [];
+		list.push(owner);
+		anchors.set(anchor, list);
+	}
+	return anchors;
+}
+
+export function htmlOf(entries, calls, model = null, options = {}) {
 	const boundaryId = newestCompactionId(state.entries ?? []);
 	const context = {
 		sessionId: state.info?.id,
 		compaction: boundaryId && state.compactionMeta?.id === boundaryId ? state.compactionMeta : null,
 		sessions: state.sessions,
 	};
+	const grouping = model ?? groupEntries(entries, { sessionId: context.sessionId });
+	const anchors = rowsByAnchor(grouping);
+	const mode = options.mode ?? state.activityMode;
+	const selectedKey = options.selectedKey ?? state.activity?.selectedKey ?? null;
 	const blocks = [];
 	for (const entry of entries) {
 		if (entry?.type === "message" && entry.message?.role === "assistant") {
-			blocks.push(
-				tagAssistantEntry(renderAssistant(entry.message.content, false) + assistantErrorHtml(entry.message), entry),
-			);
-			continue;
-		}
-		if (entry?.type === "message" && entry.message?.role === "toolResult") {
+			const body = renderAssistantBody(entry.message.content ?? [], false);
+			const failure = assistantErrorHtml(entry.message);
+			const inner =
+				(body ? `<section class="block assistant"><div class="who">pi</div>${body}</section>` : "") + failure;
+			if (inner) blocks.push(tagAssistantEntry(inner, entry));
+		} else if (entry?.type === "message" && entry.message?.role === "toolResult") {
 			const call = calls.get(entry.message.toolCallId);
-			const { output, image } = toolResultParts(entry.message, context.sessionId);
-			blocks.push(
-				tagEntry(
-					toolBlock(
-						entry.message.toolName ?? call?.name ?? "tool",
-						call ? summarizeArgs(call.name, call.arguments) : "",
-						output,
-						entry.message.isError ? " error" : "",
-						null,
-						entry.message.toolCallId ?? "",
-						{ image },
+			const name = entry.message.toolName ?? call?.name ?? "tool";
+			if (isVisibleTool(name)) {
+				const { output, image } = toolResultParts(entry.message, context.sessionId);
+				blocks.push(
+					tagEntry(
+						toolBlock(
+							name,
+							call ? summarizeArgs(call.name, call.arguments) : "",
+							output,
+							entry.message.isError ? " error" : "",
+							null,
+							entry.message.toolCallId ?? "",
+							{ image },
+						),
+						entry,
 					),
-					entry,
-				),
-			);
-			continue;
+				);
+			}
+		} else if (entry?.type === "message" && entry.message?.role === "bashExecution") {
+			// Bash cards are elided from main chat; they live in the activity drawer.
+		} else {
+			const html = tagEntry(renderEntry(entry, context), entry);
+			if (html) blocks.push(html);
 		}
-		blocks.push(tagEntry(renderEntry(entry, context), entry));
+		for (const owner of anchors.get(entry?.id) ?? []) {
+			blocks.push(
+				activityRowHtml(owner.key, owner.items, {
+					mode,
+					selected: owner.key === selectedKey,
+					anchor: entry.id,
+					trailing: owner.trailing === true,
+				}),
+			);
+		}
 	}
 	return blocks.join("");
 }
@@ -257,25 +313,18 @@ export function applyFullEntry(frame) {
 	const index = state.entries.findIndex((item) => item?.id === id);
 	if (index < 0) return;
 	state.entries = state.entries.map((item, at) => (at === index ? entry : item));
-	const node = ui.log.querySelector(`[data-entry="${CSS.escape(id)}"]`);
-	if (!node) {
-		renderTranscript();
-		return;
-	}
-	const open = new Set([...node.querySelectorAll("details[open]")].map(detailsKey));
 	const distance = readingDistance(state.stick, ui.log.clientHeight, ui.log.scrollHeight, ui.log.scrollTop);
-	node.outerHTML = htmlOf([entry], callsFromEntries(state.entries));
-	const next = ui.log.querySelector(`[data-entry="${CSS.escape(id)}"]`);
-	if (next) {
-		for (const details of next.querySelectorAll("details")) {
-			if (open.has(detailsKey(details))) details.open = true;
-		}
+	const open = new Set();
+	for (const details of ui.log.querySelectorAll("details[open]")) {
+		const anchor = details.closest("[data-entry]")?.dataset.entry ?? "";
+		open.add(`${anchor}|${detailsKey(details)}`);
+	}
+	renderTranscript(distance);
+	for (const details of ui.log.querySelectorAll("details")) {
+		const anchor = details.closest("[data-entry]")?.dataset.entry ?? "";
+		if (open.has(`${anchor}|${detailsKey(details)}`)) details.open = true;
 	}
 	ui.log.scrollTop = restoreScrollTop(distance, ui.log.scrollHeight);
-	trackTools();
-	trackTruncated();
-	decorateRefBlocks(ui.log);
-	decorateAgentSenders(ui.log);
 }
 
 ui.log.addEventListener("click", (event) => {
@@ -308,6 +357,9 @@ export function renderTranscript(distance = null) {
 
 	state.tools.clear();
 	const calls = callsFromEntries(state.entries);
+	const model = groupEntries(state.entries, { sessionId: state.info?.id });
+	state.activity.completed.clear();
+	setActivityModel(model);
 
 	const entries = state.entries;
 	let { start } = planFirstPaint(entries, FIRST_PAINT_BYTES);
@@ -316,9 +368,10 @@ export function renderTranscript(distance = null) {
 	ui.log.innerHTML =
 		entries.length === 0
 			? '<div class="block meta">no messages yet — say something</div>'
-			: htmlOf(entries.slice(start), calls);
+			: htmlOf(entries.slice(start), calls, model);
 	if (older) ui.log.prepend(older);
 	renderPeerNotice();
+	renderLiveRow();
 	restore();
 	trackTools();
 	trackTruncated();
@@ -330,7 +383,7 @@ export function renderTranscript(distance = null) {
 	const fill = () => {
 		if (token !== fillToken || start === 0) return;
 		const { from } = planFillChunk(entries, start, FILL_CHUNK_BYTES);
-		ui.log.insertAdjacentHTML("afterbegin", htmlOf(entries.slice(from, start), calls));
+		ui.log.insertAdjacentHTML("afterbegin", htmlOf(entries.slice(from, start), calls, model));
 		if (older) ui.log.prepend(older);
 		renderPeerNotice();
 		restore();
@@ -483,11 +536,13 @@ export function handleEvent(event) {
 			liveAssistantTs = undefined;
 			setBusy(true);
 			state.liveThought = createLiveThought(false);
+			beginLiveTurn();
 			showThinkingIndicator();
 			break;
 		case "agent_settled":
 			hideThinkingIndicator();
 			state.liveThought = null;
+			settleLiveTurn();
 			setBusy(false);
 			break;
 		case "message_start": {
@@ -501,6 +556,7 @@ export function handleEvent(event) {
 				stampRef(section, tagForLiveMessage(message));
 				decorateAgentSenders(section);
 				void decorateUserRefs(section);
+				placeLiveRow();
 				if (state.info?.state === "busy") showThinkingIndicator();
 			} else if (message.role === "assistant") {
 				if (typeof message.timestamp === "number") liveAssistantTs = message.timestamp;
@@ -512,6 +568,8 @@ export function handleEvent(event) {
 					active: true,
 					expanded: state.liveThought?.expanded === true,
 				};
+				beginLiveAssistantMessage();
+				placeLiveRow();
 				showThinkingIndicator();
 			}
 			break;
@@ -526,12 +584,11 @@ export function handleEvent(event) {
 				if (typeof message.timestamp === "number") liveAssistantTs = message.timestamp;
 				const expanded = state.liveThought?.expanded === true;
 				hideThinkingIndicator();
-				const thought = thinkingBoxHtml(thoughtTextOf(message.content), { open: expanded });
 				const body = renderAssistantBody(message.content ?? [], false);
 				const section = state.streaming;
 				state.streaming = null;
-				let answer = null;
 				if (body) {
+					let answer;
 					if (section) {
 						section.innerHTML = `<div class="who">pi</div>${body}`;
 						answer = section;
@@ -544,15 +601,8 @@ export function handleEvent(event) {
 				}
 				const failure = assistantErrorBodyHtml(message);
 				if (failure) appendBlock("assistant error", failure, true);
-				if (thought) {
-					if (answer) answer.insertAdjacentHTML("beforebegin", thought);
-					else {
-						const holder = document.createElement("div");
-						holder.innerHTML = thought;
-						ui.log.append(holder.firstElementChild);
-						scheduleScroll();
-					}
-				}
+				placeLiveRow();
+				if (body || failure) completeLiveAnswer(message);
 				state.liveThought = { text: "", active: false, expanded };
 			}
 			if (message.role === "assistant" && Array.isArray(message.content)) {
@@ -570,6 +620,10 @@ export function handleEvent(event) {
 			}
 			const summary = summarizeArgs(event.toolName, event.args);
 			if (!event.toolName && !summary) break;
+			if (!isVisibleTool(event.toolName)) {
+				liveToolStartEvent(event);
+				break;
+			}
 			// Exactly one card per `toolCallId`: a replayed start can race the buffered
 			// original of the same frame, and a snapshot can already carry the result.
 			// Refresh the label instead of painting a second card.
@@ -585,11 +639,16 @@ export function handleEvent(event) {
 			if (el.firstElementChild && typeof liveAssistantTs === "number") {
 				stampRef(el.firstElementChild, tagForLiveMessage({ role: "assistant", timestamp: liveAssistantTs }));
 			}
+			placeLiveRow();
 			break;
 		}
 		case "tool_execution_update": {
 			const el = state.tools.get(event.toolCallId);
-			const out = el?.querySelector(".tool-out");
+			if (!el) {
+				liveToolUpdateEvent(event);
+				break;
+			}
+			const out = el.querySelector(".tool-out");
 			if (out && event.partialResult) out.textContent = textOf(event.partialResult.content);
 			break;
 		}
@@ -604,58 +663,55 @@ export function handleEvent(event) {
 				};
 				showThinkingIndicator();
 			}
-			const el = state.tools.get(event.toolCallId) ?? appendToolEndCard(event);
+			const existingCard = state.tools.get(event.toolCallId);
+			const call = callsFromEntries(state.entries).get(event.toolCallId);
+			const toolName = event.toolName ?? existingCard?.dataset.name ?? call?.name ?? "tool";
+			if (!isVisibleTool(toolName)) {
+				liveToolEndEvent({ ...event, toolName }, state.info?.id);
+				scheduleScroll();
+				break;
+			}
+			const el = existingCard ?? appendToolEndCard({ ...event, toolName });
 			if (!el) break;
 			const result = event.result ?? {};
 			const { output, image } = toolResultParts(
 				{
-					toolName: event.toolName ?? el.dataset.name ?? "tool",
+					toolName,
 					content: result.content,
 					details: result.details,
 				},
 				state.info?.id,
 			);
-			if (image) {
-				// An image card has a different shell (visible strip + folded text),
-				// so replace the placeholder rather than patching one property.
-				el.outerHTML = toolBlock(
-					event.toolName ?? el.dataset.name ?? "tool",
-					el.dataset.arg ?? "",
-					output,
-					event.isError ? " error" : "",
-					event.durationMs,
-					event.toolCallId,
-					{ image },
-				);
-				const next = ui.log.querySelector(`.tool[data-call="${CSS.escape(event.toolCallId)}"]`);
-				if (next) state.tools.set(event.toolCallId, next);
-				if (next && typeof liveAssistantTs === "number") {
-					stampRef(next, tagForLiveMessage({ role: "assistant", timestamp: liveAssistantTs }));
-				}
-				if (next) {
-					if (event.isError) next.classList.add("error");
-					const time = next.querySelector(".tool-time");
-					if (time && event.durationMs) time.textContent = `${event.durationMs}ms`;
-					next.classList.remove("empty");
-				}
-			} else {
-				const out = el.querySelector(".tool-out");
-				if (out) out.innerHTML = output;
-				if (event.isError) el.classList.add("error");
-				const time = el.querySelector(".tool-time");
-				if (time && event.durationMs) time.textContent = `${event.durationMs}ms`;
-				el.classList.remove("empty");
+			const summaryArg = el.dataset.arg ?? (call ? summarizeArgs(call.name, call.arguments) : "");
+			el.outerHTML = toolBlock(
+				toolName,
+				summaryArg,
+				output,
+				event.isError ? " error" : "",
+				event.durationMs,
+				event.toolCallId,
+				{ image },
+			);
+			const next = ui.log.querySelector(`.tool[data-call="${CSS.escape(event.toolCallId ?? "")}"]`);
+			if (next) state.tools.set(event.toolCallId, next);
+			if (next && typeof liveAssistantTs === "number") {
+				stampRef(next, tagForLiveMessage({ role: "assistant", timestamp: liveAssistantTs }));
 			}
+			if (next) {
+				if (event.isError) next.classList.add("error");
+				const time = next.querySelector(".tool-time");
+				if (time && event.durationMs) time.textContent = `${event.durationMs}ms`;
+				next.classList.remove("empty");
+			}
+			placeLiveRow();
+			flushLiveToVisibleTool(event.toolCallId, next ?? el);
 			scheduleScroll();
 			break;
 		}
 		case "bash_execution_update": {
 			// Verbatim event, matched by the id the client put on the bash frame.
-			const card = state.bash.get(event.id);
-			const out = card?.querySelector(".bash-out");
-			if (!out || typeof event.delta !== "string") break;
-			out.textContent += event.delta;
-			card.classList.remove("empty");
+			if (typeof event.delta !== "string") break;
+			liveBashUpdate(event.id, event.delta);
 			scheduleScroll();
 			break;
 		}
@@ -712,6 +768,7 @@ export function handleDelta(delta) {
 	if (delta.type !== "text_delta" && delta.type !== "text_end") return;
 	if (!state.streaming) {
 		state.streaming = appendBlock("assistant", '<div class="who">pi</div><div class="text live-text"></div>', true);
+		placeLiveRow();
 	}
 	const target = state.streaming.querySelector(".live-text");
 	if (!target) return;

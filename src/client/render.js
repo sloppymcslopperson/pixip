@@ -597,3 +597,129 @@ export function relativeTime(ms) {
 	if (hours < 24) return `${hours}h`;
 	return `${Math.floor(hours / 24)}d`;
 }
+
+/** Human-readable summary shape for the single-button activity affordance. */
+export function activitySummaryText(items, options = {}) {
+	const parts = [];
+	const counts = { thinking: 0, tool: 0, bash: 0 };
+	for (const item of Array.isArray(items) ? items : []) {
+		if (item?.kind in counts) counts[item.kind] += 1;
+	}
+	if (counts.thinking > 0) parts.push("thinking");
+	if (counts.tool > 0) parts.push(counts.tool === 1 ? "1 tool" : `${counts.tool} tools`);
+	if (counts.bash > 0) parts.push(counts.bash === 1 ? "bash" : `${counts.bash} bash`);
+	const live = options.live === true || options.working === true;
+	if (live) {
+		return parts.length > 0 ? `agent is working · ${parts.join(" · ")}` : "agent is working";
+	}
+	return parts.join(" · ");
+}
+
+function truncateTitle(text, limit = 120) {
+	const value = String(text ?? "")
+		.replace(/\s+/g, " ")
+		.trim();
+	if (value.length <= limit) return value;
+	return `${value.slice(0, Math.max(0, limit - 1)).trimEnd()}…`;
+}
+
+function chipOfItem(item) {
+	if (item.kind === "thinking") {
+		const active = item.active === true;
+		const snippet = truncateTitle(item.text, 80);
+		return {
+			kind: "thinking",
+			label: active ? "thinking…" : "thinking",
+			title: snippet ? `thinking: ${snippet}` : "thinking",
+			active,
+			error: false,
+		};
+	}
+	if (item.kind === "tool") {
+		const running = item.running === true || (item.resultMessage == null && item.resultEntryId == null);
+		const error = item.error === true;
+		const name = item.name || item.toolName || "tool";
+		const status = error ? "error" : running ? "running" : "done";
+		const bits = [name];
+		if (item.summary) bits.push(item.summary);
+		bits.push(status);
+		if (typeof item.durationMs === "number") bits.push(`${item.durationMs}ms`);
+		const duration = typeof item.durationMs === "number" ? ` ${formatDuration(item.durationMs)}` : "";
+		return {
+			kind: "tool",
+			label: running ? `${name}…` : error ? `${name} !` : `${name}${duration}`,
+			title: bits.join(" · "),
+			active: running,
+			error,
+		};
+	}
+	const message = item.message ?? {};
+	const command = message.command ?? "";
+	const running = message.running === true;
+	const error =
+		message.cancelled === true ||
+		(typeof message.error === "string" && message.error.length > 0) ||
+		(typeof message.exitCode === "number" && message.exitCode !== 0);
+	const status = message.error
+		? `failed: ${message.error}`
+		: message.cancelled
+			? "cancelled"
+			: running
+				? "running"
+				: typeof message.exitCode === "number"
+					? `exit ${message.exitCode}`
+					: "done";
+	const label = running ? `$ ${command}…` : `$ ${command}`;
+	return {
+		kind: "bash",
+		label,
+		title: truncateTitle(`bash: ${command} · ${status}`),
+		active: running,
+		error,
+	};
+}
+
+/** Inner buttons of an activity affordance row: icon chips or one summary button. */
+export function activityRowInnerHtml(ownerKey, items, options = {}) {
+	const mode = options.mode === "summary" ? "summary" : "icons";
+	const key = escapeHtml(ownerKey ?? "");
+	const list = Array.isArray(items) ? items : [];
+	const selected = options.selected === true;
+	const live = options.live === true;
+	const working = options.working === true;
+	if (mode === "summary") {
+		const text = activitySummaryText(list, { live, working });
+		if (!text) return "";
+		return `<button type="button" class="activity-summary" data-activity-owner="${key}" aria-label="${escapeHtml(text)}" aria-pressed="${selected}">${escapeHtml(text)}</button>`;
+	}
+	if (list.length === 0) {
+		if (!live && !working) return "";
+		return `<button type="button" class="activity-chip working active" data-activity-owner="${key}" aria-label="agent is working" aria-pressed="${selected}">working…</button>`;
+	}
+	return list
+		.map((item) => {
+			const chip = chipOfItem(item);
+			const itemId = escapeHtml(item.id ?? "");
+			const classes = ["activity-chip", chip.kind];
+			if (chip.active) classes.push("active");
+			if (chip.error) classes.push("error");
+			return `<button type="button" class="${classes.join(" ")}" data-activity-owner="${key}" data-activity-item="${itemId}" aria-label="${escapeHtml(chip.title)}" title="${escapeHtml(chip.title)}" aria-pressed="${selected}">${escapeHtml(chip.label)}</button>`;
+		})
+		.join("");
+}
+
+/** Full activity row wrapper with stable owner/anchor attributes. */
+export function activityRowHtml(ownerKey, items, options = {}) {
+	const inner = activityRowInnerHtml(ownerKey, items, options);
+	if (!inner) return "";
+	const classes = ["activity-row"];
+	if (options.selected === true) classes.push("selected");
+	if (options.live === true) classes.push("live-temp");
+	if (options.working === true) classes.push("working");
+	if (options.trailing === true) classes.push("trailing");
+	const key = escapeHtml(ownerKey ?? "");
+	const anchor = options.anchor ? ` data-activity-anchor="${escapeHtml(options.anchor)}"` : "";
+	const card = options.card ? ` data-activity-card="${escapeHtml(options.card)}"` : "";
+	const live = options.live === true ? ' data-activity-live="1"' : "";
+	return `<div class="${classes.join(" ")}" data-activity-owner="${key}"${anchor}${card}${live}>${inner}</div>`;
+}

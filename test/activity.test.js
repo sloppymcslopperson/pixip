@@ -2,17 +2,23 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+	ACTIVITY_MODE_KEY,
 	LIVE_OWNER_KEY,
+	activityCounts,
+	activitySummaryParts,
 	applyLiveThought,
 	createLiveActivity,
 	groupEntries,
 	isVisibleTool,
 	liveToolEnd,
 	liveBash,
+	liveOwnerFrom,
 	liveToolStart,
 	liveToolUpdate,
 	liveVisibleToolResult,
+	parseActivityMode,
 } from "../src/client/activity.js";
+import { activityRowHtml, activityRowInnerHtml, activitySummaryText } from "../src/client/render.js";
 
 function assistant(id, content, extra = {}) {
 	return { id, type: "message", message: { role: "assistant", content, ...extra } };
@@ -335,5 +341,85 @@ describe("live activity helpers", () => {
 		const tool = live.items.find((item) => item.callId === "orphan");
 		assert.equal(tool.error, true);
 		assert.equal(tool.output, "found");
+	});
+});
+
+describe("activity affordance", () => {
+	it("parses the persisted mode with icons as the default and exports its key", () => {
+		assert.equal(ACTIVITY_MODE_KEY, "pixip.activityAffordance");
+		assert.equal(parseActivityMode("summary"), "summary");
+		assert.equal(parseActivityMode("icons"), "icons");
+		assert.equal(parseActivityMode(null), "icons");
+		assert.equal(parseActivityMode("bogus"), "icons");
+	});
+
+	it("counts and summarizes activity items", () => {
+		const items = [
+			{ id: "t1", kind: "thinking", text: "plan" },
+			{ id: "c1", kind: "tool", name: "read", summary: "a.js", running: false, durationMs: 4 },
+			{ id: "c2", kind: "tool", name: "grep", running: true },
+			{ id: "b1", kind: "bash", message: { command: "npm test", running: false, exitCode: 0 } },
+		];
+		assert.deepEqual(activityCounts(items), { thinking: 1, tool: 2, bash: 1 });
+		assert.deepEqual(activitySummaryParts(items), ["thinking", "2 tools", "bash"]);
+		assert.equal(activitySummaryText(items), "thinking · 2 tools · bash");
+		assert.equal(activitySummaryText(items, { live: true }), "agent is working · thinking · 2 tools · bash");
+		assert.equal(activitySummaryText([], { live: true }), "agent is working");
+	});
+
+	it("renders wrapping icon chips with labels, status and selected state", () => {
+		const items = [
+			{ id: "t1", kind: "thinking", text: "plan", active: false },
+			{ id: "c1", kind: "tool", name: "read", summary: "a.js", running: true },
+			{ id: "b1", kind: "bash", message: { command: "ls", running: false, exitCode: 1 } },
+		];
+		const html = activityRowHtml("entry:e1", items, { mode: "icons", selected: true, anchor: "e1" });
+		assert.match(html, /class="activity-row selected"/);
+		assert.match(html, /data-activity-owner="entry:e1"/);
+		assert.match(html, /data-activity-anchor="e1"/);
+		assert.match(html, /data-activity-item="t1"/);
+		assert.match(html, /aria-label="thinking: plan"/);
+		assert.match(html, />thinking</);
+		assert.match(html, />read…</);
+		assert.match(html, /title="bash: ls · exit 1"/);
+		assert.match(html, /aria-pressed="true"/);
+		assert.match(html, /class="activity-chip bash error"/);
+	});
+
+	it("renders one summary button, or a working chip for an empty live turn", () => {
+		const items = [{ id: "c1", kind: "tool", name: "read", running: true }];
+		const summary = activityRowInnerHtml("live", items, { mode: "summary", live: true });
+		assert.match(summary, /class="activity-summary"/);
+		assert.match(summary, />agent is working · 1 tool</);
+		assert.equal(activityRowInnerHtml("entry:e1", [], { mode: "icons" }), "");
+		assert.match(activityRowHtml("live", [], { mode: "icons", live: true }), /working…/);
+		assert.equal(activityRowHtml("entry:e1", [], { mode: "summary" }), "");
+	});
+});
+
+describe("live temp-row owner transitions", () => {
+	it("freezes current items into an answer owner and resets cleanly", () => {
+		let live = applyLiveThought(createLiveActivity(), { text: "plan", active: false, phase: 1 });
+		live = liveToolStart(live, { toolCallId: "c1", toolName: "read", args: { path: "x" } });
+		const owner = liveOwnerFrom(live, { key: "live-answer:1", kind: "assistant", timestamp: 1 });
+		assert.equal(owner.key, "live-answer:1");
+		assert.equal(owner.kind, "assistant");
+		assert.equal(owner.timestamp, 1);
+		assert.equal(owner.items.length, 2);
+		assert.equal(owner.trailing, undefined);
+		// Snapshot/update after the freeze does not mutate the owned list.
+		const next = liveToolEnd(live, { toolCallId: "c1", toolName: "read", result: { content: [] } });
+		assert.notEqual(next.items[1], owner.items[1]);
+		assert.equal(owner.items[1].running, true);
+	});
+
+	it("marks a settled turn with no human message as a trailing owner", () => {
+		let live = liveBash(createLiveActivity(), { bashId: "b1", message: { command: "ls", output: "" } });
+		live = applyLiveThought(live, { text: "why", active: false, phase: 1 });
+		const owner = liveOwnerFrom(live, { key: "live-trailing:3", kind: "trailing", trailing: true });
+		assert.equal(owner.trailing, true);
+		assert.equal(owner.entryId, null);
+		assert.equal(owner.items.length, 2);
+		assert.equal(createLiveActivity().items.length, 0);
 	});
 });

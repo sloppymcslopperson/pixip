@@ -5,6 +5,7 @@ import { createAddonUi } from "../addonUi.js";
 import { createDisplayState } from "../displayState.js";
 import { createSessionCache } from "../sessionCache.js";
 import { COLLAPSED_STORAGE_KEY, KEEP_ACTIVE_STORAGE_KEY, parseCollapsed, parseKeepActive } from "../sessionGroups.js";
+import { createLiveActivity, ACTIVITY_MODE_KEY, parseActivityMode } from "../activity.js";
 import { DEFAULT_PERCENT } from "../transcriptScale.js";
 
 /** Dashboard collapse state from device-local storage; never throws. */
@@ -13,6 +14,15 @@ export function readCollapsedGroups() {
 		return parseCollapsed(localStorage.getItem(COLLAPSED_STORAGE_KEY));
 	} catch {
 		return {};
+	}
+}
+
+/** Activity affordance preference from device-local storage; never throws. */
+export function readActivityMode() {
+	try {
+		return parseActivityMode(localStorage.getItem(ACTIVITY_MODE_KEY));
+	} catch {
+		return "icons";
 	}
 }
 
@@ -95,6 +105,17 @@ export const state = {
 	display: createDisplayState(), // non-blocking display surfaces, MRU cache
 	models: [],
 	levels: [],
+	activityMode: readActivityMode(), // icons | summary (device-local)
+	activity: {
+		selectedKey: null,
+		model: null, // latest snapshot grouping {owners, ownerByKey, byEntry}
+		completed: new Map(), // completed live owners (answers, visible tool boundaries, trailing)
+		live: createLiveActivity(),
+		livePhase: 0,
+		liveActive: false,
+		liveWorking: false,
+		turnSeq: 0,
+	},
 	scale: DEFAULT_PERCENT, // transcript text size, percent (device-local)
 	coarse: window.matchMedia("(pointer: coarse)").matches,
 };
