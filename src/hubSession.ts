@@ -15,7 +15,7 @@ import { exportFileName } from "./client/sessionInfo.js";
 import { fallbackTitle, normalizeTitle, titlePrompt } from "./titles.ts";
 import { spawnEnv } from "./spawnEnv.ts";
 import { detectRepo, detectWorktree } from "./worktree.ts";
-import { frameEvent } from "./wire.ts";
+import { frameEvent, frameUiWithdraw } from "./wire.ts";
 import { pendingUiKey, removePendingReask } from "./pendingReask.ts";
 import { markUiResolved, settleDirectRequest } from "./hubLive.ts";
 import type { CommandPolicy, DynamicCommand, ModelSummary, SessionInfo } from "./wire.ts";
@@ -568,6 +568,7 @@ export async function uiResponse(
 		// Remember the answer before removal is written: a timeout that fired in
 		// the same tick must not record or re-broadcast an answered request.
 		markUiResolved(live, requestId);
+		this.broadcast(live, frameUiWithdraw(requestId));
 		const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
 		try {
 			await removePendingReask(this.pendingWrites, dataDir, pendingUiKey(live.info), requestId);
@@ -579,13 +580,14 @@ export async function uiResponse(
 		void this.refreshAwaitingUser(live);
 		return;
 	}
-	// A late browser answer for a direct request that was already answered,
-	// withdrawn or timed out is ignored: no Pi response and no re-ask record.
-	if (!pending && live.directUiIds?.has(requestId)) return;
+	// A late browser answer for a request that was already answered, withdrawn
+	// or timed out is ignored: no Pi response, no re-broadcast and no re-ask record.
+	if (!pending && (live.directUiIds?.has(requestId) || live.resolvedUi?.has(requestId))) return;
 	this.clearPendingUi(live, requestId);
 	// Remember the answer before the removal is written: a timeout that fired in
 	// the same tick must not record or re-broadcast an answered request.
 	markUiResolved(live, requestId);
+	if (pending) this.broadcast(live, frameUiWithdraw(requestId));
 	// Remove the recovery record before Pi sees the answer, so a crash right after
 	// the answer cannot bring the question back as a re-ask.
 	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);

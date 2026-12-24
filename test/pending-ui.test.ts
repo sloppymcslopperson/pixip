@@ -472,4 +472,38 @@ describe("pending extension UI", () => {
 			await hub.shutdown();
 		}
 	});
+
+	it("withdraws a Pi dialog from other tabs and ignores late answers", async () => {
+		const paths = await fixtureRoot("pixip-pending-withdraw-", { logName: "rpc.jsonl" });
+		const { hub, server, id, url } = await boot(paths);
+		const first = await connect(url, id);
+		const second = await connect(url, id);
+		const withdrawIds = (inbox: Inbox) =>
+			inbox.frames.filter((frame) => frame["t"] === "ui_withdraw").map((frame) => String(frame["id"] ?? ""));
+		try {
+			await waitFor(() => first.frames.some((frame) => frame["t"] === "snapshot"));
+			first.send({ t: "prompt", text: "go" });
+			await waitFor(() => uiRequests(first).length === 1);
+			await waitFor(() => uiRequests(second).length === 1);
+
+			first.send({ t: "ui", id: "ui-1", value: "Beta" });
+			await waitFor(async () => (await loggedResponses(paths)).some((entry) => entry["id"] === "ui-1"));
+			await waitFor(() => withdrawIds(second).includes("ui-1"));
+
+			// A late answer from the other tab is ignored: no second Pi response and
+			// no duplicate withdraw broadcast.
+			const withdrawsBefore = withdrawIds(second).length;
+			second.send({ t: "ui", id: "ui-1", value: "Alpha" });
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			const responses = (await loggedResponses(paths)).filter((entry) => entry["id"] === "ui-1");
+			assert.equal(responses.length, 1);
+			assert.equal(responses[0]?.["value"], "Beta");
+			assert.equal(withdrawIds(second).length, withdrawsBefore);
+		} finally {
+			first.close();
+			second.close();
+			await server.close();
+			await hub.shutdown();
+		}
+	});
 });

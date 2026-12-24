@@ -444,4 +444,38 @@ describe("direct extension panel channel", () => {
 			await hub.shutdown();
 		}
 	});
+
+	it("withdraws a direct panel from other tabs and ignores late answers", async () => {
+		const paths = await fixtureRoot("pixip-direct-multi-tab-", { logName: "rpc.jsonl" });
+		const { hub, server, id, logicalId, url, token } = await boot(paths);
+		const first = await connect(url, id);
+		const second = await connect(url, id);
+		try {
+			await waitFor(() => first.frames.some((frame) => frame["t"] === "snapshot"));
+			const responsePromise = postPanel(url, token, { title: "Multi tab" });
+			await waitFor(() => uiRequests(first).length === 1);
+			const directId = String(uiRequests(first)[0]?.["id"] ?? "");
+			await waitFor(() => uiRequests(second).length === 1);
+
+			first.send({ t: "ui", id: directId, value: "first" });
+			const response = await responsePromise;
+			assert.deepEqual(await response.json(), { value: "first" });
+			await waitFor(() => widthdrawIds(second).includes(directId));
+			const withdrawsBefore = widthdrawIds(second).filter((entry) => entry === directId).length;
+
+			second.send({ t: "ui", id: directId, value: "late" });
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			assert.equal(
+				(await loggedResponses(paths)).some((entry) => entry["id"] === directId),
+				false,
+			);
+			assert.equal(widthdrawIds(second).filter((entry) => entry === directId).length, withdrawsBefore);
+			assert.equal((await readRecords(paths, logicalId)).length, 0);
+		} finally {
+			first.close();
+			second.close();
+			await server.close();
+			await hub.shutdown();
+		}
+	});
 });
