@@ -16,8 +16,9 @@ import { fallbackTitle, normalizeTitle, titlePrompt } from "./titles.ts";
 import { spawnEnv } from "./spawnEnv.ts";
 import { detectRepo, detectWorktree } from "./worktree.ts";
 import { frameEvent, frameUiWithdraw } from "./wire.ts";
+import { displaySurfaceKey } from "./displaySurfaces.ts";
 import { pendingUiKey, removePendingReask } from "./pendingReask.ts";
-import { markUiResolved, settleDirectRequest } from "./hubLive.ts";
+import { markUiResolved, resetDisplaySurfaces, settleDirectRequest } from "./hubLive.ts";
 import type { CommandPolicy, DynamicCommand, ModelSummary, SessionInfo } from "./wire.ts";
 
 const run = promisify(execFile);
@@ -442,6 +443,7 @@ export async function importSession(
 	await this.upsertIndex(imported, logicalId, undefined, imported.name ? "manual" : undefined);
 
 	// The live session now *is* the imported one: follow its identity and cwd.
+	const previousSurfaceKey = displaySurfaceKey(live.info);
 	live.info.logicalId = logicalId;
 	live.info.cwd = imported.cwd;
 	if (imported.repo) live.info.repo = imported.repo;
@@ -455,7 +457,13 @@ export async function importSession(
 		)) as { cancelled?: boolean } | null) ?? {};
 	if (result.cancelled) return { info: live.info, cancelled: true };
 
-	const info = await this.rekeyFromState(live);
+	// The import moves the live session to a new logical key. Clear the old key
+	// and the in-memory surfaces without touching an existing target record's
+	// persisted cache; skip the rekey's own clear because it would target the
+	// already-mutated logical id.
+	if (previousSurfaceKey !== logicalId) await this.clearDisplaySurfaces(live.info.id, previousSurfaceKey);
+	else resetDisplaySurfaces.call(this, live);
+	const info = await this.rekeyFromState(live, { clearDisplay: false });
 	if (!info.name && imported.name) {
 		info.name = imported.name;
 		live.nameSource = "manual";
@@ -499,7 +507,11 @@ export async function newSession(this: any, id: string): Promise<SessionInfo> {
 	return await this.rekeyFromState(live);
 }
 
-export async function rekeyFromState(this: any, live: LiveSession): Promise<SessionInfo> {
+export async function rekeyFromState(
+	this: any,
+	live: LiveSession,
+	options?: { clearDisplay?: boolean },
+): Promise<SessionInfo> {
 	const state = (await live.proc.command({ type: "get_state" })) as {
 		sessionId?: string;
 		sessionFile?: string;
@@ -527,7 +539,9 @@ export async function rekeyFromState(this: any, live: LiveSession): Promise<Sess
 	// A rekey starts a new transcript: an accepted input from the old one can
 	// never be reconciled by an echo, so the attach reset must not replay it.
 	live.pendingInputs?.clear();
-	if (previous !== info.id) await this.clearDisplaySurfaces(info.logicalId ?? info.id);
+	if (previous !== info.id && options?.clearDisplay !== false) {
+		await this.clearDisplaySurfaces(info.logicalId ?? info.id);
+	}
 	this.live.delete(previous);
 	this.live.set(info.id, live);
 

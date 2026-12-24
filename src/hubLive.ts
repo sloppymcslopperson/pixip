@@ -574,15 +574,18 @@ export async function displayAction(this: any, id: string, surfaceId: string, va
 	await this.prompt(live.info.id, text, behavior);
 }
 
+/** Drop the in-memory display surfaces and tell subscribers to reset. */
+export function resetDisplaySurfaces(this: any, live: LiveSession): void {
+	live.display = emptyDisplaySurfaceState();
+	this.broadcast(live, frameDisplayReset([], null));
+}
+
 /** Session end/archive/delete/rekey: remove the persisted cache and in-memory copy. */
-export async function clearDisplaySurfaces(this: any, id: string): Promise<void> {
+export async function clearDisplaySurfaces(this: any, id: string, keyOverride?: string): Promise<void> {
 	const live = liveBySession(this, id);
 	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
-	const key = live ? displaySurfaceKey(live.info) : id;
-	if (live) {
-		live.display = emptyDisplaySurfaceState();
-		this.broadcast(live, frameDisplayReset([], null));
-	}
+	const key = keyOverride ?? (live ? displaySurfaceKey(live.info) : id);
+	if (live) resetDisplaySurfaces.call(this, live);
 	await clearStoredDisplaySurfaces(this.pendingWrites, dataDir, key);
 }
 

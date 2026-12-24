@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 import WebSocket from "ws";
 
@@ -10,8 +12,9 @@ import {
 	MAX_DISPLAY_SURFACES,
 	displaySurfaceFile,
 	readStoredDisplaySurfaces,
+	writeStoredDisplaySurfaces,
 } from "../src/displaySurfaces.ts";
-import { cleanupRoots, fixtureRoot, hubFor, spawns, waitFor, type TestPaths } from "./helpers/harness.ts";
+import { cleanupRoots, exists, fixtureRoot, hubFor, spawns, waitFor, type TestPaths } from "./helpers/harness.ts";
 
 interface Inbox {
 	frames: Array<Record<string, unknown>>;
@@ -344,6 +347,108 @@ describe("non-blocking display surfaces", () => {
 			assert.equal((await spawns(paths)).filter((record) => record["type"] === "prompt").length, before);
 		} finally {
 			inbox.close();
+			await server.close();
+			await hub.shutdown();
+		}
+	});
+
+	it("clears the old logical-id cache when an import moves the session to a new key", async () => {
+		const paths = await fixtureRoot("pixip-display-import-", { logName: "rpc.jsonl" });
+		const { hub, server, id, logicalId, url, token } = await boot(paths);
+		try {
+			assert.equal((await show(url, token, "alpha", a2ui("Alpha"))).status, 200);
+			await waitFor(async () => await exists(displaySurfaceFile(paths.dataDir, logicalId)));
+
+			const IMPORTED_ID = "03c3fd5f-cccc-7664-b952-f6673a2c7a8e";
+			const source = join(paths.dir, "foreign.jsonl");
+			await writeFile(
+				source,
+				`${JSON.stringify({
+					type: "session",
+					version: 3,
+					id: IMPORTED_ID,
+					cwd: paths.dir,
+					timestamp: "2026-11-21T00:00:00.000Z",
+				})}
+${JSON.stringify({ type: "message", id: "m1", parentId: null, message: { role: "user", content: "hi" } })}
+`,
+			);
+
+			const result = await hub.importSession(id, source);
+			assert.equal(result.cancelled, false);
+			assert.notEqual(result.info.logicalId, logicalId);
+			assert.equal(await exists(displaySurfaceFile(paths.dataDir, logicalId)), false);
+			const newKey = result.info.logicalId as string;
+			assert.equal(await exists(displaySurfaceFile(paths.dataDir, newKey)), false);
+			assert.deepEqual(await readStoredDisplaySurfaces(paths.dataDir, newKey), { surfaces: [], activeId: null });
+
+			// The new key owns subsequent surfaces.
+			assert.equal((await show(url, token, "beta", a2ui("Beta"))).status, 200);
+			await waitFor(async () => await exists(displaySurfaceFile(paths.dataDir, newKey)));
+			const stored = await readStoredDisplaySurfaces(paths.dataDir, newKey);
+			assert.deepEqual(
+				stored.surfaces.map((surface) => surface.surfaceId),
+				["beta"],
+			);
+		} finally {
+			await server.close();
+			await hub.shutdown();
+		}
+	});
+
+	it("preserves an existing logical record's display cache when importing into it", async () => {
+		const paths = await fixtureRoot("pixip-display-import-existing-", { logName: "rpc.jsonl" });
+		const IMPORTED_ID = "04d4ae6f-dddd-7664-b952-f6673a2c7a8f";
+		const TARGET_LOGICAL = "existing-logical-record";
+		await writeFile(
+			paths.indexPath,
+			`${JSON.stringify([
+				{
+					logicalId: TARGET_LOGICAL,
+					piId: IMPORTED_ID,
+					piIds: [IMPORTED_ID],
+					cwd: paths.dir,
+					createdAt: "2026-11-21T00:00:00.000Z",
+				},
+			])}
+`,
+		);
+		const targetState = {
+			surfaces: [
+				{
+					surfaceId: "kept",
+					payload: a2ui("Kept"),
+					updatedAt: "2026-11-21T00:00:00.000Z",
+				},
+			],
+			activeId: "kept",
+		};
+		await writeStoredDisplaySurfaces(new Map(), paths.dataDir, TARGET_LOGICAL, targetState);
+
+		const { hub, server, id, logicalId, url, token } = await boot(paths);
+		try {
+			assert.equal((await show(url, token, "old", a2ui("Old"))).status, 200);
+			await waitFor(async () => await exists(displaySurfaceFile(paths.dataDir, logicalId)));
+
+			const source = join(paths.dir, "foreign.jsonl");
+			await writeFile(
+				source,
+				`${JSON.stringify({
+					type: "session",
+					version: 3,
+					id: IMPORTED_ID,
+					cwd: paths.dir,
+					timestamp: "2026-11-21T00:00:00.000Z",
+				})}
+${JSON.stringify({ type: "message", id: "m1", parentId: null, message: { role: "user", content: "hi" } })}
+`,
+			);
+			const result = await hub.importSession(id, source);
+			assert.equal(result.cancelled, false);
+			assert.equal(result.info.logicalId, TARGET_LOGICAL);
+			assert.equal(await exists(displaySurfaceFile(paths.dataDir, logicalId)), false);
+			assert.deepEqual(await readStoredDisplaySurfaces(paths.dataDir, TARGET_LOGICAL), targetState);
+		} finally {
 			await server.close();
 			await hub.shutdown();
 		}
