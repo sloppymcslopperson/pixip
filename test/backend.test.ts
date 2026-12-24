@@ -151,6 +151,7 @@ describe("concurrent spawn tracking", () => {
 		const { backend, entries } = controlledBackend();
 		const hub = hubFor(paths, { backend, pendingUiGraceMs: 1000, reaskReplyMs: 1000 });
 		const first = hub.create(paths.dir, "first");
+		await waitFor(() => entries.length === 1);
 		const second = hub.create(paths.dir, "second");
 		await waitFor(() => entries.length === 2);
 		const token1 = String(entries[0]?.options.env?.["PIXIP_SESSION_TOKEN"] ?? "");
@@ -204,6 +205,8 @@ describe("concurrent spawn tracking", () => {
 			const { backend, entries } = controlledBackend();
 			const hub = hubFor(paths, { backend });
 			const failing = hub.create(paths.dir, "failing");
+			failing.catch(() => {});
+			await waitFor(() => entries.length === 1);
 			const healthy = hub.create(paths.dir, "healthy");
 			await waitFor(() => entries.length === 2);
 			const failToken = String(entries[0]?.options.env?.["PIXIP_SESSION_TOKEN"] ?? "");
