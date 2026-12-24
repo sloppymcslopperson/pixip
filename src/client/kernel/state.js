@@ -41,6 +41,7 @@ export const state = {
 	home: "", // $HOME for dashboard path shortening (device-local cache)
 	defaultCwd: "", // last discovery value, so list refreshes do not clear the form
 	sessions: [], // last dashboard list, for local re-renders
+	projectKey: null, // null = projects list, otherwise the open project's group key
 	collapsed: readCollapsedGroups(), // cwd key -> true when collapsed
 	keepActive: readKeepActive(), // pin hot/warm/newest when collapsed
 	pendingCreate: null, // dashboard `new` action waiting for the first session id

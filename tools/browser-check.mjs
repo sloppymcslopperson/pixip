@@ -182,6 +182,21 @@ async function waitForSession(page) {
 	await page.waitForFunction(() => document.querySelectorAll("#log .block").length > 0, { timeout: FLOW_TIMEOUT });
 }
 
+async function openProjectForSession(page, id) {
+	const cwd = await page.evaluate(async (id) => {
+		const list = await (await fetch("/api/sessions")).json();
+		const session = (Array.isArray(list) ? list : []).find((item) => item.id === id || item.logicalId === id);
+		return session?.repo ?? session?.cwd ?? "";
+	}, id);
+	await page.waitForSelector("#list .project-card", { timeout: FLOW_TIMEOUT });
+	await page.evaluate((cwd) => {
+		const cards = [...document.querySelectorAll("#list .project-card")];
+		const card = cards.find((item) => item.dataset.cwd === cwd) ?? cards[0];
+		card?.querySelector(".project-open")?.click();
+	}, cwd);
+	await page.waitForSelector(`#list .project-page .row[data-id="${id}"]`, { timeout: FLOW_TIMEOUT });
+}
+
 async function clickSurfaceButton(page, label) {
 	const clicked = await page.evaluate((label) => {
 		for (const button of document.querySelectorAll("#surface .surface-actions button")) {
@@ -453,7 +468,7 @@ async function runRefTagChipsFlow(page, base, sessionId, fixture) {
 	// Arrive through the dashboard so the sessions frame (tier 3) is in memory,
 	// the same path a phone user takes before opening a session.
 	await page.goto(base, { waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
-	await page.waitForSelector(`.row[data-id="${sessionId}"]`, { timeout: FLOW_TIMEOUT });
+	await openProjectForSession(page, sessionId);
 	await page.evaluate((id) => document.querySelector(`.row[data-id="${id}"] .row-open`)?.click(), sessionId);
 	await waitForSession(page);
 	const logical = await page.evaluate(async (id) => {
@@ -760,12 +775,38 @@ async function runAgentMessageFlow(page, base, sessionId, peerLogicalId) {
 
 async function runDashboardFlow(page, base, sessionId) {
 	await page.goto(base, { waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
-	const row = await page.waitForSelector(`.row[data-id="${sessionId}"]`, { timeout: FLOW_TIMEOUT });
-	assert.ok(row, "dashboard lists the seeded session");
+	await page.waitForSelector("#list .project-card", { timeout: FLOW_TIMEOUT });
+	const homeRows = await page.evaluate(() => document.querySelectorAll("#list .row[data-id]").length);
+	assert.equal(homeRows, 0, "dashboard home lists projects, not sessions");
+	const homeLayout = await page.evaluate(() => ({
+		scrollPage: document.body.classList.contains("scroll-page"),
+		display: getComputedStyle(document.body).display,
+		listOverflow: getComputedStyle(document.querySelector("#list")).overflowY,
+	}));
+	assert.deepEqual(
+		homeLayout,
+		{ scrollPage: true, display: "block", listOverflow: "visible" },
+		"dashboard home scrolls the document, not an inner pane",
+	);
+	await openProjectForSession(page, sessionId);
+	const row = await page.waitForSelector(`#list .project-page .row[data-id="${sessionId}"]`, {
+		timeout: FLOW_TIMEOUT,
+	});
+	assert.ok(row, "project page lists the seeded session");
+	assert.equal(
+		await page.evaluate(() => document.body.classList.contains("scroll-page")),
+		true,
+		"project page keeps document scrolling",
+	);
 	// Click in-page: a live `sessions` frame can replace the row between the
 	// selector wait and a Puppeteer click, which would detach the handle.
 	await page.evaluate((id) => document.querySelector(`.row[data-id="${id}"] .row-open`)?.click(), sessionId);
 	await waitForSession(page);
+	assert.equal(
+		await page.evaluate(() => document.body.classList.contains("scroll-page")),
+		false,
+		"session route restores its fixed pane layout",
+	);
 	await checkNoOverflow(page, "session open");
 }
 
@@ -946,7 +987,7 @@ async function runRefChipNavigationFlow(page, base, sessionId, fixture) {
 	// Cross-session history opens the owning session and targets the entry.
 	// Arrive through the dashboard so the sessions frame is in memory.
 	await page.goto(`${base}?flow=refjump-peer`, { waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
-	await page.waitForSelector(`.row[data-id="${sessionId}"]`, { timeout: FLOW_TIMEOUT });
+	await openProjectForSession(page, sessionId);
 	await page.evaluate((id) => document.querySelector(`.row[data-id="${id}"] .row-open`)?.click(), sessionId);
 	await waitForSession(page);
 	const peer = await page.evaluate(async () => {
@@ -1409,11 +1450,12 @@ async function runParkFlow(page, base, sessionId) {
 	await waitForSession(page);
 	const beforeBack = await page.evaluate(() => window.__pixipSockets);
 	await page.evaluate(() => document.querySelector("#back").click());
-	await page.waitForSelector(`.row[data-id="${sessionId}"] .row-open`, { timeout: FLOW_TIMEOUT });
+	await page.waitForSelector("#list .project-card", { timeout: FLOW_TIMEOUT });
 	await page.waitForFunction(() => !document.querySelector("#list").hidden, { timeout: FLOW_TIMEOUT });
 	const onList = await page.evaluate(() => window.__pixipSockets);
 	assert.ok(onList > beforeBack, "leaving the session opens the dashboard socket");
 
+	await openProjectForSession(page, sessionId);
 	await page.evaluate((id) => document.querySelector(`.row[data-id="${id}"] .row-open`)?.click(), sessionId);
 	await waitForSession(page);
 	const backInSession = await page.evaluate(() => window.__pixipSockets);
@@ -1441,9 +1483,10 @@ async function runToolAttachFlow(page, base, sessionId, hub) {
 
 	// Start a tool while this page is on the dashboard, then attach: the running
 	// call has no JSONL entry and its original start predates the socket.
-	await page.evaluate(() => document.querySelector("#back").click());
-	await page.waitForFunction(() => !document.querySelector("#list").hidden, { timeout: FLOW_TIMEOUT });
+	await page.goto(base, { waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
+	await page.waitForSelector("#list .project-card", { timeout: FLOW_TIMEOUT });
 	await inject(hub, sessionId, start);
+	await openProjectForSession(page, sessionId);
 	await page.evaluate((id) => document.querySelector(`.row[data-id="${id}"] .row-open`)?.click(), sessionId);
 	await waitForSession(page);
 	await page.waitForSelector(card, { timeout: FLOW_TIMEOUT });
@@ -1470,15 +1513,23 @@ async function runToolAttachFlow(page, base, sessionId, hub) {
 	await checkNoOverflow(page, "running tool card");
 }
 
-async function waitGroup(page, repo) {
+async function waitProject(page, repo) {
 	await page.waitForFunction(
 		(repo) =>
-			[...document.querySelectorAll("#list section.group")].some(
-				(section) => section.dataset.cwd === repo && section.querySelector(".group-toggle"),
-			),
+			[...document.querySelectorAll("#list section.project-card")].some((section) => section.dataset.cwd === repo),
 		{ timeout: FLOW_TIMEOUT },
 		repo,
 	);
+}
+
+async function openProject(page, repo) {
+	await page.evaluate((repo) => {
+		const card = [...document.querySelectorAll("#list section.project-card")].find(
+			(section) => section.dataset.cwd === repo,
+		);
+		card?.querySelector(".project-open")?.click();
+	}, repo);
+	await page.waitForSelector(`#list section.project-page[data-cwd="${repo}"]`, { timeout: FLOW_TIMEOUT });
 }
 
 async function openGroupMenu(page, selector) {
@@ -1488,7 +1539,7 @@ async function openGroupMenu(page, selector) {
 
 async function runWorktreeFlow(page, base, fixture) {
 	await page.goto(base, { waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
-	await waitGroup(page, fixture.repo);
+	await waitProject(page, fixture.repo);
 
 	const buttons = await page.evaluate(() => ({
 		plain: Boolean(document.querySelector("#new-row .new-plain")),
@@ -1516,13 +1567,8 @@ async function runWorktreeFlow(page, base, fixture) {
 	await page.click("#sheet .sheet-actions button:last-child");
 	await page.waitForFunction(() => document.querySelector("#sheet")?.hidden === true, { timeout: FLOW_TIMEOUT });
 
-	const repoSelector = `#list section.group[data-cwd="${fixture.repo}"]`;
-	const expanded = await page.$eval(
-		`${repoSelector} .group-toggle`,
-		(button) => button.getAttribute("aria-expanded") === "true",
-	);
-	if (!expanded)
-		await page.evaluate((selector) => document.querySelector(selector)?.click(), `${repoSelector} .group-toggle`);
+	await openProject(page, fixture.repo);
+	const repoSelector = `#list section.project-page[data-cwd="${fixture.repo}"]`;
 	await page.waitForSelector(`${repoSelector} section.worktree-group`, { timeout: FLOW_TIMEOUT });
 	await openGroupMenu(page, repoSelector);
 	const parentMenu = await page.evaluate(() =>

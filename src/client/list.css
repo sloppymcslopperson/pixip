@@ -287,3 +287,94 @@
 		white-space: nowrap;
 	}
 }
+
+/* ---- project cards (dashboard home) ---- */
+.project-card {
+	display: flex;
+	width: 100%;
+	background: var(--bg-soft);
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	overflow: hidden;
+}
+.project-card .project-open {
+	flex: 1;
+	min-width: 0;
+	text-align: left;
+	background: none;
+	border: 0;
+	color: inherit;
+	padding: 11px 12px;
+}
+.project-card .project-open:active {
+	background: var(--bg-raised);
+}
+.project-card .row-top {
+	display: flex;
+	gap: 8px;
+	align-items: center;
+}
+.project-card .row-name {
+	font-weight: 600;
+	font-size: 14px;
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.project-dots {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex: none;
+}
+.dot.working {
+	background: var(--warn);
+	animation: pulse 1.1s ease-in-out infinite;
+}
+.dot.finished {
+	background: var(--ok);
+}
+.project-branch {
+	flex: none;
+	max-width: 14ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	padding: 1px 7px;
+	font-size: 10px;
+	line-height: 1.5;
+	color: var(--fg-faint);
+}
+.project-meta {
+	color: var(--fg-faint);
+	font-size: 11px;
+	margin-top: 3px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.project-page {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+/* Dashboard and project pages scroll the document, so wheel/keyboard and the
+   whole viewport (including side gutters) scroll naturally. Session and inbox
+   routes keep their own fixed pane scrollers. */
+html.scroll-page,
+body.scroll-page {
+	height: auto;
+	min-height: 100%;
+}
+body.scroll-page {
+	display: block;
+	min-height: 100dvh;
+}
+body.scroll-page #list {
+	flex: none;
+	overflow: visible;
+}

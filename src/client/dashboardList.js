@@ -1,11 +1,11 @@
-// Dashboard session list and cwd groups. Pure display predicates are exported
-// for Node tests; the DOM builders stay event-driven and thin.
+// Dashboard projects list and project pages. Pure display predicates are
+// exported for Node tests; the DOM builders stay event-driven and thin.
 import { initialDirectory } from "./directoryPicker.js";
 import { installDeps } from "./configure.js";
 import { listSessions } from "./dashboardApi.js";
 import { openDirectorySheet } from "./dashboardPicker.js";
 import { openNewWorktreeSheet, openWorktreeSheet } from "./dashboardWorktree.js";
-import { bulkArchiveTargets, draftInputValue, groupDisplay } from "./dashboardModel.js";
+import { bulkArchiveTargets, draftInputValue, findProject, groupDisplay, projectSummary } from "./dashboardModel.js";
 import { beginNewSession } from "./navigation.js";
 import { escapeHtml, relativeTime } from "./render.js";
 import { displayState } from "./sessionInfo.js";
@@ -35,12 +35,26 @@ export async function refreshDashboard() {
 }
 
 export function renderList(sessions, defaultCwd = state.defaultCwd, home = state.home) {
-	closeGroupMenu();
 	const draft = ui.list.querySelector("#new-row input")?.value;
+	closeGroupMenu();
 	state.sessions = Array.isArray(sessions) ? sessions : [];
 	if (typeof defaultCwd === "string") state.defaultCwd = defaultCwd;
 	if (typeof home === "string") state.home = home;
 	ui.list.textContent = "";
+
+	if (state.projectKey) {
+		const group = findProject(state.sessions, state.projectKey);
+		if (!group) {
+			const empty = document.createElement("div");
+			empty.className = "row row-state";
+			empty.textContent = "project not found";
+			ui.list.append(empty);
+			return;
+		}
+		ui.list.append(renderProjectPage(group));
+		return;
+	}
+
 	const form = document.createElement("form");
 	form.id = "new-row";
 	const value = draftInputValue(draft, state.defaultCwd);
@@ -72,19 +86,64 @@ export function renderList(sessions, defaultCwd = state.defaultCwd, home = state
 	if (groups.length === 0) {
 		const empty = document.createElement("div");
 		empty.className = "row row-state";
-		empty.textContent = "no sessions yet";
+		empty.textContent = "no projects yet";
 		ui.list.append(empty);
 		return;
 	}
-	for (const group of groups) ui.list.append(renderGroup(group));
+	for (const group of groups) ui.list.append(renderProjectCard(group));
 }
 
-export function renderGroup(group) {
+export function renderProjectCard(group) {
+	const summary = projectSummary(group, state.home);
+	const section = document.createElement("section");
+	section.className = "project-card";
+	section.dataset.projectKey = group.key;
+	section.dataset.cwd = group.cwd || "";
+	const open = document.createElement("button");
+	open.type = "button";
+	open.className = "project-open";
+	const chip = summary.branch ? `<span class="project-branch">${escapeHtml(summary.branch)}</span>` : "";
+	const dots = summary.statuses.map((status) => `<span class="dot ${escapeHtml(status)}"></span>`).join("");
+	open.innerHTML = `<div class="row-top"><span class="project-dots">${dots}</span><span class="row-name">${escapeHtml(summary.label)}</span>${chip}</div><div class="project-meta">${escapeHtml(summary.meta)}</div>`;
+	open.addEventListener("click", () => {
+		location.hash = `p=${encodeURIComponent(group.key)}`;
+	});
+	section.append(open);
+	return section;
+}
+
+export function renderProjectPage(group) {
+	const section = document.createElement("section");
+	section.className = "project-page";
+	section.dataset.projectKey = group.key;
+	section.dataset.cwd = group.cwd || "";
+	const head = document.createElement("div");
+	head.className = "group-head";
+	head.append(makeGroupControl(group, false, false, 0), makeGroupAdd(group, head));
+	section.append(head);
+	if (group.sessions.length > 0) {
+		const rows = document.createElement("div");
+		rows.className = "group-rows";
+		for (const session of group.sessions) rows.append(sessionRow(session));
+		section.append(rows);
+	}
+	for (const child of group.worktrees) section.append(renderGroup(child, { defaultExpanded: true }));
+	if (group.sessions.length === 0 && group.worktrees.length === 0) {
+		const empty = document.createElement("div");
+		empty.className = "row row-state";
+		empty.textContent = "no sessions yet";
+		section.append(empty);
+	}
+	return section;
+}
+
+export function renderGroup(group, options = {}) {
 	const section = document.createElement("section");
 	section.className = group.kind === "worktree" ? "group worktree-group" : "group";
 	section.dataset.cwd = group.cwd;
-	// Open states persist; a group seen for the first time starts collapsed.
-	const collapsed = state.collapsed[group.key] !== false;
+	// Worktree children on a project page start open; a stored toggle wins.
+	const collapsed =
+		options.defaultExpanded === true ? state.collapsed[group.key] === true : state.collapsed[group.key] !== false;
 	const display = groupDisplay({ sessions: group.sessions }, collapsed, state.keepActive);
 	const view = display.view;
 	const hidden = groupSessionCount(group) - view.rows.length;
@@ -92,30 +151,7 @@ export function renderGroup(group) {
 	const head = document.createElement("div");
 	head.className = "group-head";
 	const control = makeGroupControl(group, collapsed, canToggle, hidden);
-	head.append(control);
-	if (group.kind === "plain") {
-		const add = document.createElement("button");
-		add.type = "button";
-		add.className = "group-new";
-		add.textContent = "+";
-		add.title = "new session here";
-		add.setAttribute("aria-label", `New session in ${groupLabel(group, state.home)}`);
-		add.addEventListener("click", () => beginNewSession(group.cwd));
-		head.append(add);
-	} else {
-		const add = document.createElement("button");
-		add.type = "button";
-		add.className = "group-new";
-		add.textContent = "+";
-		add.title = "session actions";
-		add.setAttribute("aria-label", `Actions for ${groupLabel(group, state.home)}`);
-		add.setAttribute("aria-haspopup", "menu");
-		add.addEventListener("click", (event) => {
-			event.stopPropagation();
-			openGroupMenu(head, group);
-		});
-		head.append(add);
-	}
+	head.append(control, makeGroupAdd(group, head));
 	section.append(head);
 	if (view.rows.length > 0) {
 		const rows = document.createElement("div");
@@ -124,9 +160,30 @@ export function renderGroup(group) {
 		section.append(rows);
 	}
 	if (!collapsed && group.kind === "repo") {
-		for (const child of group.worktrees) section.append(renderGroup(child));
+		for (const child of group.worktrees) section.append(renderGroup(child, options));
 	}
 	return section;
+}
+
+function makeGroupAdd(group, head) {
+	const add = document.createElement("button");
+	add.type = "button";
+	add.className = "group-new";
+	add.textContent = "+";
+	if (group.kind === "plain") {
+		add.title = "new session here";
+		add.setAttribute("aria-label", `New session in ${groupLabel(group, state.home)}`);
+		add.addEventListener("click", () => beginNewSession(group.cwd));
+	} else {
+		add.title = "session actions";
+		add.setAttribute("aria-label", `Actions for ${groupLabel(group, state.home)}`);
+		add.setAttribute("aria-haspopup", "menu");
+		add.addEventListener("click", (event) => {
+			event.stopPropagation();
+			openGroupMenu(head, group);
+		});
+	}
+	return add;
 }
 
 function makeGroupControl(group, collapsed, canToggle, hidden) {

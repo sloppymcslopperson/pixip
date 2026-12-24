@@ -25,7 +25,7 @@ import {
 import { lastEntryId } from "./transcriptWindow.js";
 import { updateComposerRefTags } from "./reftagResolve.js";
 import { state } from "./kernel/state.js";
-import { ui } from "./kernel/ui.js";
+import { setPageScroll, ui } from "./kernel/ui.js";
 
 let deps;
 
@@ -51,6 +51,7 @@ export function beginNewSession(cwd, worktree) {
 }
 
 export function showPendingSession() {
+	setPageScroll(false);
 	clearCompaction();
 	state.sessionId = null;
 	resetFrameLog(state.liveLog);
@@ -123,6 +124,7 @@ export function failPendingSession(message) {
 
 export function openSession(id) {
 	if (state.sessionId === id) return;
+	setPageScroll(false);
 	clearCompaction();
 	cacheCurrentSession();
 	parkCurrentSession();

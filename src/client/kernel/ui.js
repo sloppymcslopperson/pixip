@@ -61,3 +61,10 @@ export const ui = {
 	sheet: $("#sheet"),
 	toast: $("#toast"),
 };
+
+/** Route layout: dashboard/project pages scroll the document; sessions and inbox keep a fixed pane. */
+export function setPageScroll(enabled) {
+	const on = enabled === true;
+	document.documentElement.classList.toggle("scroll-page", on);
+	document.body.classList.toggle("scroll-page", on);
+}

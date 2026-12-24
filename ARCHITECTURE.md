@@ -743,13 +743,16 @@ linked worktree from the session cwd and inherits its metadata, so a manually
 opened path joins the right group. A non-repo worktree request fails with git's
 message and creates no session.
 
-The dashboard groups sessions as one parent per repository with direct
-main-repo rows and one child per worktree. A manually opened worktree row
-synthesizes its parent from `worktree.repo`. `+` opens an anchored menu: a repo
-parent offers `new` and `new with worktree`, a worktree child offers `new` (same
-directory, no git mutation) and `delete`. The top new-session form has both
-buttons; `new with worktree` fetches `GET /api/worktrees` first, then shows an
-editable slug with the resulting directory and `pixip/<slug>` branch.
+The dashboard home lists one project card per repository or plain directory
+group, with its combined state dot, session/worktree/active counts and the
+repository branch. Opening a card routes to `#p=<group key>`, a project page
+that shows its direct sessions and worktree children (a manually opened worktree
+synthesizes its parent from `worktree.repo`). On that page `+` opens an anchored
+menu: a repo parent offers `new` and `new with worktree`, a worktree child
+offers `new` (same directory, no git mutation) and `delete`. The home
+new-session form has both buttons; `new with worktree` fetches
+`GET /api/worktrees` first, then shows an editable slug with the resulting
+directory and `pixip/<slug>` branch.
 
 Delete is explicit and never automatic: stop, archive and session delete leave
 the tree alone. `DELETE /api/worktrees` refuses a tree referenced by any listed
@@ -1285,12 +1288,13 @@ still the only way to make the child itself fast, and is deliberately not done
 ## UI strategy (responsiveness on a phone)
 
 - dashboard sessions are grouped hierarchically by repository and worktree
-  (`src/client/sessionGroups.js`, pure and unit-tested). A parent repo group
-  counts all descendants and owns direct rows plus child worktree cards; plain
-  directories stay flat. A collapsed group keeps every hot (`busy`/`starting`)
-  or warm (`idle`) direct session plus its newest direct session visible, and
-  hides its worktree children. Collapse state and the pinning toggle are
-  device-local (`localStorage`), and group paths are shortened with `home` from
+  (`src/client/sessionGroups.js`, pure and unit-tested). The home route renders
+  one project card per top-level group; `#p=<key>` renders that project's page
+  with direct rows and child worktree sections. A parent repo group counts all
+  descendants; plain directories stay flat. A collapsed worktree group keeps
+  every hot (`busy`/`starting`) or warm (`idle`) direct session plus its newest
+  direct session visible. Collapse state and the pinning toggle are device-local
+  (`localStorage`), and group paths are shortened with `home` from
   `/api/info`/`hello`;
 - each group header carries the git branch for its cwd. The hub resolves it once
   per distinct cwd on the session-list path (`git rev-parse --abbrev-ref HEAD`,
@@ -1350,7 +1354,7 @@ protocol path is still one obvious place to start:
 | `src/client/{sheetShell,clipboard,sendState}.js`                            | small seams: modal shell primitives, clipboard helpers, composer send-state selectors                                                                                                                 |
 | `src/client/dashboard.js`                                                   | dashboard surface: list shell, archive/delete actions, settings entry                                                                                                                                 |
 | `src/client/dashboardApi.js`                                                | dashboard HTTP surface: sessions, archives, directories, uploads                                                                                                                                      |
-| `src/client/dashboardList.js`                                               | dashboard session list and cwd groups                                                                                                                                                                 |
+| `src/client/dashboardList.js`                                               | dashboard project cards, project pages and worktree groups                                                                                                                                            |
 | `src/client/dashboardPicker.js`                                             | directory picker sheet transitions and DOM                                                                                                                                                            |
 | `src/client/dashboardSettings.js`                                           | settings, archive and trash sheets                                                                                                                                                                    |
 | `src/client/dashboardModel.js`                                              | pure dashboard view model (no DOM, HTTP or kernel state)                                                                                                                                              |

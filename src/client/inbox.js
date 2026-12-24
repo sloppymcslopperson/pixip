@@ -28,7 +28,7 @@ import {
 import { relativeTime } from "./render.js";
 import { inboxRefButton } from "./reftagActions.js";
 import { state } from "./kernel/state.js";
-import { ui } from "./kernel/ui.js";
+import { setPageScroll, ui } from "./kernel/ui.js";
 
 const WARN_KEY = "pixip.inbox.warned";
 
@@ -155,6 +155,7 @@ async function loadInbox() {
  * the header's back button, exactly like a session page.
  */
 export async function showInboxPage() {
+	setPageScroll(false);
 	viewState.archived = false;
 	viewState.expanded = null;
 	ui.list.hidden = true;

@@ -4,9 +4,11 @@ import { describe, it } from "node:test";
 import {
 	bulkArchiveTargets,
 	draftInputValue,
+	findProject,
 	groupDisplay,
 	inactiveSessions,
 	pickerPlan,
+	projectSummary,
 	storedSheetModel,
 } from "../src/client/dashboardModel.js";
 
@@ -211,5 +213,124 @@ describe("storedSheetModel", () => {
 		);
 		assert.match(model.rows[0].meta, /^~\/proj · now$/);
 		assert.match(model.rows[1].meta, /^\/srv · now$/);
+	});
+});
+
+describe("project cards", () => {
+	const sessions = [
+		{
+			id: "main",
+			cwd: "/home/x/proj",
+			repo: "/home/x/proj",
+			state: "busy",
+			branch: "main",
+			lastActivity: 100,
+		},
+		{
+			id: "wt",
+			cwd: "/home/x/pixip_worktrees/proj/fix",
+			repo: "/home/x/proj",
+			state: "idle",
+			branch: "pixip/fix",
+			worktree: {
+				repo: "/home/x/proj",
+				path: "/home/x/pixip_worktrees/proj/fix",
+				branch: "pixip/fix",
+				pixipActive: true,
+			},
+			lastActivity: 200,
+		},
+		{ id: "plain", cwd: "/home/x/notes", state: "stopped", lastActivity: 50 },
+	];
+
+	it("summarizes a repo project across its main tree and worktrees", () => {
+		const repo = projectSummary(
+			{
+				key: "repo:/home/x/proj",
+				kind: "repo",
+				cwd: "/home/x/proj",
+				repo: "/home/x/proj",
+				sessions: [sessions[0]],
+				worktrees: [
+					{
+						key: "worktree:/home/x/pixip_worktrees/proj/fix",
+						kind: "worktree",
+						cwd: "/home/x/pixip_worktrees/proj/fix",
+						branch: "pixip/fix",
+						sessions: [sessions[1]],
+					},
+				],
+				allSessions: [sessions[1], sessions[0]],
+			},
+			"/home/x",
+		);
+		assert.equal(repo.label, "~/proj");
+		assert.deepEqual(repo.statuses, ["working", "finished"]);
+		assert.equal(repo.sessions, 2);
+		assert.equal(repo.worktrees, 1);
+		assert.equal(repo.active, 2);
+		assert.equal(repo.meta, "2 sessions · 1 worktree · 2 active");
+		assert.equal(repo.branch, "main");
+	});
+
+	it("shows working and finished indicators together when both exist", () => {
+		const group = {
+			key: "plain",
+			kind: "plain",
+			cwd: "/plain",
+			sessions: [
+				{ id: "a", state: "busy" },
+				{ id: "b", state: "idle" },
+				{ id: "c", state: "stopped" },
+			],
+		};
+		assert.deepEqual(projectSummary(group, "/home/x").statuses, ["working", "finished"]);
+		assert.deepEqual(projectSummary({ ...group, sessions: [{ id: "a", state: "busy" }] }, "/home/x").statuses, [
+			"working",
+		]);
+		assert.deepEqual(projectSummary({ ...group, sessions: [{ id: "b", state: "idle" }] }, "/home/x").statuses, [
+			"finished",
+		]);
+		assert.deepEqual(projectSummary({ ...group, sessions: [{ id: "c", state: "stopped" }] }, "/home/x").statuses, [
+			"stopped",
+		]);
+	});
+
+	it("shows one red dot for any error, else one pink dot for any waiting", () => {
+		const group = {
+			key: "plain",
+			kind: "plain",
+			cwd: "/plain",
+			sessions: [
+				{ id: "a", state: "busy" },
+				{ id: "b", state: "idle", awaitingUser: true },
+				{ id: "c", state: "error" },
+			],
+		};
+		assert.deepEqual(projectSummary(group, "/home/x").statuses, ["error"]);
+		assert.deepEqual(projectSummary({ ...group, sessions: group.sessions.slice(0, 2) }, "/home/x").statuses, [
+			"waiting",
+		]);
+		assert.deepEqual(
+			projectSummary(
+				{
+					...group,
+					sessions: [
+						{ id: "b", state: "idle", awaitingUser: true },
+						{ id: "d", state: "idle" },
+					],
+				},
+				"/home/x",
+			).statuses,
+			["waiting"],
+		);
+	});
+
+	it("finds the top-level project for a route key", () => {
+		const all = findProject(sessions, "repo:/home/x/proj");
+		assert.equal(all.kind, "repo");
+		assert.equal(all.allSessions.length, 2);
+		assert.equal(findProject(sessions, "/home/x/notes").key, "/home/x/notes");
+		assert.equal(findProject(sessions, "missing"), null);
 	});
 });

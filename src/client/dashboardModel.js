@@ -2,7 +2,17 @@
 // (dashboardList, dashboardPicker, dashboardSettings) call these and paint.
 import { filterDirEntries, parentDirectory } from "./directoryPicker.js";
 import { relativeTime } from "./render.js";
-import { groupLabel, groupSessions, groupView } from "./sessionGroups.js";
+import { displayState } from "./sessionInfo.js";
+import {
+	countLabel,
+	groupBranch,
+	groupLabel,
+	groupSessionCount,
+	groupSessionTree,
+	groupSessions,
+	groupView,
+	isActiveSession,
+} from "./sessionGroups.js";
 
 /** Keep a cwd the user is typing when a list refresh repaints the form. */
 export function draftInputValue(draft, fallback) {
@@ -62,6 +72,53 @@ export function pickerPlan(pickerState, home) {
 		entries,
 		message: entries.length === 0 ? (pickerState.filter ? "no matching directories" : "no subdirectories") : null,
 	};
+}
+
+/** One top-level repo/plain group as a project card on the main list. */
+export function projectSummary(group, home) {
+	const sessions = Array.isArray(group?.allSessions)
+		? group.allSessions
+		: [
+				...(group?.sessions ?? []),
+				...(Array.isArray(group?.worktrees) ? group.worktrees.flatMap((child) => child.sessions ?? []) : []),
+			];
+	const states = sessions.map(displayState);
+	let statuses;
+	if (states.includes("error")) {
+		statuses = ["error"];
+	} else if (states.includes("waiting")) {
+		statuses = ["waiting"];
+	} else {
+		statuses = [];
+		const working = states.some((state) => state === "busy" || state === "starting");
+		const finished = states.includes("idle");
+		if (working) statuses.push("working");
+		if (finished) statuses.push("finished");
+		if (statuses.length === 0 && states.length > 0) statuses.push("stopped");
+	}
+	const total = groupSessionCount(group);
+	const worktrees = Array.isArray(group?.worktrees) ? group.worktrees.length : 0;
+	const active = sessions.filter(isActiveSession).length;
+	const parts = [countLabel(total)];
+	if (worktrees > 0) parts.push(`${worktrees} worktree${worktrees === 1 ? "" : "s"}`);
+	if (active > 0) parts.push(`${active} active`);
+	return {
+		key: group.key,
+		kind: group.kind,
+		cwd: group.cwd,
+		label: groupLabel(group, home),
+		branch: group.kind === "repo" ? groupBranch(group) : "",
+		statuses,
+		sessions: total,
+		worktrees,
+		active,
+		meta: parts.join(" · "),
+	};
+}
+
+/** Find the top-level project group behind a `#p=<key>` route. */
+export function findProject(sessions, key) {
+	return groupSessionTree(sessions).find((group) => group.key === key) ?? null;
 }
 
 /** Title, hint, empty text and row labels for the archived/trash sheet. */

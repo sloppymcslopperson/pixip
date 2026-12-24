@@ -184,11 +184,11 @@ export async function openSettingsSheet() {
 	});
 	const text = document.createElement("span");
 	text.className = "settings-text";
-	text.textContent = "Keep hot/warm and newest sessions visible when collapsed";
+	text.textContent = "Keep hot/warm and newest sessions visible when a worktree is collapsed";
 	label.append(checkbox, text);
 	const hint = document.createElement("div");
 	hint.className = "settings-hint";
-	hint.textContent = "Hot = busy or starting · warm = idle. Off hides every row when a group is collapsed.";
+	hint.textContent = "Hot = busy or starting · warm = idle. Off hides every row when a worktree group is collapsed.";
 	const actions = document.createElement("div");
 	actions.className = "sheet-actions";
 	const archivedButton = document.createElement("button");

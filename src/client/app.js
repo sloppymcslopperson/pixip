@@ -4,7 +4,7 @@ import { chooseAttachment, clearPendingAttachment, setAttachMenu } from "./compo
 import { installComposerEditor, insertComposerText, normalizeComposerInput } from "./composerEditor.js";
 import { resize } from "./composerInput.js";
 import { bindScaleButton, readScale, setBarMenu, setScale, softRefresh } from "./controls.js";
-import { configureDashboard, showList } from "./dashboard.js";
+import { configureDashboard, showList, showProject } from "./dashboard.js";
 import { configureDashboardList, refreshDashboard } from "./dashboardList.js";
 import { configureDashboardWorktree } from "./dashboardWorktree.js";
 import { initialInbox, renderInboxBar, showInboxPage } from "./inbox.js";
@@ -301,7 +301,8 @@ window.addEventListener("keydown", (event) => {
 });
 
 ui.back.addEventListener("click", () => {
-	location.hash = "";
+	const returnProject = state.sessionId && state.projectKey;
+	location.hash = returnProject ? `p=${encodeURIComponent(state.projectKey)}` : "";
 });
 ui.stop.addEventListener("click", () => {
 	send({ t: "stop" });
@@ -419,6 +420,7 @@ configureBackgroundStore({ dispatch: (id, frame) => handleFrame(id, frame) });
 configureNavigation({
 	openSession,
 	showList,
+	showProject,
 	showInbox: () => {
 		cacheCurrentSession();
 		parkCurrentSession();
