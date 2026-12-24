@@ -243,7 +243,7 @@ Port notes only; the user-facing rules above are the contract.
 
 ### Transport selection and the panel contract
 
-The questionnaire picks its transport by capability, not configuration: the shared `pixip-panel` client first (injected channel, direct `POST /api/extension/ui` when `PIXIP_DAEMON_URL` and `PIXIP_SESSION_TOKEN` are present, or legacy `ctx.ui.panel`), then `ctx.mode === "tui" && typeof ctx.ui.custom === "function"`, then `ui.select`. Both `pixip-pi-host` and stock Pi `--use-system-pi` children receive the direct channel env. `hostCollectsTypedText()` reads `/proc` up the parent chain for `pi-acp` (overridable with `PIXIP_QUESTIONNAIRE_TYPED_TEXT`), a Linux-only heuristic that returns true when it cannot read the chain.
+The questionnaire picks its transport by capability, not configuration: the shared `pixip-panel` client first (injected channel, direct `POST /api/extension/ui` when `PIXIP_DAEMON_URL` and `PIXIP_SESSION_TOKEN` are present, or legacy `ctx.ui.panel`), then `ctx.mode === "tui" && typeof ctx.ui.custom === "function"`, then `ui.select`. Stock Pi, Pi-Bolt and any other configured Pi RPC child receive the direct channel env. `hostCollectsTypedText()` reads `/proc` up the parent chain for `pi-acp` (overridable with `PIXIP_QUESTIONNAIRE_TYPED_TEXT`), a Linux-only heuristic that returns true when it cannot read the chain.
 
 The panel payload is `{title, mode: "a2ui", surfaceId, messages}` with exactly one `createSurface` and the v1.0 Basic catalog; components are `Column`, `Text`, `Tabs`, `ChoicePicker`, `TextField`, `CheckBox`, `Button`, `Row`. Data model is `{answers: {[questionId]: {selected: [], custom: "", moreInfo: false}}}`; `sendDataModel` is false. Submit sends `{event: {name: "submit", context: {answers: {"@path": "/answers"}}}}`; Cancel sends `{event: {name: "cancel"}}`.
 
@@ -265,7 +265,7 @@ The TUI path is `ctx.ui.custom` from `@earendil-works/pi-tui`; the dialog path u
 
 ### No-shim invariant
 
-The three tools are registered with `pi.registerTool`. Inline panels use the shared `pixip-panel` client and the direct extension-to-hub channel, which rides the existing `panel` pending-UI frame; stock Pi and `pixip-pi-host` both work. Nothing in the hub parses A2UI, rewrites a tool result or special-cases a package, so an existing Pi extension behaves identically inside and outside pixip.
+The three tools are registered with `pi.registerTool`. Inline panels use the shared `pixip-panel` client and the direct extension-to-hub channel, which rides the existing `panel` pending-UI frame; stock Pi and Pi-Bolt both work. Nothing in the hub parses A2UI, rewrites a tool result or special-cases a package, so an existing Pi extension behaves identically inside and outside pixip.
 
 ## Boundaries
 
@@ -273,4 +273,4 @@ This area owns the three bundled tools and the add-on footer surface: schemas, t
 
 ## Sources
 
-`extensions/pixip-questionnaire/` (`src/index.ts`, `ask.ts`, `questions.ts`, `surface.ts`, `tui.ts`, `README.md`), `extensions/pixip-show-image/` (`src/index.ts`, `show.ts`, `README.md`), `extensions/pixip-inbox/` (`src/index.ts`, `inbox.ts`, `README.md`), `src/client/addonUi.js`, `src/client/sessionView.js`, `src/client/sheets.js`, `src/client/a2ui.js`, `src/client/render.js`, `src/client/status.css`, `src/client/index.html`, `test/addonUi.test.js`, `test/addon-ui.test.ts`, `src/hubLive.ts`, `src/hubSession.ts`, `src/server.ts`, `pi-host/README.md`, `README.md` (inline panels, HTML reports), `docs/TUI-parity.md` (extension panels and questionnaires).
+`extensions/pixip-questionnaire/` (`src/index.ts`, `ask.ts`, `questions.ts`, `surface.ts`, `tui.ts`, `README.md`), `extensions/pixip-show-image/` (`src/index.ts`, `show.ts`, `README.md`), `extensions/pixip-inbox/` (`src/index.ts`, `inbox.ts`, `README.md`), `src/client/addonUi.js`, `src/client/sessionView.js`, `src/client/sheets.js`, `src/client/a2ui.js`, `src/client/render.js`, `src/client/status.css`, `src/client/index.html`, `test/addonUi.test.js`, `test/addon-ui.test.ts`, `src/hubLive.ts`, `src/hubSession.ts`, `src/server.ts`, `README.md` (inline panels, HTML reports), `docs/TUI-parity.md` (extension panels and questionnaires).

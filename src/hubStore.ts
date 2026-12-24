@@ -64,12 +64,14 @@ export interface HubOptions {
 	pendingUiGraceMs?: number;
 	/** Extra environment for every child; `process.env` is inherited first. */
 	env?: Record<string, string | undefined>;
-	/** Spawn seam for the RPC host; defaults to the real `pi --mode rpc` child. */
+	/** Spawn seam for the Pi RPC child. */
 	backend?: PiBackend;
 	/** Version probe seam. */
 	versionProbe?: import("./backend.ts").VersionProbe;
 	/** Version probe timeout in ms. */
 	versionProbeTimeoutMs?: number;
+	/** Optional pin/replacement monitor for a configured system Pi binary. */
+	piPin?: { beforeSpawn(command: string): Promise<void> };
 	/** How long deleted sessions stay restorable in the trash. Default 60 s. */
 	trashGraceMs?: number;
 	/** Model for automatic session labels (`provider/id`); defaults to the session's model. */

@@ -111,6 +111,7 @@ if (env.FAKE_PI_LOG) {
 			pixipInboxToken: env.PIXIP_INBOX_TOKEN ?? null,
 			piSessionId: env.PI_SESSION_ID ?? null,
 			piSessionFile: env.PI_SESSION_FILE ?? null,
+			piboltNoAutoUpdate: env.PIBOLT_NO_AUTO_UPDATE ?? null,
 		})}\n`,
 	);
 }

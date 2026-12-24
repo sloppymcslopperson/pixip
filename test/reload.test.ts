@@ -7,32 +7,19 @@ import WebSocket from "ws";
 
 import type { Hub } from "../src/hub.ts";
 import { startServer, type RunningServer } from "../src/server.ts";
-import {
-	FIXTURE,
-	HOST_FIXTURE,
-	cleanupRoots,
-	fixtureRoot,
-	hubFor,
-	infoEntry,
-	sessionFile,
-	spawns,
-	waitFor,
-	type TestPaths,
-} from "./helpers/harness.ts";
+import { cleanupRoots, fixtureRoot, hubFor, spawns, waitFor, type TestPaths } from "./helpers/harness.ts";
 
 async function boot(
 	paths: TestPaths,
 	options: {
 		dev?: boolean;
-		host?: boolean;
 		env?: Record<string, string>;
 		restart?: () => Promise<void>;
 		reloadCode?: import("../src/reload.ts").ReloadCode;
 	} = {},
 ): Promise<{ hub: Hub; server: RunningServer }> {
 	const hub = hubFor(paths, {
-		...(options.host ? { piHostBin: HOST_FIXTURE } : {}),
-		env: { FAKE_HOST_LOG: paths.logPath, ...options.env },
+		env: { FAKE_PI_LOG: paths.logPath, ...options.env },
 	});
 	const server = await startServer({
 		host: "127.0.0.1",
@@ -106,10 +93,10 @@ describe("daemon-wide /reload", () => {
 		}
 	});
 
-	it("swaps assets, rotates the nonce and reloads every host child", async () => {
+	it("swaps assets, rotates the nonce and respawns every child", async () => {
 		const paths = await fixtureRoot("pixip-reload-");
 		await writeFile(join(paths.clientDir, "index.html"), "v1");
-		const { hub, server } = await boot(paths, { host: true });
+		const { hub, server } = await boot(paths);
 		const created = await hub.create(paths.dir);
 		const inbox = await connect(server.url);
 		try {
@@ -123,7 +110,7 @@ describe("daemon-wide /reload", () => {
 			assert.equal(report.reloads, 1);
 			assert.match(await page(server.url), /v2/);
 			assert.notEqual(nonceFrom(await page(server.url)), before);
-			await waitFor(async () => (await spawns(paths)).some((record) => record["type"] === "reload"));
+			await waitFor(async () => (await spawns(paths)).filter((record) => record["type"] === "spawn").length >= 2);
 			await waitFor(() => inbox.frames.some((frame) => frame["t"] === "notice"));
 			const notice = inbox.frames.find((frame) => frame["t"] === "notice");
 			assert.equal(notice?.["reload"], true);
@@ -194,9 +181,10 @@ describe("daemon-wide /reload", () => {
 	it("reports a failed child but keeps the new assets", async () => {
 		const paths = await fixtureRoot("pixip-reload-");
 		await writeFile(join(paths.clientDir, "index.html"), "v1");
-		const { hub, server } = await boot(paths, { host: true, env: { FAKE_HOST_RELOAD_FAIL: "1" } });
+		const { hub, server } = await boot(paths);
 		try {
 			await hub.create(paths.dir);
+			(hub as unknown as { options: Record<string, unknown> }).options["piBin"] = `${paths.dir}/missing-pi`;
 			await writeFile(join(paths.clientDir, "index.html"), "v2");
 			const report = await server.reload();
 			assert.equal(report.ok, false);
@@ -210,38 +198,10 @@ describe("daemon-wide /reload", () => {
 		}
 	});
 
-	it("migrates a system-pi session to the host", async () => {
-		const paths = await fixtureRoot("pixip-reload-");
-		const file = await sessionFile(paths, [infoEntry("Migrate")]);
-		await writeFile(join(paths.clientDir, "index.html"), "v1");
-		const hub = hubFor(paths, { piBin: FIXTURE, env: { FAKE_HOST_LOG: paths.logPath } });
-		const server = await startServer({
-			host: "127.0.0.1",
-			port: 0,
-			hub,
-			clientDir: paths.clientDir,
-			log: () => {},
-		});
-		try {
-			await hub.attach(file.id);
-			(hub as unknown as { options: Record<string, unknown> }).options["piHostBin"] = HOST_FIXTURE;
-			const report = await server.reload();
-			assert.equal(report.ok, true);
-			assert.equal(report.children[0]?.migrated, true);
-			const backend = (hub as unknown as { live: Map<string, { info: { backend?: { kind?: string } } }> }).live.get(
-				file.id,
-			)?.info.backend;
-			assert.equal(backend?.kind, "pi-host");
-		} finally {
-			await server.close();
-			await hub.shutdown();
-		}
-	});
-
 	it("rejects a stale browser nonce without reloading", async () => {
 		const paths = await fixtureRoot("pixip-reload-");
 		await writeFile(join(paths.clientDir, "index.html"), "v1");
-		const { hub, server } = await boot(paths, { host: true });
+		const { hub, server } = await boot(paths);
 		const created = await hub.create(paths.dir);
 		const inbox = await connect(server.url, created.id);
 		try {

@@ -1706,7 +1706,6 @@ async function runReload(
 		.reloadChildren()
 		.catch((error: unknown): ReloadChildResult[] => [{ id: "daemon", ok: false, error: (error as Error).message }]);
 	const failed = children.filter((child) => !child.ok);
-	const migrated = children.filter((child) => child.migrated).length;
 	const parts = [
 		"reloaded assets",
 		`config (${policy.policy} session(s))`,
@@ -1714,7 +1713,6 @@ async function runReload(
 		`commands`,
 	];
 	if (committedGeneration !== undefined) parts.push(`daemon gen ${committedGeneration}`);
-	if (migrated > 0) parts.push(`${migrated} session(s) migrated to the host`);
 	if (failed.length > 0)
 		parts.push(`${failed.length} session(s) failed: ${failed.map((child) => child.name ?? child.id).join(", ")}`);
 	// A red/error dot does not block, but the report names it.

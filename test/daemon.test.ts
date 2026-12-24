@@ -10,7 +10,6 @@ import WebSocket from "ws";
 import {
 	pidAlive,
 	readDaemonState,
-	readLogTail,
 	refreshDaemon,
 	runningDaemon,
 	startDaemon,
@@ -18,7 +17,7 @@ import {
 	fetchHealth,
 	fetchSessions,
 } from "../src/daemon.ts";
-import { FIXTURE, HOST_FIXTURE, cleanupRoots, tempRoot, testRoots, waitFor } from "./helpers/harness.ts";
+import { FIXTURE, cleanupRoots, tempRoot, testRoots, waitFor } from "./helpers/harness.ts";
 
 const CLI = fileURLToPath(new URL("../bin/pixip.ts", import.meta.url));
 
@@ -47,7 +46,7 @@ function cli(args: string[], env: Record<string, string> = {}): Promise<RunResul
 async function daemon(
 	dir: string,
 	env: Record<string, string> = {},
-	options: { system?: boolean } = {},
+	options: { envPi?: boolean } = {},
 ): Promise<{ url: string; pid: number }> {
 	const args = [
 		"--host",
@@ -67,7 +66,7 @@ async function daemon(
 		"--inbox-limit",
 		"200",
 	];
-	if (options.system !== false) args.push("--use-system-pi", "--pi", FIXTURE);
+	if (!options.envPi) args.push("--pi", FIXTURE);
 	const state = await startDaemon({ dataDir: dir, args, env });
 	return { url: state.url, pid: state.pid };
 }
@@ -121,7 +120,7 @@ describe("daemon lifecycle", { concurrency: 3 }, () => {
 		assert.equal(info["sessions"], 0);
 		assert.equal(info["reloads"], 0);
 
-		const second = await cli(["daemon", "--data-dir", dir, "--port", "0", "--use-system-pi", "--pi", FIXTURE]);
+		const second = await cli(["daemon", "--data-dir", dir, "--port", "0", "--pi", FIXTURE]);
 		assert.equal(second.code, 1);
 		assert.match(second.stderr, /already running/);
 
@@ -153,13 +152,9 @@ describe("daemon lifecycle", { concurrency: 3 }, () => {
 
 	it("serves in the foreground with run until SIGTERM", async () => {
 		const dir = await tempRoot("pixip-daemon-");
-		const child = spawn(
-			process.execPath,
-			[CLI, "run", "--data-dir", dir, "--port", "0", "--use-system-pi", "--pi", FIXTURE],
-			{
-				stdio: ["ignore", "pipe", "pipe"],
-			},
-		);
+		const child = spawn(process.execPath, [CLI, "run", "--data-dir", dir, "--port", "0", "--pi", FIXTURE], {
+			stdio: ["ignore", "pipe", "pipe"],
+		});
 		let output = "";
 		child.stdout.on("data", (chunk) => {
 			output += String(chunk);
@@ -185,17 +180,7 @@ describe("daemon lifecycle", { concurrency: 3 }, () => {
 
 	it("records serious mode in daemon state", async () => {
 		const dir = await tempRoot("pixip-daemon-");
-		const result = await cli([
-			"daemon",
-			"--data-dir",
-			dir,
-			"--port",
-			"0",
-			"--use-system-pi",
-			"--pi",
-			FIXTURE,
-			"--serious-mode",
-		]);
+		const result = await cli(["daemon", "--data-dir", dir, "--port", "0", "--pi", FIXTURE, "--serious-mode"]);
 		assert.equal(result.code, 0, result.stderr);
 		const state = await readDaemonState(dir);
 		assert.ok(state);
@@ -280,78 +265,66 @@ describe("daemon lifecycle", { concurrency: 3 }, () => {
 });
 
 describe("backend selection", { concurrency: 3 }, () => {
-	it("spawns the host by default and records PIXIP_PI_HOST for restart", async () => {
+	it("spawns the configured --pi executable by default and records it for restart", async () => {
 		const dir = await tempRoot("pixip-backend-");
-		const spawnLog = join(dir, "host.jsonl");
-		const { url } = await daemon(dir, { PIXIP_PI_HOST: HOST_FIXTURE, FAKE_HOST_LOG: spawnLog }, { system: false });
+		const spawnLog = join(dir, "spawns.jsonl");
+		const { url } = await daemon(dir, { FAKE_PI_LOG: spawnLog });
 		const state = await readDaemonState(dir);
-		assert.deepEqual(state?.env, { PIXIP_PI_HOST: HOST_FIXTURE });
-		assert.ok(!state?.args.includes("--pi"));
+		assert.ok(state?.args.includes("--pi"));
+		assert.ok(state?.args.includes(FIXTURE));
 		assert.ok(!state?.args.includes("--use-system-pi"));
+		assert.deepEqual(state?.env ?? {}, {});
 
 		await createSession(url, dir);
 		await waitFor(async () => (await readFile(spawnLog, "utf8").catch(() => "")).includes('"type":"spawn"'));
-		const logs = await readLogTail(dir, 20);
-		assert.doesNotMatch(logs, /using system pi/);
 		await stopDaemon(dir);
 	});
 
-	it("restarts with the recorded host environment", async () => {
+	it("selects PIXIP_PI and restarts with the recorded environment", async () => {
 		const dir = await tempRoot("pixip-backend-");
-		const spawnLog = join(dir, "host.jsonl");
-		const { pid } = await daemon(dir, { PIXIP_PI_HOST: HOST_FIXTURE, FAKE_HOST_LOG: spawnLog }, { system: false });
+		const spawnLog = join(dir, "spawns.jsonl");
+		const { pid } = await daemon(dir, { PIXIP_PI: FIXTURE, FAKE_PI_LOG: spawnLog }, { envPi: true });
+		const before = await readDaemonState(dir);
+		assert.deepEqual(before?.env, { PIXIP_PI: FIXTURE });
+		assert.ok(!before?.args.includes("--pi"));
 		const restarted = await cli(["restart", "--data-dir", dir]);
 		assert.equal(restarted.code, 0, restarted.stderr);
 		const state = await readDaemonState(dir);
 		assert.ok(state && state.pid !== pid);
-		assert.deepEqual(state.env, { PIXIP_PI_HOST: HOST_FIXTURE });
+		assert.deepEqual(state.env, { PIXIP_PI: FIXTURE });
 		await stopDaemon(dir);
 	});
 
-	it("does not warn that the system backend lacks host features", async () => {
+	it("fails clearly with an install hint when no Pi executable is configured", async () => {
 		const dir = await tempRoot("pixip-backend-");
-		await daemon(dir);
-		const logs = await readLogTail(dir, 20);
-		assert.doesNotMatch(logs, /using system pi at/);
-		await stopDaemon(dir);
-	});
-
-	it("requires --use-system-pi for --pi and PIXIP_PI", async () => {
-		const dir = await tempRoot("pixip-backend-");
-		const flag = await cli(["daemon", "--data-dir", dir, "--port", "0", "--pi", FIXTURE]);
-		assert.equal(flag.code, 1);
-		assert.match(flag.stderr, /--use-system-pi/);
-
-		const env = await cli(["daemon", "--data-dir", dir, "--port", "0"], { PIXIP_PI: FIXTURE });
-		assert.equal(env.code, 1);
-		assert.match(env.stderr, /--use-system-pi/);
-	});
-
-	it("requires an explicit system Pi executable", async () => {
-		const dir = await tempRoot("pixip-backend-");
-		const result = await cli(["daemon", "--data-dir", dir, "--port", "0", "--use-system-pi"]);
+		const result = await cli(["daemon", "--data-dir", dir, "--port", "0"]);
 		assert.equal(result.code, 1);
-		assert.match(result.stderr, /needs --pi <path> or PIXIP_PI/);
+		assert.match(result.stderr, /no Pi executable configured/);
+		assert.match(result.stderr, /--pi/);
+		assert.match(result.stderr, /PIXIP_PI/);
+		assert.match(result.stderr, /pixip\.toml/);
 	});
 
-	it("fails a missing host executable instead of degrading", async () => {
+	it("rejects --use-system-pi as an unknown argument", async () => {
 		const dir = await tempRoot("pixip-backend-");
-		const result = await cli(["daemon", "--data-dir", dir, "--port", "0"], {
-			PIXIP_PI_HOST: join(dir, "missing-host"),
-		});
+		const result = await cli(["daemon", "--data-dir", dir, "--port", "0", "--use-system-pi", "--pi", FIXTURE]);
 		assert.equal(result.code, 1);
-		assert.match(result.stderr, /PIXIP_PI_HOST not found/);
+		assert.match(result.stderr, /unknown argument --use-system-pi/);
+	});
+
+	it("fails a missing configured executable instead of degrading", async () => {
+		const dir = await tempRoot("pixip-backend-");
+		const missing = join(dir, "missing-pi");
+		const result = await cli(["daemon", "--data-dir", dir, "--port", "0", "--pi", missing]);
+		assert.equal(result.code, 1);
+		assert.match(result.stderr, /Pi executable not found/);
 	});
 });
 
 describe("pixip reload", { concurrency: 3 }, () => {
 	it("reloads assets and live children, then prints the report", async () => {
 		const dir = await tempRoot("pixip-reload-");
-		const { url, pid } = await daemon(
-			dir,
-			{ PIXIP_PI_HOST: HOST_FIXTURE, FAKE_HOST_LOG: join(dir, "host.jsonl") },
-			{ system: false },
-		);
+		const { url, pid } = await daemon(dir);
 		await createSession(url, dir);
 		const result = await cli(["reload", "--data-dir", dir]);
 		assert.equal(result.code, 0, result.stderr);
@@ -612,7 +585,7 @@ describe("hard restart", { concurrency: 3 }, () => {
 
 	it("starts when nothing is running", async () => {
 		const dir = await tempRoot("pixip-daemon-");
-		const result = await cli(["restart", "--data-dir", dir, "--port", "0", "--use-system-pi", "--pi", FIXTURE]);
+		const result = await cli(["restart", "--data-dir", dir, "--port", "0", "--pi", FIXTURE]);
 		assert.equal(result.code, 0, result.stderr);
 		assert.match(result.stdout, /listening on/);
 		assert.ok(await runningDaemon(dir));

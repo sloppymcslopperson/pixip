@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, statSync } from "node:fs";
 import { mkdir, open, stat } from "node:fs/promises";
-import { createRequire, register } from "node:module";
+import { register } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,6 +43,7 @@ import type { InboxList, InboxView } from "../src/inbox.ts";
 import { OPTION_DEFAULTS, loadOptionsFile, withOptionsFile } from "../src/optionsFile.ts";
 import { RefResolutionError, formatRef, parseRefArg, resolveRef } from "../src/refResolve.ts";
 import { spawnEnv } from "../src/spawnEnv.ts";
+import { PiPinMonitor, assertExecutable, type PiPinConfig } from "../src/piPin.ts";
 
 // Install the generation-aware resolve hook before the serve path imports any
 // reloadable module. CLI-only imports (daemon, worktree, inbox) stay shared.
@@ -95,10 +96,12 @@ interface Options {
 	port: number;
 	dataDir: string;
 	piBin: string;
-	/** `--use-system-pi`: spawn the legacy `pi --mode rpc` backend. */
-	useSystemPi: boolean;
-	/** `PIXIP_PI_HOST`: host executable path; undefined resolves the installed bin. */
-	piHost?: string;
+	/** Optional `[pi]` pin from pixip.toml. */
+	piPin?: PiPinConfig;
+	/** True when the executable came from --pi or PIXIP_PI (not [pi].bin). */
+	piPathExplicit?: boolean;
+	/** Selected PIXIP_PI value, recorded so a restart reproduces it. */
+	piEnv?: string;
 	idleMs: number;
 	/** Blocking UI timeout with no browser attached; 0 disables. */
 	pendingUiTimeoutMs: number;
@@ -195,50 +198,54 @@ function parseArgs(argv: string[], serve = false): Options {
 	const explicitDataDir = dataDirArg(argv);
 	const dataDir = resolve(explicitDataDir ?? process.env["PIXIP_DATA_DIR"] ?? "tmp/dev");
 	const fromFile = serve ? loadOptionsFile(dataDir) : {};
-	const options: Options = withOptionsFile(
-		{
-			host: OPTION_DEFAULTS.host,
-			port: OPTION_DEFAULTS.port,
-			dataDir,
-			piBin: "pi",
-			useSystemPi: false,
-			piHost: undefined,
-			idleMs: OPTION_DEFAULTS.idleMs,
-			pendingUiTimeoutMs: OPTION_DEFAULTS.pendingUiTimeoutMs,
-			pendingUiOpenTimeoutMs: OPTION_DEFAULTS.pendingUiOpenTimeoutMs,
-			pendingUiMoreTimeMs: OPTION_DEFAULTS.pendingUiMoreTimeMs,
-			reaskReplyMs: OPTION_DEFAULTS.reaskReplyMs,
-			titleModel: OPTION_DEFAULTS.titleModel,
-			dev: true,
-			watch: false,
-			allowCommands: [],
-			denyCommands: [],
-			noBash: false,
-			json: false,
-			follow: false,
-			lines: 200,
-			force: false,
-			off: false,
-			whenIdle: false,
-			timeoutS: 300,
-			inboxLimit: 200,
-			inboxToken: process.env["PIXIP_INBOX_TOKEN"] ?? "",
-			subject: "",
-			purpose: "attention-needed",
-			quiet: false,
-			unread: false,
-			archived: false,
-			all: false,
-			cwd: "",
-			repo: "",
-			state: "",
-			query: "",
-			detached: false,
-			positionals: [],
-			explicitFlags: new Set<string>(),
-		},
-		fromFile,
-	);
+	const options: Options = {
+		...(withOptionsFile(
+			{
+				host: OPTION_DEFAULTS.host,
+				port: OPTION_DEFAULTS.port,
+				dataDir,
+				piBin: "",
+				piPin: undefined,
+				piPathExplicit: false,
+				piEnv: undefined,
+				idleMs: OPTION_DEFAULTS.idleMs,
+				pendingUiTimeoutMs: OPTION_DEFAULTS.pendingUiTimeoutMs,
+				pendingUiOpenTimeoutMs: OPTION_DEFAULTS.pendingUiOpenTimeoutMs,
+				pendingUiMoreTimeMs: OPTION_DEFAULTS.pendingUiMoreTimeMs,
+				reaskReplyMs: OPTION_DEFAULTS.reaskReplyMs,
+				titleModel: OPTION_DEFAULTS.titleModel,
+				dev: true,
+				watch: false,
+				allowCommands: [],
+				denyCommands: [],
+				noBash: false,
+				json: false,
+				follow: false,
+				lines: 200,
+				force: false,
+				off: false,
+				whenIdle: false,
+				timeoutS: 300,
+				inboxLimit: 200,
+				inboxToken: process.env["PIXIP_INBOX_TOKEN"] ?? "",
+				subject: "",
+				purpose: "attention-needed",
+				quiet: false,
+				unread: false,
+				archived: false,
+				all: false,
+				cwd: "",
+				repo: "",
+				state: "",
+				query: "",
+				detached: false,
+				positionals: [],
+				explicitFlags: new Set<string>(),
+			},
+			fromFile,
+		) as Options),
+		piPin: fromFile.pi,
+	};
 	// The environment is operator intent like a flag, so it beats the file too.
 	const envTitleModel = process.env["PIXIP_TITLE_MODEL"];
 	if (envTitleModel !== undefined) options.titleModel = envTitleModel;
@@ -264,9 +271,6 @@ function parseArgs(argv: string[], serve = false): Options {
 			case "--pi":
 				piFlag = next();
 				options.piBin = piFlag;
-				break;
-			case "--use-system-pi":
-				options.useSystemPi = true;
 				break;
 			case "--idle-ms":
 				options.idleMs = Number(next());
@@ -397,29 +401,30 @@ function parseArgs(argv: string[], serve = false): Options {
 		throw new Error("--inbox-limit must be an integer of 1 or more");
 	}
 	const piEnv = process.env["PIXIP_PI"]?.trim() || undefined;
-	const hostEnv = process.env["PIXIP_PI_HOST"]?.trim() || undefined;
-	if (!options.useSystemPi) {
-		if (piFlag !== undefined || piEnv !== undefined) {
-			throw new Error("--pi and PIXIP_PI require --use-system-pi");
-		}
-		options.piHost = hostEnv;
-		return options;
+	const filePin = options.piPin;
+	if (filePin?.bin) {
+		filePin.bin = resolve(options.dataDir, filePin.bin);
 	}
+	const pinFieldsPresent = Boolean(filePin && (filePin.bin || filePin.version || filePin.piVersion || filePin.sha256));
+	if (!pinFieldsPresent) options.piPin = undefined;
+	else options.piPin = filePin;
 
-	// System mode never uses the host override. An explicit path beats the
-	// literal default `pi`; when both are explicit, the flag wins.
-	options.piHost = undefined;
-	const flagIsDefault = piFlag === undefined || piFlag === "pi";
-	const envIsDefault = piEnv === undefined || piEnv === "pi";
-	if (piFlag !== undefined && piEnv !== undefined) {
-		options.piBin = flagIsDefault && !envIsDefault ? piEnv : piFlag;
-	} else if (piFlag !== undefined) {
-		options.piBin = piFlag;
+	// Precedence: explicit --pi flag, then PIXIP_PI, then [pi].bin. There is no
+	// implicit PATH lookup; serve() refuses to start when none is configured.
+	const fileBin = options.piPin?.bin;
+	let chosenPath: string | undefined;
+	let chosenEnv: string | undefined;
+	if (piFlag !== undefined) {
+		chosenPath = piFlag;
 	} else if (piEnv !== undefined) {
-		options.piBin = piEnv;
-	} else {
-		throw new Error("--use-system-pi needs --pi <path> or PIXIP_PI");
+		chosenPath = piEnv;
+		chosenEnv = piEnv;
+	} else if (fileBin) {
+		chosenPath = fileBin;
 	}
+	options.piBin = chosenPath ?? "";
+	options.piPathExplicit = piFlag !== undefined || chosenEnv !== undefined;
+	options.piEnv = chosenEnv;
 	return options;
 }
 
@@ -429,13 +434,11 @@ function printHelp(): void {
   --data-dir <path>   isolation root; sessions, pixip.pid, pixip.state.json
                       and pixip.log live here (default ./tmp/dev), never
                       ~/.agent/sessions
-  --use-system-pi     spawn a Pi CLI pi --mode rpc child instead of
-                      pixip-pi-host; requires --pi or PIXIP_PI (backend
-                      features are gated by capabilities, not this hint)
-  --pi <path>         system Pi executable (only with --use-system-pi;
-                      default: PIXIP_PI, then required)
-                      Host binary override: PIXIP_PI_HOST (unset resolves the
-                      installed pixip-pi-host workspace bin)
+  --pi <path>         Pi/Pi-Bolt executable (default: PIXIP_PI, then
+                      pixip.toml [pi].bin). Required: startup fails with an
+                      install hint when none is configured
+                      Optional pixip.toml [pi] pin: bin, version, pi_version,
+                      sha256; mismatches warn, a missing bin refuses startup
   --idle-ms <ms>      detach an idle session after this long, keeping its JSONL
                       for resume (default 900000; 0 disables)
   --pending-ui-timeout-ms <ms>
@@ -628,7 +631,8 @@ function serveArgs(options: Options): string[] {
 	flag("--title-model", options.titleModel);
 	args.push("--inbox-limit", String(options.inboxLimit));
 	if (options.inboxToken) args.push("--inbox-token", options.inboxToken);
-	if (options.useSystemPi) args.push("--use-system-pi", "--pi", options.piBin);
+	// A path from pixip.toml is left file-backed so a restart re-reads it.
+	flag("--pi", options.piBin);
 	if (!options.dev) args.push("--serious-mode");
 	if (options.watch) args.push("--watch");
 	for (const name of options.allowCommands) args.push("--allow-command", name);
@@ -705,38 +709,29 @@ async function main(): Promise<void> {
 
 // -------------------------------------------------------------------- serve
 
-/** Resolve an explicit host bin or the installed `pixip-pi-host` package bin. */
-function resolvePiHost(value: string | undefined): string {
-	if (value) {
-		const path = resolve(value);
-		if (!existsSync(path)) throw new Error(`PIXIP_PI_HOST not found: ${path}`);
-		return path;
-	}
-	const require = createRequire(import.meta.url);
-	let packagePath: string;
-	try {
-		packagePath = require.resolve("pixip-pi-host/package.json");
-	} catch {
-		throw new Error("pixip-pi-host is not installed; set PIXIP_PI_HOST=<path> or install the workspace");
-	}
-	const pkg = JSON.parse(readFileSync(packagePath, "utf8")) as {
-		bin?: string | Record<string, string>;
-	};
-	const bin = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.["pixip-pi-host"];
-	if (!bin) throw new Error(`pixip-pi-host has no bin in ${packagePath}`);
-	const path = resolve(dirname(packagePath), bin);
-	if (!existsSync(path)) throw new Error(`pixip-pi-host bin not found: ${path}`);
-	return path;
-}
-
 /** Environment a detached daemon needs in addition to its argv. */
 function daemonEnv(options: Options): Record<string, string> {
-	return !options.useSystemPi && options.piHost ? { PIXIP_PI_HOST: options.piHost } : {};
+	return options.piEnv ? { PIXIP_PI: options.piEnv } : {};
 }
 
 async function serve(options: Options): Promise<void> {
 	const paths = daemonPaths(options.dataDir);
-	const piHostBin = options.useSystemPi ? undefined : resolvePiHost(options.piHost);
+	if (!options.piBin) {
+		throw new Error(
+			'no Pi executable configured: install Pi or Pi-Bolt, then pass --pi <path>, set PIXIP_PI, or add [pi] bin = "/path/to/pi" to <data-dir>/pixip.toml',
+		);
+	}
+	let piPin: PiPinMonitor | undefined;
+	if (options.piPin) {
+		piPin = new PiPinMonitor({
+			pin: options.piPin,
+			dataDir: options.dataDir,
+			log,
+		});
+		await piPin.start(options.piBin);
+	} else {
+		assertExecutable(options.piBin, "Pi executable");
+	}
 	await mkdir(join(options.dataDir, "sessions"), { recursive: true });
 
 	const existing = await runningDaemon(options.dataDir);
@@ -758,7 +753,7 @@ async function serve(options: Options): Promise<void> {
 	const initial = await loadGeneration(0);
 	const hub = new initial.hub.Hub({
 		piBin: options.piBin,
-		piHostBin,
+		...(piPin ? { piPin } : {}),
 		sessionsDir: join(options.dataDir, "sessions"),
 		dataDir: options.dataDir,
 		indexPath: join(options.dataDir, "sessions.json"),

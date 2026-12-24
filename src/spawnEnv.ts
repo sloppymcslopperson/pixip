@@ -17,6 +17,11 @@
  * Only session identity is removed. Provider auth, Pi config vars, PATH, and
  * proxy settings are inherited untouched, and an explicit `extra` value wins
  * over the inherited environment.
+ *
+ * Pi-Bolt's background auto-update is disabled for every child
+ * (`PIBOLT_NO_AUTO_UPDATE=1`). Updating a compiled Pi-Bolt replaces the running
+ * executable in place; that must be a deliberate daemon restart/rollout, not a
+ * surprise while pixip is serving.
  */
 
 import { chmodSync, mkdirSync, statSync } from "node:fs";
@@ -73,5 +78,6 @@ export function spawnEnv(
 	const env: NodeJS.ProcessEnv = { ...base };
 	for (const key of SESSION_KEYS) delete env[key];
 	env["XDG_RUNTIME_DIR"] = runtimeDir(env, dataDir);
+	env["PIBOLT_NO_AUTO_UPDATE"] = "1";
 	return { ...env, ...extra };
 }

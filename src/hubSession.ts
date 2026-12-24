@@ -36,8 +36,6 @@ const run = promisify(execFile);
 
 export interface HubOptions {
 	piBin: string;
-	/** `pixip-pi-host` bin; when set, new and reattached sessions spawn it instead of `pi`. */
-	piHostBin?: string;
 	sessionsDir: string;
 	/** `<data-dir>`: where `pixip.json`, the pid/log and the index live. */
 	dataDir?: string;
@@ -60,12 +58,14 @@ export interface HubOptions {
 	pendingUiGraceMs?: number;
 	/** Extra environment for every child; `process.env` is inherited first. */
 	env?: Record<string, string | undefined>;
-	/** Spawn seam for the RPC host; defaults to the real `pi --mode rpc` child. */
+	/** Spawn seam for the Pi RPC child. */
 	backend?: PiBackend;
 	/** Version probe seam; defaults to `<command> --version`. */
 	versionProbe?: import("./backend.ts").VersionProbe;
 	/** Version probe timeout in ms. */
 	versionProbeTimeoutMs?: number;
+	/** Optional pin/replacement monitor for a configured system Pi binary. */
+	piPin?: { beforeSpawn(command: string): Promise<void> };
 	/** How long deleted sessions stay restorable in the trash. Default 60 s. */
 	trashGraceMs?: number;
 	/** Model for automatic session labels (`provider/id`); defaults to the session's model. */
@@ -296,7 +296,7 @@ export async function resolveTitleModel(this: any, live: LiveSession): Promise<s
 }
 
 export async function runTitlePi(this: any, live: LiveSession, prompt: string, model?: string): Promise<string> {
-	const command = (live.info.backend ?? live.backend)?.command ?? this.options.piHostBin ?? this.options.piBin;
+	const command = (live.info.backend ?? live.backend)?.command ?? this.options.piBin;
 	const args = [
 		"--print",
 		"--no-session",

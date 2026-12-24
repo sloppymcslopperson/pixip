@@ -33,8 +33,6 @@ export interface ReloadChildResult {
 	id: string;
 	name?: string;
 	ok: boolean;
-	/** A system-pi child replaced by the daemon's current host configuration. */
-	migrated?: boolean;
 	error?: string;
 }
 

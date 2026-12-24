@@ -30,7 +30,7 @@ The CLI is the operator surface: `run` serves in the foreground, `daemon` detach
 - As an operator, I want to start pixip, check it is alive, tail its log and replace it without losing sessions.
 - As an operator, I want a restart that waits for idle work instead of interrupting an agent.
 - As an operator, I want a scratch data directory for tests or a second instance.
-- As an operator, I want to pick the embedded host or a system Pi binary, with a clear error if one is missing.
+- As an operator, I want to configure a system Pi/Pi-Bolt executable, with a clear error if one is missing.
 - As a security-conscious operator, I want a loopback default, a warning before binding wider, and to know the UI has no login.
 - As an agent inside pixip, I want a self-update that does not stop the service under my turn.
 
@@ -38,7 +38,7 @@ The CLI is the operator surface: `run` serves in the foreground, `daemon` detach
 
 A data directory has exactly one owner. `pixip run` refuses to start when a live daemon owns it, naming the pid; `pixip daemon` refuses for the same reason and when the host and port are in use. Two instances need their own `--data-dir`, usually `--port` too.
 
-At startup the daemon writes `pixip.pid`, `pixip.state.json` (`{pid, host, port, url, startedAt, dataDir, args, env}`) and `pixip.log`. `args` and `env` reproduce the configuration — notably `PIXIP_PI_HOST` — so a restart starts the same daemon, not a default. The state records the actual bound port, making `--port 0` usable.
+At startup the daemon writes `pixip.pid`, `pixip.state.json` (`{pid, host, port, url, startedAt, dataDir, args, env}`) and `pixip.log`. `args` and `env` reproduce the configuration — notably `PIXIP_PI` when it selected the executable — so a restart starts the same daemon, not a default. The state records the actual bound port, making `--port 0` usable.
 
 A pid whose process is gone is stale, not an error: `start`, `status` and `stop` clean it. A pid without state is treated alike.
 
@@ -70,7 +70,7 @@ Bare `pixip` and `pixip run` serve in the foreground. The process stays attached
 
 The gate refuses while any live session is not `idle`/`stopped`/`error`, has a pending UI request, is running bash, or has an unsettled turn. A refusal names every blocker and changes nothing; `/reload` never forces. The browser may offer a pause/resume opt-in; the CLI reports the refusal.
 
-A successful reload imports the next code generation first and fails closed, then swaps the hub prototype and server implementation. The listener, sockets and live children stay up. It re-reads assets and policy, rotates the browser nonce, sends `reload` to every child that declares the capability and respawns the rest from JSONL through the current spawn configuration. Child failures are per session and do not roll back code or assets. Changes to `bin/pixip.ts`, serve flags, `HubOptions` or the environment require a restart rather than being half-applied.
+A successful reload imports the next code generation first and fails closed, then swaps the hub prototype and server implementation. The listener, sockets and live children stay up. It re-reads assets and policy, rotates the browser nonce, and respawns every live child from JSONL through the current spawn configuration. Child failures are per session and do not roll back code or assets. Changes to `bin/pixip.ts`, serve flags, `HubOptions` or the environment require a restart rather than being half-applied.
 
 ## Restart and session survival
 
@@ -90,11 +90,11 @@ A session idle for `--idle-ms` (default 15 minutes, `0` disables) has its Pi chi
 
 ## Choosing the backend
 
-The default is the embedded `pixip-pi-host` package. `PIXIP_PI_HOST` overrides the executable; the path must exist, and a missing package or bin fails with an install hint, never a global `pi` fallback.
+Every child is a user-provided system Pi or Pi-Bolt executable. Select it with `--pi`, `PIXIP_PI`, or a non-empty `[pi].bin` in `<data-dir>/pixip.toml`, in that precedence order. With none configured, startup fails with an install/configuration hint instead of resolving a global `pi` from `PATH`. An explicit `--pi` flag is recorded in daemon state args and a selected `PIXIP_PI` is recorded in daemon state env, so a restart reproduces the choice; a file-backed `[pi].bin` is left in the file so a restart re-reads edits.
 
-The legacy backend is the explicit `--use-system-pi` opt-in and requires `--pi` or `PIXIP_PI`. Either without `--use-system-pi` is an error, and `--use-system-pi` with neither is an error, so the executable choice is deliberate. An explicit flag wins over the environment unless the flag is the literal default `pi`. `PIXIP_PI_HOST` is recorded in the state file so a restart reproduces the host choice. These flags are spawn hints: features are chosen from the child's effective capability list (`rpc-v1`, `hello`, `reload`, `print-titles`), with `hello` optional, a baseline of `rpc-v1` + `print-titles` for no-hello children and an asynchronous cached `--version` probe reported as `SessionInfo.backend`. Direct extension panels still work through `PIXIP_SESSION_TOKEN`/`POST /api/extension/ui`.
+The optional `[pi]` table also accepts `version`, `pi_version`, and `sha256`: a missing/non-executable path refuses startup, mismatches warn clearly, and an in-place executable replacement is detected and warned on the next spawn (see `docs/pi-bolt.md`). Every child gets `PIBOLT_NO_AUTO_UPDATE=1`. These flags and pins select the executable and update guard only; every child receives the baseline capability list `rpc-v1` + `print-titles` and an asynchronous cached `--version` probe reported as `SessionInfo.backend` (including distribution identity when `--version` names one). There is no `hello` handshake or declared in-place `reload`; `/reload` respawns every child from JSONL through the current spawn configuration. Direct extension panels work through `PIXIP_SESSION_TOKEN`/`POST /api/extension/ui`.
 
-Both backends speak the same Pi RPC; hub state, wire frames and browser protocol do not change with the choice. Reload keeps the executable hint but chooses the mechanism by capability: children declaring `reload` answer the in-place `reload` command, while children without it are respawned through the current spawn configuration.
+Pi version compatibility lives in the capability/version layer (`src/backend.ts` with the read-only `src/modelsCompat.ts` guard), never in a backend-kind check. The mixed Pi 1.10 (Pi-Bolt) / Pi 1.11 (stock Pi) runtime is experimental: `models.json` `classifier`/`image` entries require Pi 1.11.0+, so a child with an older or unknown version is refused before spawn/acceptance with a clear error naming the config path and entries; unknown future entry types, malformed config, and present-but-uncomparable version tokens warn and continue. Every configured Pi/Pi-Bolt executable supports `--version`, so the cached probe feeds the same check and version-sensitive configs wait for it before spawn. Diagnostics add `SessionInfo.backend.compatibility` (`status`, `configPath`, `issues`) alongside the effective Pi version; there is no bypass knob, and once Pi-Bolt ships Pi 1.11+ the support threshold/minimum is raised while keeping the guard.
 
 ## Bind address, auth posture and tokens
 
@@ -112,9 +112,9 @@ Command policy is restrict-only: `<data-dir>/pixip.json` plus `<cwd>/.pixip.json
 
 ## Environment and startup configuration
 
-Serve flags that change behaviour are `--host`, `--port`, `--data-dir`, `--use-system-pi`, `--pi`, `--idle-ms`, the three `--pending-ui-*` timeouts (`--pending-ui-timeout-ms`, `--pending-ui-open-timeout-ms`, `--pending-ui-more-time-ms`), `--title-model`, `--serious-mode`, `--watch`, `--inbox-limit`, `--inbox-token`, `--allow-command`, `--deny-command` and `--no-bash`. The pending-UI timeouts are 5 hours with no browser, 10 hours with one, and 2 minutes for a `more time?` card; `0` disables each. `--title-model`/`PIXIP_TITLE_MODEL` selects the model for automatic names.
+Serve flags that change behaviour are `--host`, `--port`, `--data-dir`, `--pi`, `--idle-ms`, the three `--pending-ui-*` timeouts (`--pending-ui-timeout-ms`, `--pending-ui-open-timeout-ms`, `--pending-ui-more-time-ms`), `--title-model`, `--serious-mode`, `--watch`, `--inbox-limit`, `--inbox-token`, `--allow-command`, `--deny-command` and `--no-bash`. The pending-UI timeouts are 5 hours with no browser, 10 hours with one, and 2 minutes for a `more time?` card; `0` disables each. `--title-model`/`PIXIP_TITLE_MODEL` selects the model for automatic names.
 
-Startup environment: `PIXIP_DATA_DIR`, `PIXIP_PI_HOST`, `PIXIP_PI` (system mode only), `PIXIP_TITLE_MODEL` and `PIXIP_INBOX_TOKEN`. Every Pi child receives `PIXIP_SESSION_ID`, `PIXIP_SESSION_TOKEN`, `PIXIP_INSIDE=1`, `PIXIP_DAEMON_URL` and, when set, `PIXIP_INBOX_TOKEN`. Child spawning strips `PI_SESSION_ID`/`PI_SESSION_FILE` (they describe whichever Pi session started the daemon) and repairs `XDG_RUNTIME_DIR` to a user-owned directory (falling back to `~/.run`) without mutating the daemon's environment. Provider auth, Pi config, `PATH` and proxy variables pass through.
+Startup environment: `PIXIP_DATA_DIR`, `PIXIP_PI`, `PIXIP_TITLE_MODEL` and `PIXIP_INBOX_TOKEN`. Every Pi child receives `PIXIP_SESSION_ID`, `PIXIP_SESSION_TOKEN`, `PIXIP_INSIDE=1`, `PIXIP_DAEMON_URL`, `PIBOLT_NO_AUTO_UPDATE=1` and, when set, `PIXIP_INBOX_TOKEN`. Child spawning strips `PI_SESSION_ID`/`PI_SESSION_FILE` (they describe whichever Pi session started the daemon) and repairs `XDG_RUNTIME_DIR` to a user-owned directory (falling back to `~/.run`) without mutating the daemon's environment. Provider auth, Pi config, `PATH` and proxy variables pass through.
 
 ## Other CLI verbs
 
@@ -215,15 +215,15 @@ Startup environment: `PIXIP_DATA_DIR`, `PIXIP_PI_HOST`, `PIXIP_PI` (system mode 
 
   <rect x="366" y="4" width="350" height="372" rx="14" fill="#16141f" stroke="#322b45"/>
   <text x="380" y="24" font-family="ui-monospace, monospace" font-size="10" fill="#6f6889">BACKEND AND BIND</text>
-  <text x="380" y="48" font-family="ui-monospace, monospace" font-size="9" fill="#7aa2f7">--use-system-pi?</text>
+  <text x="380" y="48" font-family="ui-monospace, monospace" font-size="9" fill="#7aa2f7">which Pi executable?</text>
   <line x1="380" y1="58" x2="380" y2="76" stroke="#6f6889"/>
-  <text x="388" y="74" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">no → resolve pixip-pi-host</text>
-  <text x="400" y="88" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">PIXIP_PI_HOST override, must exist</text>
-  <text x="400" y="102" font-family="ui-monospace, monospace" font-size="8" fill="#f7768e">missing → fail with install hint</text>
+  <text x="388" y="74" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">--pi → PIXIP_PI → [pi].bin</text>
+  <text x="400" y="88" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">missing path → refuse startup</text>
+  <text x="400" y="102" font-family="ui-monospace, monospace" font-size="8" fill="#f7768e">none configured → fail with install hint</text>
   <line x1="380" y1="112" x2="380" y2="130" stroke="#6f6889"/>
-  <text x="388" y="128" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">yes → require --pi or PIXIP_PI</text>
-  <text x="400" y="142" font-family="ui-monospace, monospace" font-size="8" fill="#f7768e">neither → fail, no silent fallback</text>
-  <text x="400" y="156" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">flag wins over env; logs no-panel warning</text>
+  <text x="388" y="128" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">no silent PATH fallback</text>
+  <text x="400" y="142" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">flag/env recorded for restart</text>
+  <text x="400" y="156" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">[pi] pin warns on mismatches</text>
   <line x1="380" y1="172" x2="380" y2="190" stroke="#322b45"/>
   <text x="380" y="208" font-family="ui-monospace, monospace" font-size="9" fill="#7aa2f7">--host?</text>
   <text x="380" y="226" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">unset → 127.0.0.1 (loopback default)</text>
@@ -255,7 +255,7 @@ Startup environment: `PIXIP_DATA_DIR`, `PIXIP_PI_HOST`, `PIXIP_PI` (system mode 
 
 ### Backend and env seam
 
-`src/backend.ts` is the single spawn seam: `piRpcBackend.create` returns the RPC child, and the hub picks host versus system-pi by configuration. `resolvePiHost` validates `PIXIP_PI_HOST` or resolves the package bin and fails rather than falling back. `src/spawnEnv.ts` drops `PI_SESSION_ID`/`PI_SESSION_FILE`, repairs `XDG_RUNTIME_DIR` without touching `process.env`, and lets explicit per-child values win. The hub adds `PIXIP_SESSION_ID`, `PIXIP_INSIDE` and `PIXIP_DAEMON_URL`.
+`src/backend.ts` is the single spawn seam: `piRpcBackend.create` returns the RPC child for the configured Pi/Pi-Bolt executable. Startup validates that executable or the `[pi]` pin and fails rather than falling back. `src/spawnEnv.ts` drops `PI_SESSION_ID`/`PI_SESSION_FILE`, repairs `XDG_RUNTIME_DIR` without touching `process.env`, and lets explicit per-child values win. The hub adds `PIXIP_SESSION_ID`, `PIXIP_INSIDE` and `PIXIP_DAEMON_URL`.
 
 ### Data-dir, port and auth boundary
 
@@ -267,4 +267,4 @@ Dashboard discovery, grouping, stop/wake, archive and trash belong to [dashboard
 
 ## Sources
 
-`bin/pixip.ts`, `src/daemon.ts`, `src/reload/manager.ts`, `src/reload/pause.ts`, `src/reload/register.ts`, `src/reload/watch.ts`, `src/spawnEnv.ts`, `src/backend.ts`, `src/hubLive.ts` (idle/stop/reattach), `src/hubControl.ts` (reload gate, restart blockers, stopped-session window), `src/server.ts` (`/health`, `/api/refresh`), `src/dirs.ts`, `test/daemon.test.ts`, `test/reload.test.ts`, `README.md` (running as a daemon, backends), and `ARCHITECTURE.md` (reload and restart, backend and port boundary, isolation, environment seam).
+`bin/pixip.ts`, `src/daemon.ts`, `src/reload/manager.ts`, `src/reload/pause.ts`, `src/reload/register.ts`, `src/reload/watch.ts`, `src/spawnEnv.ts`, `src/backend.ts`, `src/modelsCompat.ts`, `src/hubLive.ts` (idle/stop/reattach), `src/hubControl.ts` (reload gate, restart blockers, stopped-session window), `src/server.ts` (`/health`, `/api/refresh`), `src/dirs.ts`, `test/daemon.test.ts`, `test/reload.test.ts`, `README.md` (running as a daemon, backends), and `ARCHITECTURE.md` (reload and restart, backend and port boundary, isolation, environment seam).

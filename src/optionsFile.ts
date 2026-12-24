@@ -13,6 +13,8 @@ import { join } from "node:path";
 
 import { parse } from "smol-toml";
 
+import type { PiPinConfig } from "./piPin.ts";
+
 export const OPTIONS_FILE = "pixip.toml";
 
 /** Program defaults, kept in one place so `--help` and the hub agree. */
@@ -42,6 +44,8 @@ export interface OptionsFileValues {
 	pendingUiMoreTimeMs?: number;
 	reaskReplyMs?: number;
 	titleModel?: string;
+	/** Optional system Pi binary pin (`[pi]` table). */
+	pi?: PiPinConfig;
 }
 
 export function optionsFilePath(dataDir: string): string {
@@ -64,6 +68,17 @@ export function optionsFileExample(): string {
 
 # Model used to name sessions; empty uses the session default.
 # title_model = ""
+
+# Pi/Pi-Bolt binary pin. A non-empty bin selects the executable (no --pi or
+# PIXIP_PI needed). Relative paths resolve against this data dir.
+# A missing/non-executable bin refuses startup; version/hash mismatches warn
+# clearly and continue so an upgrade is visible. pi-bolt update/compile that
+# replaces the executable later is also detected and warned on respawn.
+# [pi]
+# bin = "/opt/pi-bolt/pi"
+# version = "1.6.0"       # distribution version, e.g. Pi-Bolt
+# pi_version = "1.10.0"   # embedded Pi version
+# sha256 = "<64 hex chars>"
 
 [pending_ui]
 # Blocking extension UI timeout with no browser attached; 0 disables.
@@ -126,6 +141,31 @@ export function parseOptionsFile(text: string, path: string): OptionsFileValues 
 			case "title_model":
 				values.titleModel = stringValue(value, path, key);
 				break;
+			case "pi": {
+				const section = table(value, path, key);
+				const pi: PiPinConfig = {};
+				for (const name of Object.keys(section)) {
+					const item = section[name];
+					switch (name) {
+						case "bin":
+							pi.bin = stringValue(item, path, `${key}.${name}`);
+							break;
+						case "version":
+							pi.version = stringValue(item, path, `${key}.${name}`);
+							break;
+						case "pi_version":
+							pi.piVersion = stringValue(item, path, `${key}.${name}`);
+							break;
+						case "sha256":
+							pi.sha256 = stringValue(item, path, `${key}.${name}`);
+							break;
+						default:
+							fail(path, `unknown key "${key}.${name}"`);
+					}
+				}
+				if (Object.keys(pi).length > 0) values.pi = pi;
+				break;
+			}
 			case "pending_ui": {
 				const section = table(value, path, key);
 				for (const name of Object.keys(section)) {

@@ -160,7 +160,7 @@ adapter; its vendored bundle is fetched only for the first A2UI panel.
 
 Fallback order is **A2UI inline panel → TUI custom UI → sequential dialogs**. The
 panel path uses the shared `pixip-panel` client and the direct pixip channel, so
-it works with both `pixip-pi-host` and `--use-system-pi` when the extension and
+it works with any configured system Pi/Pi-Bolt executable when the extension and
 panel client are installed. On hosts that cannot collect typed text (stock
 `pi-acp`), the free-form row becomes "Answer this in chat" and multi-select gets
 "Add an item in chat" instead of a dead-end text prompt.

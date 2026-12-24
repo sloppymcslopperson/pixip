@@ -1,5 +1,5 @@
 // Shared fixture plumbing for Hub and temp-dir tests. Keep the fake Pi path and
-// cleanup in one place so a new backend (for example the RPC host) can reuse it.
+// cleanup in one place so tests can reuse it.
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,6 @@ import { fileURLToPath } from "node:url";
 import { Hub, type HubOptions } from "../../src/hub.ts";
 
 export const FIXTURE = fileURLToPath(new URL("../fixtures/fake-pi.mjs", import.meta.url));
-export const HOST_FIXTURE = fileURLToPath(new URL("../fixtures/fake-pi-host.mjs", import.meta.url));
 
 export interface TestPaths {
 	dir: string;
@@ -24,7 +23,7 @@ const roots: string[] = [];
 let fixtureReady: Promise<void> | undefined;
 
 async function readyFixture(): Promise<void> {
-	fixtureReady ??= Promise.all([chmod(FIXTURE, 0o755), chmod(HOST_FIXTURE, 0o755)])
+	fixtureReady ??= chmod(FIXTURE, 0o755)
 		.then(() => {})
 		.catch(() => {});
 	await fixtureReady;
@@ -87,7 +86,7 @@ export function hubFor(paths: TestPaths, options: Partial<HubOptions> = {}, env:
 		extraPiArgs: [],
 		log: () => {},
 		...rest,
-		env: { FAKE_PI_LOG: paths.logPath, ...env, ...optionEnv },
+		env: { PI_CODING_AGENT_DIR: join(paths.dir, "agent"), FAKE_PI_LOG: paths.logPath, ...env, ...optionEnv },
 	});
 }
 

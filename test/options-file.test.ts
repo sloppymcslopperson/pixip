@@ -14,7 +14,7 @@ import {
 	parseOptionsFile,
 	withOptionsFile,
 } from "../src/optionsFile.ts";
-import { cleanupRoots, tempRoot } from "./helpers/harness.ts";
+import { FIXTURE, cleanupRoots, tempRoot } from "./helpers/harness.ts";
 
 const CLI = fileURLToPath(new URL("../bin/pixip.ts", import.meta.url));
 
@@ -45,6 +45,11 @@ describe("options file parsing", () => {
 				"port = 9000",
 				"idle_ms = 1234",
 				'title_model = "p/cheap"',
+				"[pi]",
+				'bin = "/opt/pi-bolt/pi"',
+				'version = "1.6.0"',
+				'pi_version = "1.10.0"',
+				'sha256 = "abc"',
 				"[pending_ui]",
 				"timeout_ms = 111",
 				"open_timeout_ms = 222",
@@ -58,6 +63,7 @@ describe("options file parsing", () => {
 			port: 9000,
 			idleMs: 1234,
 			titleModel: "p/cheap",
+			pi: { bin: "/opt/pi-bolt/pi", version: "1.6.0", piVersion: "1.10.0", sha256: "abc" },
 			pendingUiTimeoutMs: 111,
 			pendingUiOpenTimeoutMs: 222,
 			pendingUiMoreTimeMs: 333,
@@ -88,6 +94,10 @@ describe("options file parsing", () => {
 			/pixip\.toml: unknown key "pending_ui\.timeout"/,
 		);
 		assert.throws(() => parseOptionsFile("[commands]\n", "/x/pixip.toml"), /unknown key "commands"/);
+		assert.throws(
+			() => parseOptionsFile("[pi]\nautoupdate = true\n", "/x/pixip.toml"),
+			/pixip\.toml: unknown key "pi\.autoupdate"/,
+		);
 	});
 
 	it("rejects wrong value types and out-of-range numbers", () => {
@@ -99,6 +109,7 @@ describe("options file parsing", () => {
 			() => parseOptionsFile('[pending_ui]\ntimeout_ms = "5h"', "/x/pixip.toml"),
 			/"pending_ui\.timeout_ms" must be a number/,
 		);
+		assert.throws(() => parseOptionsFile("[pi]\nversion = 6\n", "/x/pixip.toml"), /"pi\.version" must be a string/);
 	});
 });
 
@@ -132,7 +143,7 @@ describe("precedence", () => {
 	it("file values apply and a restart re-reads the file", async () => {
 		const dataDir = await tempRoot("pixip-options-");
 		const path = optionsFilePath(dataDir);
-		await writeFile(path, 'host = "localhost"\n');
+		await writeFile(path, `host = "localhost"\n[pi]\nbin = ${JSON.stringify(FIXTURE)}\n`);
 		const started = await cli(["daemon", "--data-dir", dataDir, "--port", "0"]);
 		assert.equal(started.code, 0, started.stderr);
 		try {
@@ -140,7 +151,7 @@ describe("precedence", () => {
 			assert.equal(first?.host, "localhost", "file value is used when no flag is given");
 			assert.ok(!first.args.includes("--host"), "file-derived values are not frozen into the state args");
 
-			await writeFile(path, 'host = "127.0.0.1"\n');
+			await writeFile(path, `host = "127.0.0.1"\n[pi]\nbin = ${JSON.stringify(FIXTURE)}\n`);
 			const restarted = await cli(["restart", "--data-dir", dataDir]);
 			assert.equal(restarted.code, 0, restarted.stderr);
 			const second = await readDaemonState(dataDir);
@@ -152,7 +163,7 @@ describe("precedence", () => {
 
 	it("CLI flags win over the file and stay in the state args", async () => {
 		const dataDir = await tempRoot("pixip-options-");
-		await writeFile(optionsFilePath(dataDir), 'host = "localhost"\n');
+		await writeFile(optionsFilePath(dataDir), `host = "localhost"\n[pi]\nbin = ${JSON.stringify(FIXTURE)}\n`);
 		const started = await cli(["daemon", "--data-dir", dataDir, "--port", "0", "--host", "127.0.0.1"]);
 		assert.equal(started.code, 0, started.stderr);
 		try {

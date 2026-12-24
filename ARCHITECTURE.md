@@ -103,7 +103,7 @@ headers, a proxy in front).
 The direct panel endpoint is server-to-server, so it uses a per-child
 capability instead of the browser CSRF token:
 
-- `hubLive` mints a random 32-byte hex token for every spawned Pi/host child and
+- `hubLive` mints a random 32-byte hex token for every spawned Pi child and
   injects it as `PIXIP_SESSION_TOKEN` (alongside `PIXIP_DAEMON_URL` and
   `PIXIP_SESSION_ID`). The hub keeps only the token-to-live-session map in
   memory; a `/new` rekey keeps the same child/token, and stop, child exit,
@@ -227,7 +227,7 @@ cache.
 
 ## Direct panel channel
 
-Extensions in a stock Pi process (or `pixip-pi-host`) can present a blocking
+Extensions in a stock Pi or Pi-Bolt process can present a blocking
 opaque panel through the hub without a custom host RPC method:
 
 - `POST /api/extension/ui` with JSON `{"method":"panel","payload":...}` and
@@ -287,94 +287,132 @@ so reattach and restart restore the in-progress state. The agent-facing
 non-blocking tool mode is a follow-up ticket; this path is the direct extension
 API.
 
-## Embedded host boundary
+## System Pi backend boundary
 
-`pi-host/` contains `pixip-pi-host`, an optional package that embeds the Pi SDK
-and speaks Pi RPC v1 plus a `hello` record and a `reload` command. It exists so
-an integration can stop spawning `pi --mode rpc` without patching Pi. The host
-emits protocol records on stdout only, shares the user's Pi agent dir and
-extension set for now, and is isolated by its own `--session-dir`.
+pixip spawns a user-provided system Pi or Pi-Bolt executable for every child.
+There is no embedded Pi SDK and no `pixip-pi-host` package: configure the
+executable through `--pi`, `PIXIP_PI`, or a `[pi].bin` pin in
+`<data-dir>/pixip.toml`. Precedence is `--pi`, then `PIXIP_PI`, then
+`[pi].bin`. With none configured, startup fails with an install/configuration
+hint instead of resolving a global `pi` from `PATH`.
 
-It is the default: the hub spawns the host for new and reattached sessions.
-`PIXIP_PI_HOST` overrides the host executable; unset resolves the installed
-workspace package, and there is no silent fallback to a global `pi`. The legacy
-`pi --mode rpc` backend is the explicit `--use-system-pi` opt-in, which requires
-a Pi executable from `--pi` or `PIXIP_PI`. Those flags are spawn hints only:
-they select the executable and arguments, not which features the hub uses.
+A `[pi]` table can also pin `version`, `pi_version` and `sha256`: a
+missing/non-executable binary refuses startup, and mismatches warn clearly and
+continue. The daemon remembers the executable fingerprint and warns on the next
+spawn if `pi-bolt update`/`compile` replaced it after startup; every child gets
+`PIBOLT_NO_AUTO_UPDATE=1`. These flags and pins select the executable, arguments
+and update guard only, never which features the hub uses. See
+[docs/pi-bolt.md](docs/pi-bolt.md) for the support matrix, runtime behaviour and
+live acceptance run.
 
 ### Backend contract and capabilities
 
-Every Pi-speaking child — stock Pi, Pi-Bolt, and `pixip-pi-host` — is a
-first-class RPC v1 backend. Its effective contract is a flat capability list
-plus a Pi version, recorded as `SessionInfo.backend`:
+Every Pi-speaking child — stock Pi, Pi-Bolt, or another RPC v1 distribution — is
+a plain subprocess with the same baseline contract and diagnostics, recorded as
+`SessionInfo.backend`:
 
 ```json
 {
-  "kind": "pi-host",
-  "command": "/path/to/pixip-pi-host",
-  "protocol": 1,
-  "piVersion": "1.11.0",
-  "versionSource": "hello",
-  "capabilities": ["rpc-v1", "hello", "reload", "print-titles"]
+	"kind": "rpc",
+	"command": "/opt/pi-bolt/pi",
+	"piVersion": "1.10.0",
+	"distribution": { "name": "Pi-Bolt", "version": "1.6.0" },
+	"versionSource": "probe",
+	"capabilities": ["rpc-v1", "print-titles"],
+	"compatibility": {
+		"status": "compatible",
+		"configPath": "/home/me/.pi/agent/models.json",
+		"issues": []
+	}
 }
 ```
 
-`kind` is the spawn hint (`pi-host` or `rpc`); `command` is the resolved
-executable path. The hub never guesses a brand from the binary name.
-`hello` is optional. A valid `hello` (`protocol: 1`) is consumed for
-`protocol`, `piVersion`, and declared extras and is never forwarded as a
-transcript event; malformed or unsupported hello records log a warning and
-leave the baseline intact. Unknown declared capabilities are preserved in the
-list for diagnostics.
+A distribution that names itself and its Pi version (today Pi-Bolt prints
+`Pi-Bolt 1.6.0, Pi 1.10.0, linux-x64-baseline, JIT off`) is parsed so
+`piVersion` is the embedded Pi version and `distribution: {name, version}` is
+reported separately. `command` is the configured executable path; the hub never
+guesses a brand from the binary name.
 
-| capability     | source                                 | meaning / hub use                                                                                                  | without it                                                                 |
-| -------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| `rpc-v1`       | always baseline                        | Pi RPC v1 framing and command surface                                                                              | not a usable child                                                        |
-| `print-titles` | no-hello baseline, or hello-declared   | one-shot `<command> --print --no-session --no-tools --no-extensions ...` is available for automatic session labels | skip the model title call, log once and use local `fallbackTitle`          |
-| `hello`        | added when a valid `hello` is consumed | handshake presence for diagnostics; the record itself stays off the event path                                     | baseline contract only                                                     |
-| `reload`       | hello-declared only                    | child accepts the hub's in-place `{"type":"reload"}` command                                                       | `/reload` respawns the child from its JSONL through the current spawn hints |
+| capability     | source          | meaning / hub use                                                                                                  | without it                                                        |
+| -------------- | --------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| `rpc-v1`       | always baseline | Pi RPC v1 framing and command surface                                                                              | not a usable child                                                |
+| `print-titles` | always baseline | one-shot `<command> --print --no-session --no-tools --no-extensions ...` is available for automatic session labels | skip the model title call, log once and use local `fallbackTitle` |
 
-A child with no `hello` gets `rpc-v1` + `print-titles` (stock Pi and Pi-Bolt
-keep model-generated titles); `reload` is never assumed. A child that sends a
-valid `hello` is authoritative for its declared extras, so `pixip-pi-host`
-advertises `["reload", "print-titles"]`. Extension panels still arrive through
-the direct channel described above, not a host RPC method, and join
-`select`/`confirm`/`input`/`editor` in the pending-UI cache and replay path.
+There is no `hello` handshake and no declared in-place `reload` capability:
+every child gets `rpc-v1` + `print-titles`, and `/reload` always respawns a
+child from its JSONL through the current spawn configuration. Extension panels
+still arrive through the direct channel described above, not a host RPC method,
+and join `select`/`confirm`/`input`/`editor` in the pending-UI cache and replay
+path.
 
-The Pi version comes from `hello` when present. Otherwise a cheap `<command>
---version` probe runs asynchronously after attach with a 1 s timeout, cached per
-command path for the daemon lifetime (success and failure); it never blocks
-cold attach, and failure logs once while leaving the version unknown and the
-baseline capabilities intact. A later hello version wins. Session diagnostics
-ride the existing `SessionInfo` on status/snapshot/opened, `/api/sessions`,
-worktree session listings and reload responses; the field is additive so
-`WIRE_VERSION` stays 1. The hub remains the only process that owns the browser
-protocol.
+The Pi version comes from a cheap `<command> --version` probe run
+asynchronously after attach with a 1 s timeout, cached per command path for the
+daemon lifetime (success and failure). It never blocks cold attach, and failure
+logs once while leaving the version unknown and the baseline capabilities
+intact. Session diagnostics ride the existing `SessionInfo` on
+status/snapshot/opened, `/api/sessions`, worktree session listings and reload
+responses; the field is additive so `WIRE_VERSION` stays 1. The hub remains the
+only process that owns the browser protocol.
+
+### Pi version policy and `models.json` guard
+
+Both Pi 1.10 (Pi-Bolt 1.6.0) and Pi 1.11 (stock Pi) are allowed as an
+experimental mixed runtime, but compatibility is always decided from the
+child's effective Pi version in the capability/version layer (`src/backend.ts`
+and `src/modelsCompat.ts`), never from the executable name.
+
+`models.json` entry types `classifier` and `image` require Pi 1.11.0+. The guard
+reads the child's effective `<agent-dir>/models.json` (`PI_CODING_AGENT_DIR`
+from the child environment, otherwise `~/.pi/agent/models.json`) without
+copying, sanitizing or modifying it. Rules:
+
+- Known `classifier`/`image` entries on a semver Pi older than 1.11.0: refuse
+  the child spawn/attach with a clear error naming the config path, version and
+  entries; Pi 1.10 never silently treats them as chat models.
+- Known typed entries with no determinable version (probe failed/none): fail
+  closed and refuse the child for the same reason.
+- Known typed entries with a present but uncomparable version token (for
+  example `fake-version`): log a warning and continue; diagnostics record it.
+- Unknown/future entry types (anything outside `chat`, `classifier`, `image`):
+  log a warning and continue, recording the issue in diagnostics.
+- Missing `models.json`: compatible. Unreadable or malformed JSON: warn and
+  continue (Pi reports its own config error).
+
+When version-sensitive entries exist the cached `--version` probe is awaited
+before spawn so an incompatible child is never started; other configs keep the
+asynchronous non-blocking probe. The result is the additive
+`SessionInfo.backend.compatibility`
+`{status: "compatible" | "warning" | "blocked", configPath, issues}` diagnostic;
+there is no config knob to bypass it. Once Pi-Bolt ships a matching Pi 1.11+
+runtime, raise the pinned Pi minimum/support threshold, keeping the guard as a
+general version-aware check.
 
 Every Pi-speaking child is spawned through `src/spawnEnv.ts`: it copies the
 inherited environment, drops `PI_SESSION_ID` and `PI_SESSION_FILE` (which
 describe whichever Pi session started or restarted the daemon), and then applies
-per-child values such as `PIXIP_SESSION_ID`. Pi fills in its own session
-variables for its own shell tools, so no child starts with another session's
-identity; config, provider auth, PATH and proxy variables pass through untouched.
+per-child values such as `PIXIP_SESSION_ID`, and sets
+`PIBOLT_NO_AUTO_UPDATE=1` so a compiled Pi-Bolt install cannot auto-update under
+a running daemon. Pi fills in its own session variables for its own shell tools,
+so no child starts with another session's identity; config, provider auth, PATH
+and proxy variables pass through untouched.
 The CLI restart helper and `startDaemon` use the same helper, so a daemon started
 from inside a Pi session is clean as well.
 
-Measured on this box (2026-11-21, Node 22.23.5, real Pi 1.5.2 vs workspace host,
-three cold/warm attaches per backend). The default host path is first; the
-`--use-system-pi` column is the explicit legacy opt-in:
+Measured on 2026-12-23 (Node 22.23.5, Pi-Bolt 1.6.0 / Pi 1.10.0
+`linux-x64-baseline`, real extension set, temp data dir; full run in
+[`tools/pi-bolt-acceptance.mjs`](tools/pi-bolt-acceptance.mjs)):
 
-| metric                         | `pixip-pi-host` (default) | legacy `pi --mode rpc` (`--use-system-pi`) | delta  |
-| ------------------------------ | ------------------------- | ------------------------------------------ | ------ |
-| cold attach (create)           | 3745 ms                   | 1239 ms                                    | -67%   |
-| warm attach (reattach)         | 3487-3657 ms              | 1240-1331 ms                               | ~-64%  |
-| child RSS                      | 149-152 MB                | 108-110 MB                                 | ~-27%  |
-| command round-trip (get_state) | 1.59 ms                   | 1.55 ms                                    | ~equal |
-| event -> frame, median / p95   | 0.30 / 1.30 ms            | 0.30 / 1.71 ms                             | ~equal |
+| metric                        | stock Pi-Bolt 1.6.0 | note                         |
+| ----------------------------- | ------------------- | ---------------------------- |
+| spawn to `get_state` (median) | 125-136 ms          | direct child spawn over runs |
+| daemon cold create / attach   | 205-226 ms          | `/api/sessions` create       |
+| daemon reattach (stop/resume) | 0.2-0.4 s           | WebSocket snapshot after stop |
 
-The host is slower to boot because it loads the SDK and the user's extension set
-in-process; once attached, command and event latency match the legacy child.
-Boot cost is the reason `--use-system-pi` remains available as an explicit opt-out.
+`/reload` respawns the child from JSONL; Pi 1.10 sessions are v3 and load under
+Pi 1.11 too. The mixed-version policy keeps Pi-Bolt 1.10 usable as experimental,
+while the version-aware `models.json` guard refuses classifier/image configs on
+a Pi 1.10 child rather than letting Pi treat them as chat models (see Backend
+contract above).
 
 ## Data flow
 
@@ -876,9 +914,8 @@ sockets close.
 
 After the code swap it re-reads the client assets, re-applies policy/index (the
 same two-phase soft-refresh path), commits assets and rotates the browser nonce,
-then sends `reload` to every host child and respawns system-pi children through
-`respawnSession`. Child failures are reported per session and do not roll the
-code or assets back. A pre-import failure and a post-import/pre-commit failure
+then respawns every live child through `respawnSession` from its JSONL. Child
+failures are reported per session and do not roll the code or assets back. A pre-import failure and a post-import/pre-commit failure
 both restore the previous prototype/impl; the report has `status: "error"` and
 the old generation keeps serving.
 
@@ -965,14 +1002,11 @@ claiming a planned restart.
 
 ### Backend and port boundary
 
-The default child is `pixip-pi-host`; `--use-system-pi` selects a Pi CLI
-`pi --mode rpc` child and requires an explicit `--pi`/`PIXIP_PI`.
-`PIXIP_PI_HOST` and those flags are spawn hints recorded so a restart
-reproduces the executable choice; there is no silent fallback to a global `pi`.
-`/reload` and `/pixup-restart` keep the executable choice, while the reload
-mechanism is capability-driven: children declaring `reload` answer the in-place
-command, and children without it are respawned from JSONL through the daemon's
-current spawn configuration.
+The default and only child backend is the configured system Pi CLI
+`pi --mode rpc` executable, selected by `--pi`, `PIXIP_PI`, or `[pi].bin`.
+There is no silent fallback to a global `pi`. `/reload` and `/pixup-restart`
+keep the executable choice, and `/reload` respawns every child from JSONL
+through the daemon's current spawn configuration.
 
 Reload is a Node affordance, not a protocol requirement. A Rust port may
 implement the same user-visible contract as a supervised restart; the wire
@@ -1291,63 +1325,63 @@ still the only way to make the child itself fast, and is deliberately not done
 The hub and client are split along the same seams a Rust port needs, so the
 protocol path is still one obvious place to start:
 
-| module                                                                      | owns                                                                                                                                   |
-| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/backend.ts`                                                            | spawn seam plus the backend capability/identity model, hello capability rules, and the cached `--version` probe; spawn hints never decide features |
-| `src/directUi.ts`                                                           | direct panel HTTP contract: 1 MiB body cap, explicit errors, opaque result type                                                        |
-| `src/rpc.ts`                                                                | LF framing, response correlation, original-record passthrough                                                                          |
-| `src/hub.ts`                                                                | public `Hub` facade and shared state; one method per operation                                                                         |
-| `src/hubLive.ts`                                                            | one child: spawn, records/events, pending UI timers, footer, idle detach, bounded crash recovery                                       |
-| `src/recoveryStore.ts`                                                      | durable `<data-dir>/interrupted/<logical-id>.json` marker for an interrupted turn (write, read, remove)                                |
-| `src/hubStore.ts`                                                           | `sessions.json`, JSONL disk scan, archive/trash store, restore                                                                         |
-| `src/queueStore.ts`                                                         | durable `<data-dir>/queue/<logical-id>.json` record for the hub-owned pending queue (replace, read, remove)                            |
-| `src/hubControl.ts`                                                         | snapshot/history, prompt/steer, queue/bash, policy, soft refresh                                                                       |
-| `src/hubSession.ts`                                                         | model/thinking/name, tree/fork/clone/import, `/new` re-key, UI replay                                                                  |
-| `src/jsonl.ts`                                                              | pure parse/window/truncate/coverage helpers (unit-tested)                                                                              |
-| `src/inboxReport.ts`                                                        | hub-owned report directories, `parse5` allowlist validation, cleanup and serving lookup                                                |
-| `src/sessionIndex.ts`                                                       | index/archive/trash record shapes and normalization                                                                                    |
-| `src/worktree.ts` / `src/hubWorktree.ts`                                    | the git boundary (detect/create/list/remove/dirty/merged) and hub list/remove safety rules                                             |
-| `src/wire.ts`                                                               | the frame constructors; the protocol table above is authoritative                                                                      |
-| `src/client/app.js`                                                         | composition root: boot, DOM listeners, transport/navigation wiring; imports all features and exports nothing                           |
-| `src/client/frames.js`                                                      | protocol adapter: one frame switch, routed to feature handlers, plus socket-close reconnect                                            |
-| `src/client/navigation.js`                                                  | explicit route/navigation intents (`openSession`, `showList`, session cache helpers) installed by the composition root                 |
-| `src/client/kernel/state.js`                                                | the one flat shared state container; slices are connection, dashboard, session, composer, addon/panel                                  |
-| `src/client/kernel/ui.js`                                                   | the `$` helper and static element map for the shell in `index.html`                                                                    |
-| `src/client/{sheetShell,clipboard,sendState}.js`                            | small seams: modal shell primitives, clipboard helpers, composer send-state selectors                                                  |
-| `src/client/dashboard.js`                                                   | dashboard surface: list shell, archive/delete actions, settings entry                                                                  |
-| `src/client/dashboardApi.js`                                                | dashboard HTTP surface: sessions, archives, directories, uploads                                                                       |
-| `src/client/dashboardList.js`                                               | dashboard session list and cwd groups                                                                                                  |
-| `src/client/dashboardPicker.js`                                             | directory picker sheet transitions and DOM                                                                                             |
-| `src/client/dashboardSettings.js`                                           | settings, archive and trash sheets                                                                                                     |
-| `src/client/dashboardModel.js`                                              | pure dashboard view model (no DOM, HTTP or kernel state)                                                                               |
-| `src/client/dashboardWorktree.js`                                           | worktree create confirm and manage/delete sheet, including refusal states                                                              |
-| `src/client/session.js`                                                     | open/cache/restore and the new-session shell                                                                                           |
-| `src/client/sessionEffects.js`                                              | snapshot/restart/status/re-key/socket-close frame effects                                                                              |
-| `src/client/sessionPlan.js`                                                 | pure frame-effect plans used by `session.js` and `sessionEffects.js`                                                                   |
-| `src/client/transcript.js`                                                  | snapshot/windows, live events, footer, thinking state                                                                                  |
-| `src/client/sheets.js`                                                      | app-owned modal sheets (settings/model/tree/export/directory/notices) and `notify` routing                                             |
-| `src/client/surface.js`                                                     | inline blocking-request surface: queue, collapse, Replace banner, answer/cancel                                                        |
-| `src/client/surfaceQueue.js`                                                | DOM-free active/queued request queue used by `surface.js`                                                                              |
-| `src/client/panelHost.js`                                                   | generic `panel` renderer registry, fallback card, draft snapshot/restore in `sessionStorage`                                           |
-| `src/client/a2ui.js`                                                        | A2UI adapter: lazy bundle import, v1.0 lifecycle, action JSON, fallback and draft hooks                                                |
-| `src/client/vendor/a2ui.esm.js`                                             | prebuilt A2UI v1.0 Lit renderer + Basic catalog, lazy-loaded; license and rebuild note beside it                                       |
-| `src/client/composer.js`                                                    | composer orchestration, built-in commands                                                                                              |
-| `src/client/composerAttachments.js`                                         | attachment choose/render/prepare/upload lifecycle                                                                                      |
-| `src/client/composerBash.js`                                                | optimistic bash cards plus the hub's authoritative result                                                                              |
-| `src/client/scroll.js`                                                      | shared transcript scroll seam: the only writer of the `#log` reading position                                                          |
-| `src/client/menuView.js`                                                    | command-menu visibility seam shared by composer/session/dashboard                                                                      |
-| `src/client/composerInput.js`                                               | composer field clear/resize primitives shared by composer and bash                                                                     |
-| `src/client/queueView.js`                                                   | queue-chip rendering shared by dashboard/session/menu/transcript                                                                       |
-| `src/client/transcriptView.js`                                              | append-only transcript DOM primitives other features may use                                                                           |
-| `src/client/sessionView.js`                                                 | header/status/footer chrome and the busy indicator                                                                                     |
-| `src/client/configure.js`                                                   | `installDeps` for the per-module `configureX({ ...callbacks })` boundaries                                                             |
-| `src/client/{addonUi,transcriptScale,transcriptScroll,transcriptWindow}.js` | addon status/widget cache, transcript text scale, pure scroll math, window planning                                                    |
-| `src/client/{directoryPicker,sessionCache,sessionInfo,sessionGroups}.js`    | pure path math, session cache persistence, session info, cwd grouping                                                                  |
-| `src/client/backgroundStore.js`                                             | pure warm/cold rules and the bounded frame log for a parked green session's store                                                      |
-| `src/client/{markdown,render,attachments,commands,tree,footer}.js`          | pure/markup helpers: markdown, HTML painting, attachment encoding, command catalog, session tree, footer formatting                    |     | `src/client/{menu,controls,toast,transport}.js` | menus/queue, scale/refresh controls, notices, keyed websocket manager with park/resume |
-| `tools/check-client-imports.mjs`                                            | client import-graph guard: cycles, `app.js` imports and feature-cluster boundaries                                                     |
-| `tools/browser-check.mjs`                                                   | scripted client flows at 390x844 and 1280x900 against an in-process fixture Hub                                                        |
-| `tools/shot.mjs` / `tools/build-a2ui.mjs`                                   | screenshot/layout probe, and the pinned A2UI bundle rebuild                                                                            |
+| module                                                                      | owns                                                                                                                                                                                                  |
+| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/backend.ts` + `src/modelsCompat.ts`                                    | spawn seam, backend identity/baseline capabilities, cached `--version` probe, and the version-aware read-only `models.json` compatibility guard |
+| `src/directUi.ts`                                                           | direct panel HTTP contract: 1 MiB body cap, explicit errors, opaque result type                                                                                                                       |
+| `src/rpc.ts`                                                                | LF framing, response correlation, original-record passthrough                                                                                                                                         |
+| `src/hub.ts`                                                                | public `Hub` facade and shared state; one method per operation                                                                                                                                        |
+| `src/hubLive.ts`                                                            | one child: spawn, records/events, pending UI timers, footer, idle detach, bounded crash recovery                                                                                                      |
+| `src/recoveryStore.ts`                                                      | durable `<data-dir>/interrupted/<logical-id>.json` marker for an interrupted turn (write, read, remove)                                                                                               |
+| `src/hubStore.ts`                                                           | `sessions.json`, JSONL disk scan, archive/trash store, restore                                                                                                                                        |
+| `src/queueStore.ts`                                                         | durable `<data-dir>/queue/<logical-id>.json` record for the hub-owned pending queue (replace, read, remove)                                                                                           |
+| `src/hubControl.ts`                                                         | snapshot/history, prompt/steer, queue/bash, policy, soft refresh                                                                                                                                      |
+| `src/hubSession.ts`                                                         | model/thinking/name, tree/fork/clone/import, `/new` re-key, UI replay                                                                                                                                 |
+| `src/jsonl.ts`                                                              | pure parse/window/truncate/coverage helpers (unit-tested)                                                                                                                                             |
+| `src/inboxReport.ts`                                                        | hub-owned report directories, `parse5` allowlist validation, cleanup and serving lookup                                                                                                               |
+| `src/sessionIndex.ts`                                                       | index/archive/trash record shapes and normalization                                                                                                                                                   |
+| `src/worktree.ts` / `src/hubWorktree.ts`                                    | the git boundary (detect/create/list/remove/dirty/merged) and hub list/remove safety rules                                                                                                            |
+| `src/wire.ts`                                                               | the frame constructors; the protocol table above is authoritative                                                                                                                                     |
+| `src/client/app.js`                                                         | composition root: boot, DOM listeners, transport/navigation wiring; imports all features and exports nothing                                                                                          |
+| `src/client/frames.js`                                                      | protocol adapter: one frame switch, routed to feature handlers, plus socket-close reconnect                                                                                                           |
+| `src/client/navigation.js`                                                  | explicit route/navigation intents (`openSession`, `showList`, session cache helpers) installed by the composition root                                                                                |
+| `src/client/kernel/state.js`                                                | the one flat shared state container; slices are connection, dashboard, session, composer, addon/panel                                                                                                 |
+| `src/client/kernel/ui.js`                                                   | the `$` helper and static element map for the shell in `index.html`                                                                                                                                   |
+| `src/client/{sheetShell,clipboard,sendState}.js`                            | small seams: modal shell primitives, clipboard helpers, composer send-state selectors                                                                                                                 |
+| `src/client/dashboard.js`                                                   | dashboard surface: list shell, archive/delete actions, settings entry                                                                                                                                 |
+| `src/client/dashboardApi.js`                                                | dashboard HTTP surface: sessions, archives, directories, uploads                                                                                                                                      |
+| `src/client/dashboardList.js`                                               | dashboard session list and cwd groups                                                                                                                                                                 |
+| `src/client/dashboardPicker.js`                                             | directory picker sheet transitions and DOM                                                                                                                                                            |
+| `src/client/dashboardSettings.js`                                           | settings, archive and trash sheets                                                                                                                                                                    |
+| `src/client/dashboardModel.js`                                              | pure dashboard view model (no DOM, HTTP or kernel state)                                                                                                                                              |
+| `src/client/dashboardWorktree.js`                                           | worktree create confirm and manage/delete sheet, including refusal states                                                                                                                             |
+| `src/client/session.js`                                                     | open/cache/restore and the new-session shell                                                                                                                                                          |
+| `src/client/sessionEffects.js`                                              | snapshot/restart/status/re-key/socket-close frame effects                                                                                                                                             |
+| `src/client/sessionPlan.js`                                                 | pure frame-effect plans used by `session.js` and `sessionEffects.js`                                                                                                                                  |
+| `src/client/transcript.js`                                                  | snapshot/windows, live events, footer, thinking state                                                                                                                                                 |
+| `src/client/sheets.js`                                                      | app-owned modal sheets (settings/model/tree/export/directory/notices) and `notify` routing                                                                                                            |
+| `src/client/surface.js`                                                     | inline blocking-request surface: queue, collapse, Replace banner, answer/cancel                                                                                                                       |
+| `src/client/surfaceQueue.js`                                                | DOM-free active/queued request queue used by `surface.js`                                                                                                                                             |
+| `src/client/panelHost.js`                                                   | generic `panel` renderer registry, fallback card, draft snapshot/restore in `sessionStorage`                                                                                                          |
+| `src/client/a2ui.js`                                                        | A2UI adapter: lazy bundle import, v1.0 lifecycle, action JSON, fallback and draft hooks                                                                                                               |
+| `src/client/vendor/a2ui.esm.js`                                             | prebuilt A2UI v1.0 Lit renderer + Basic catalog, lazy-loaded; license and rebuild note beside it                                                                                                      |
+| `src/client/composer.js`                                                    | composer orchestration, built-in commands                                                                                                                                                             |
+| `src/client/composerAttachments.js`                                         | attachment choose/render/prepare/upload lifecycle                                                                                                                                                     |
+| `src/client/composerBash.js`                                                | optimistic bash cards plus the hub's authoritative result                                                                                                                                             |
+| `src/client/scroll.js`                                                      | shared transcript scroll seam: the only writer of the `#log` reading position                                                                                                                         |
+| `src/client/menuView.js`                                                    | command-menu visibility seam shared by composer/session/dashboard                                                                                                                                     |
+| `src/client/composerInput.js`                                               | composer field clear/resize primitives shared by composer and bash                                                                                                                                    |
+| `src/client/queueView.js`                                                   | queue-chip rendering shared by dashboard/session/menu/transcript                                                                                                                                      |
+| `src/client/transcriptView.js`                                              | append-only transcript DOM primitives other features may use                                                                                                                                          |
+| `src/client/sessionView.js`                                                 | header/status/footer chrome and the busy indicator                                                                                                                                                    |
+| `src/client/configure.js`                                                   | `installDeps` for the per-module `configureX({ ...callbacks })` boundaries                                                                                                                            |
+| `src/client/{addonUi,transcriptScale,transcriptScroll,transcriptWindow}.js` | addon status/widget cache, transcript text scale, pure scroll math, window planning                                                                                                                   |
+| `src/client/{directoryPicker,sessionCache,sessionInfo,sessionGroups}.js`    | pure path math, session cache persistence, session info, cwd grouping                                                                                                                                 |
+| `src/client/backgroundStore.js`                                             | pure warm/cold rules and the bounded frame log for a parked green session's store                                                                                                                     |
+| `src/client/{markdown,render,attachments,commands,tree,footer}.js`          | pure/markup helpers: markdown, HTML painting, attachment encoding, command catalog, session tree, footer formatting                                                                                   |     | `src/client/{menu,controls,toast,transport}.js` | menus/queue, scale/refresh controls, notices, keyed websocket manager with park/resume |
+| `tools/check-client-imports.mjs`                                            | client import-graph guard: cycles, `app.js` imports and feature-cluster boundaries                                                                                                                    |
+| `tools/browser-check.mjs`                                                   | scripted client flows at 390x844 and 1280x900 against an in-process fixture Hub                                                                                                                       |
+| `tools/shot.mjs` / `tools/build-a2ui.mjs`                                   | screenshot/layout probe, and the pinned A2UI bundle rebuild                                                                                                                                           |
 
 CSS is split into `base`, `transcript`, `list`, `status`, `composer`, `sheets` and
 `surface` files loaded in that order: one asset set, no bundler and no
@@ -1410,10 +1444,11 @@ per child, and raw bytes/strings on the hot path.
 
 ## Open design questions
 
-Reload/restart closed the old “hub restart kills live children” question: an
-in-place `/reload` keeps children and sockets, while `/pixup-restart` persists
-the live set and the new daemon reattaches it, so the dashboard's hot/warm
-grouping does not change. There is no separate resume-all-on-start path.
+Reload/restart closed the old “hub restart kills live children” question:
+`/reload` keeps sockets and respawns children from JSONL, while `/pixup-restart`
+persists the live set and the new daemon reattaches it, so the dashboard's
+hot/warm grouping does not change. There is no separate resume-all-on-start
+path.
 
 1. Cold attach is 1.3 s. Warm pool of one idle child per cwd? The bounded JSONL
    window hides it for reads, but a create still waits for the child; the pool

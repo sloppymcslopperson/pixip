@@ -10,7 +10,7 @@ import * as hubWorktree from "./hubWorktree.ts";
 import { PENDING_UI_GRACE_MS, PENDING_UI_OPEN_MS, REASK_REPLY_MS } from "./pendingReask.ts";
 import { AgentDeliveryLog, type AgentDeliveryReceipt, type AgentDeliveryRecord } from "./agentDeliveries.ts";
 import type { AgentSendAck, AgentSendRequest } from "./agents.ts";
-import type { BackendInfo, PiBackend, VersionProbe } from "./backend.ts";
+import type { BackendInfo, PiBackend, PiVersionInfo, VersionProbe } from "./backend.ts";
 import { WINDOW_BYTES, WINDOW_ENTRIES } from "./jsonl.ts";
 import type { SearchResponse } from "./search.ts";
 import {
@@ -51,8 +51,6 @@ import type { ReloadBlocker, ReloadChildResult } from "./reload.ts";
 
 export interface HubOptions {
 	piBin: string;
-	/** `pixip-pi-host` bin; when set, new and reattached sessions spawn it instead of `pi`. */
-	piHostBin?: string;
 	sessionsDir: string;
 	/** `<data-dir>`: where `pixip.json`, the pid/log and the index live. */
 	dataDir?: string;
@@ -84,12 +82,14 @@ export interface HubOptions {
 	reaskReplyMs?: number;
 	/** Extra environment for every child; `process.env` is inherited first. */
 	env?: Record<string, string | undefined>;
-	/** Spawn seam for the RPC host; defaults to the real `pi --mode rpc` child. */
+	/** Spawn seam for the Pi RPC child. */
 	backend?: PiBackend;
 	/** Version probe seam; defaults to `<command> --version` with a short timeout. */
 	versionProbe?: VersionProbe;
 	/** Version probe timeout in ms. Default 1000. */
 	versionProbeTimeoutMs?: number;
+	/** Optional pin/replacement monitor for a configured system Pi binary. */
+	piPin?: { beforeSpawn(command: string): Promise<void> };
 	/**
 	 * Fresh logical id allocation seam; defaults to `crypto.randomUUID()`. Tests
 	 * use it to force a collision with an archived identity.
@@ -231,7 +231,7 @@ export class Hub {
 	/** Daemon URL injected into every Pi child, set once the server is listening. */
 	private daemonUrl?: string;
 	/** Cached per-command version probes; success and failure both stay cached. */
-	private readonly backendVersionProbes = new Map<string, Promise<string | undefined>>();
+	private readonly backendVersionProbes = new Map<string, Promise<PiVersionInfo | undefined>>();
 
 	constructor(options: HubOptions) {
 		this.options = options;

@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 
 const ROOT = new URL("../", import.meta.url).pathname;
 const LEGACY = ["pi_questionare", "pi-questions"];
-const SOURCE_DIRS = ["src", "pi-host/src"];
+const SOURCE_DIRS = ["src"];
 
 async function files(dir) {
 	const entries = await readdir(dir, { withFileTypes: true });

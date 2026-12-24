@@ -8,7 +8,7 @@ The product is three processes in a line: a browser, a hub, and one Pi-speaking 
 - [The shape behind the phone](#the-shape-behind-the-phone)
 - [Protocol contract](#protocol-contract)
   - [Ownership and truth](#ownership-and-truth)
-  - [The embedded Pi host](#the-embedded-pi-host)
+  - [The system Pi child](#the-system-pi-child)
   - [RPC v1 framing](#rpc-v1-framing)
   - [Wire protocol v1](#wire-protocol-v1)
   - [REST's narrow role](#rests-narrow-role)
@@ -36,38 +36,33 @@ A browser holds zero session truth. It asks for one session's bounded transcript
 
 That division is what makes the phone experience possible. A stopped session can paint from disk before any process exists, so opening it feels immediate even though a Pi child takes over a second to boot. A live session's events are forwarded as the original Pi records, so the browser renders the same message shapes Pi produced, not a lossy summary. Nothing server-side accumulates transcript history.
 
-There is exactly one child per *attached* session, not one per session on disk. The dashboard lists stopped sessions from JSONL headers; attaching spawns the child, and `--idle-ms` detaches it again after a settled turn. One websocket exists per route: the session-less dashboard socket, plus the active session and up to two parked sessions on the client.
+There is exactly one child per _attached_ session, not one per session on disk. The dashboard lists stopped sessions from JSONL headers; attaching spawns the child, and `--idle-ms` detaches it again after a settled turn. One websocket exists per route: the session-less dashboard socket, plus the active session and up to two parked sessions on the client.
 
 ## Protocol contract
 
 ### Ownership and truth
 
-| thing | owner | durable? |
-| --- | --- | --- |
-| conversation, transcript records | Pi JSONL under `<data-dir>/sessions` | yes |
-| live child, pending dialogs, footer cache | hub (`src/hub.ts` and its modules) | no |
-| loaded transcript windows, scroll position | browser | per page |
-| session identity mapping (logical id ↔ Pi ids) | hub index `sessions.json` | yes |
-| command policy, addon status/widgets | hub, replayed on attach | derived |
+| thing                                          | owner                                | durable? |
+| ---------------------------------------------- | ------------------------------------ | -------- |
+| conversation, transcript records               | Pi JSONL under `<data-dir>/sessions` | yes      |
+| live child, pending dialogs, footer cache      | hub (`src/hub.ts` and its modules)   | no       |
+| loaded transcript windows, scroll position     | browser                              | per page |
+| session identity mapping (logical id ↔ Pi ids) | hub index `sessions.json`            | yes      |
+| command policy, addon status/widgets           | hub, replayed on attach              | derived  |
 
 The hub never builds a conversation model. It reads a bounded tail of the JSONL for first paint, asks the child only for the delta after the JSONL leaf, and otherwise passes records through. This is the invariant to keep: no server-side transcript buffering and no event re-encoding.
 
-### The embedded Pi host
+### The system Pi child
 
-`pi-host/` builds `pixip-pi-host`, the default child. It imports `@earendil-works/pi-coding-agent` in-process and speaks Pi RPC v1 on stdin/stdout, so pixip can stop spawning `pi --mode rpc` without patching or vendoring Pi. The legacy `pi --mode rpc` child remains available only through `--use-system-pi`, which requires an explicit `--pi` or `PIXIP_PI`; `PIXIP_PI_HOST` overrides the host executable. There is no silent fallback to a global `pi`.
+Every child is a user-provided system Pi or Pi-Bolt executable spawned as `pi --mode rpc` (or the configured distribution's equivalent). There is no embedded Pi SDK and no `pixip-pi-host` package. Configure the executable with `--pi`, `PIXIP_PI`, or a `[pi].bin` pin in `<data-dir>/pixip.toml`; with none configured, startup fails with an install/configuration hint instead of silently resolving a global `pi` from `PATH`.
 
-Spawn arguments match the Pi CLI for the flags pixip uses: `--mode rpc` (accepted and ignored), `--session-dir <p>`, `--session <p>`, and `--name <p>`. `process.cwd()` is the session cwd. Unknown arguments fail on stderr and exit non-zero without writing a partial protocol line. The host also has a one-shot `--print` mode used for automatic session titles.
+Spawn arguments are the Pi CLI flags pixip uses: `--mode rpc`, `--session-dir <p>`, `--session <p>`, and `--name <p>`. `process.cwd()` is the session cwd. One-shot `--print` mode supplies automatic session titles, and `--version` supplies the cached version probe used by diagnostics and the version-aware `models.json` guard.
 
-The host adds two things to stock Pi RPC:
+The backend contract is the baseline `rpc-v1` + `print-titles`. There is no startup `hello` handshake and no declared in-place `reload`: `/reload` respawns each child from its JSONL through the current spawn configuration. A configured distribution may name itself in `--version` output; pixip parses the embedded Pi version and distribution identity separately.
 
-- **`hello`** — the first stdout record: `{type:"hello", protocol:1, piVersion, capabilities:["reload","print-titles"]}`. The hub consumes it for diagnostics/capabilities and never forwards it as a transcript event; stock Pi/Pi-Bolt without hello fall back to the `rpc-v1` + `print-titles` baseline.
-- **`reload`** — the `{"type":"reload"}` command that calls `session.reload()` in place, gated on the declared `reload` capability; children without it are respawned from JSONL instead.
+Extension panels do not use a host RPC method. They use the direct extension-to-hub channel (`POST /api/extension/ui` with the per-child token), which produces a synthetic `panel` pending-UI frame and joins `select`/`confirm`/`input`/`editor` in the same cache and replay path for every Pi child.
 
-Extension panels do not use a host RPC method. They use the direct extension-to-hub channel (`POST /api/extension/ui` with the per-child token), which produces a synthetic `panel` pending-UI frame and joins `select`/`confirm`/`input`/`editor` in the same cache and replay path on both backends.
-
-The host shares the user's Pi agent directory — settings, auth, models, skills, prompt templates and extension set — and installs the same built-in MCP, codemode and tool-search factories with the same replacement flags as the Pi CLI. `--session-dir` is the isolation boundary for development and tests. The host speaks only to the hub: it adds no server, no auth and no client surface.
-
-The backend choice does not change hub state or the wire protocol. It changes only the spawn seam (`src/backend.ts` → `src/rpc.ts`). A host child is also the one that can answer an in-place `reload` command; a system-pi child is respawned by the daemon instead.
+`--session-dir` is the isolation boundary for development and tests. The configured Pi child uses the user's Pi agent directory for settings, auth, models, skills, prompt templates and extensions, and speaks only to the hub: pixip adds no server, auth or client surface to it. The executable choice does not change hub state or the wire protocol; it changes only the spawn seam (`src/backend.ts` → `src/rpc.ts`).
 
 ### RPC v1 framing
 
@@ -75,7 +70,7 @@ RPC is LF-delimited JSON: one object per line, one optional trailing CR stripped
 
 Outbound commands carry a generated id (`c1`, `c2`, …) and the hub awaits the matching `response` record. Responses resolve or reject a pending promise by id. The default request timeout is 20 s. `prompt` and `bash` opt out (`timeoutMs: 0`) because an extension handler may block on a user dialog and a build may run for minutes; a late prompt response is advisory and never an error toast. Child exit rejects every pending command immediately, and a spawn error reports exit once so startup cannot hang.
 
-Each parsed line also goes to the hub callback *as the original string*. The hub splices that string into `{"t":"event","ev":<raw>}`. It does not rebuild the value tree on the hot path. This is both the latency budget and the port boundary: Rust uses `RawValue` and a lines codec with a response map.
+Each parsed line also goes to the hub callback _as the original string_. The hub splices that string into `{"t":"event","ev":<raw>}`. It does not rebuild the value tree on the hot path. This is both the latency budget and the port boundary: Rust uses `RawValue` and a lines codec with a response map.
 
 ### Wire protocol v1
 
@@ -83,74 +78,74 @@ One websocket carries JSON text frames. `WIRE_VERSION` is `1` and `v` appears on
 
 Hub → client:
 
-| frame | fields | purpose | kind |
-| --- | --- | --- | --- |
-| `hello` | `v`, `sessions`, `defaultCwd`, `home` | first frame on a session-less socket | stream start |
-| `sessions` | `sessions` | dashboard list refresh | stream |
-| `snapshot` | `session`, `entries`, `leafId`, `more`, `resume?`, `replace?` | place or append the transcript window | stream / answer |
-| `entry` | `id`, `entry` or `error` | one lazily expanded full entry | answer |
-| `history` | `entries`, `more` | older window answering `earlier` | answer |
-| `status` | `session` | state, name or model changed | stream |
-| `event` | `ev` | **verbatim** Pi record | stream |
-| `opened` | `session`, `rekey?` | reply to `create`; re-key notice | answer / stream |
-| `copy` | `text` | Pi's last assistant text, `null` if none | answer |
-| `policy` | `policy` (`allow`, `deny`, `bash`) | effective command policy for this session | stream on attach |
-| `commands` | `commands` (`name`, `description?`, `source`) | live `/` menu entries | stream on attach |
-| `queue` | `steering`, `followUp` | texts removed by `clear_queue` | answer |
-| `tree` | `tree`, `leafId` | read-only session tree | answer |
-| `fork` | `text`, `cancelled` | fork result; the new session arrives as `opened` | answer |
-| `clone` | `cancelled` | clone result; same re-key path | answer |
-| `import` | `cancelled` | import result; switched session arrives as `opened` | answer |
-| `export` | `html`, `jsonl` | download URLs, `jsonl` null when no file exists | answer |
-| `bash` | `id`, `command`, `excludeFromContext`, `output`, `exitCode`, `cancelled`, `truncated`, `fullOutputPath?`, `error?` | terminal `!`/`!!` result | stream end / answer |
-| `footer` | `footer` | raw tokens, cost, context, model and thinking | stream |
-| `models` | `models`, `current` | model picker contents | answer |
-| `thinking` | `levels`, `current` | thinking-level picker contents | answer |
-| `inbox` | `inbox` | unread count, cap state, newest summary | stream |
-| `live_thinking` | `text`, `active` | derived in-progress thought restored on attach | stream on attach |
-| `ui_need_time` | `id`, `method`, `title`, `timeoutMs` | ask whether to keep a dialog alive | stream |
-| `panel_draft` | `id`, `draft` | restore a shelved panel draft | stream on attach |
-| `ui_timeout` | `id` | drop the surface without answering it | stream |
-| `reasks` | `requests` | timed-out dialogs offered as re-ask cards | stream on attach |
-| `notice` | `text`, reload/restart/pause/watch fields | ephemeral local notice, never a Pi record | stream |
-| `restarting` | — | old daemon is being replaced | stream |
-| `error` | `message` | protocol or command failure | answer |
+| frame           | fields                                                                                                             | purpose                                             | kind                |
+| --------------- | ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------- | ------------------- |
+| `hello`         | `v`, `sessions`, `defaultCwd`, `home`                                                                              | first frame on a session-less socket                | stream start        |
+| `sessions`      | `sessions`                                                                                                         | dashboard list refresh                              | stream              |
+| `snapshot`      | `session`, `entries`, `leafId`, `more`, `resume?`, `replace?`                                                      | place or append the transcript window               | stream / answer     |
+| `entry`         | `id`, `entry` or `error`                                                                                           | one lazily expanded full entry                      | answer              |
+| `history`       | `entries`, `more`                                                                                                  | older window answering `earlier`                    | answer              |
+| `status`        | `session`                                                                                                          | state, name or model changed                        | stream              |
+| `event`         | `ev`                                                                                                               | **verbatim** Pi record                              | stream              |
+| `opened`        | `session`, `rekey?`                                                                                                | reply to `create`; re-key notice                    | answer / stream     |
+| `copy`          | `text`                                                                                                             | Pi's last assistant text, `null` if none            | answer              |
+| `policy`        | `policy` (`allow`, `deny`, `bash`)                                                                                 | effective command policy for this session           | stream on attach    |
+| `commands`      | `commands` (`name`, `description?`, `source`)                                                                      | live `/` menu entries                               | stream on attach    |
+| `queue`         | `steering`, `followUp`                                                                                             | texts removed by `clear_queue`                      | answer              |
+| `tree`          | `tree`, `leafId`                                                                                                   | read-only session tree                              | answer              |
+| `fork`          | `text`, `cancelled`                                                                                                | fork result; the new session arrives as `opened`    | answer              |
+| `clone`         | `cancelled`                                                                                                        | clone result; same re-key path                      | answer              |
+| `import`        | `cancelled`                                                                                                        | import result; switched session arrives as `opened` | answer              |
+| `export`        | `html`, `jsonl`                                                                                                    | download URLs, `jsonl` null when no file exists     | answer              |
+| `bash`          | `id`, `command`, `excludeFromContext`, `output`, `exitCode`, `cancelled`, `truncated`, `fullOutputPath?`, `error?` | terminal `!`/`!!` result                            | stream end / answer |
+| `footer`        | `footer`                                                                                                           | raw tokens, cost, context, model and thinking       | stream              |
+| `models`        | `models`, `current`                                                                                                | model picker contents                               | answer              |
+| `thinking`      | `levels`, `current`                                                                                                | thinking-level picker contents                      | answer              |
+| `inbox`         | `inbox`                                                                                                            | unread count, cap state, newest summary             | stream              |
+| `live_thinking` | `text`, `active`                                                                                                   | derived in-progress thought restored on attach      | stream on attach    |
+| `ui_need_time`  | `id`, `method`, `title`, `timeoutMs`                                                                               | ask whether to keep a dialog alive                  | stream              |
+| `panel_draft`   | `id`, `draft`                                                                                                      | restore a shelved panel draft                       | stream on attach    |
+| `ui_timeout`    | `id`                                                                                                               | drop the surface without answering it               | stream              |
+| `reasks`        | `requests`                                                                                                         | timed-out dialogs offered as re-ask cards           | stream on attach    |
+| `notice`        | `text`, reload/restart/pause/watch fields                                                                          | ephemeral local notice, never a Pi record           | stream              |
+| `restarting`    | —                                                                                                                  | old daemon is being replaced                        | stream              |
+| `error`         | `message`                                                                                                          | protocol or command failure                         | answer              |
 
 Client → hub:
 
-| frame | fields | maps to |
-| --- | --- | --- |
-| `create` | `cwd`, `name?`, `worktree?` | spawn a new session |
-| `stop` | — | detach the child, keep the JSONL |
-| `reload` | `nonce`, `pause?` | daemon-wide asset/policy/code reload |
-| `restart` | `nonce`, `force?`, `pause?` | replace the daemon process |
-| `watch_cancel` | — | drop a deferred `--watch` reload |
-| `pause_cancel` | `resume?` | cancel or resume a timed-out pause plan |
-| `prompt` | `text`, `streamingBehavior?` | Pi `prompt` |
-| `steer` | `text`, images | `prompt` with `streamingBehavior: "steer"` |
-| `clear_queue` | — | Pi `clear_queue`, answered with `queue` |
-| `bash` | `id`, `command`, `excludeFromContext` | Pi `bash`; id is repeated on streamed updates |
-| `abort` | — | Pi `abort` |
-| `entry` | `id` | read one full entry from the JSONL |
-| `earlier` | `before` | read the preceding window from the JSONL |
-| `models` / `thinking` | — | Pi `get_available_models` / levels |
-| `set_model` / `set_thinking` | `provider`, `id` / `level` | set directly |
-| `set_model_query` / `set_thinking_query` | `query` | resolve exact, then unique suffix/prefix, then set |
-| `compact` | `instructions?` | Pi `compact` |
-| `set_session_name` | `name` | Pi `set_session_name` |
-| `new_session` | — | Pi `new_session`, then re-key |
-| `copy` | — | Pi `get_last_assistant_text` |
-| `tree` | — | Pi `get_tree` |
-| `fork` | `entryId` | Pi `fork`, then re-key |
-| `clone` | — | Pi `clone`, then re-key |
-| `import` | `path` | copy JSONL into the session dir, `switch_session`, re-key |
-| `export` | — | `export_html`, answer with download URLs |
-| `resnapshot` | — | full snapshot with `replace: true` |
-| `ui` | `id`, `value`/`confirmed`/`cancelled` | `extension_ui_response` |
-| `ui_more_time` | `id`, `more`, `draft` | extend or shelve a pending dialog |
-| `reask` | `id`, `action` | ask the agent to re-issue a timed-out dialog |
-| `park` | — | keep the socket, drop the session subscription |
-| `resume` | `since?` | re-subscribe and resume from the cursor |
+| frame                                    | fields                                | maps to                                                   |
+| ---------------------------------------- | ------------------------------------- | --------------------------------------------------------- |
+| `create`                                 | `cwd`, `name?`, `worktree?`           | spawn a new session                                       |
+| `stop`                                   | —                                     | detach the child, keep the JSONL                          |
+| `reload`                                 | `nonce`, `pause?`                     | daemon-wide asset/policy/code reload                      |
+| `restart`                                | `nonce`, `force?`, `pause?`           | replace the daemon process                                |
+| `watch_cancel`                           | —                                     | drop a deferred `--watch` reload                          |
+| `pause_cancel`                           | `resume?`                             | cancel or resume a timed-out pause plan                   |
+| `prompt`                                 | `text`, `streamingBehavior?`          | Pi `prompt`                                               |
+| `steer`                                  | `text`, images                        | `prompt` with `streamingBehavior: "steer"`                |
+| `clear_queue`                            | —                                     | Pi `clear_queue`, answered with `queue`                   |
+| `bash`                                   | `id`, `command`, `excludeFromContext` | Pi `bash`; id is repeated on streamed updates             |
+| `abort`                                  | —                                     | Pi `abort`                                                |
+| `entry`                                  | `id`                                  | read one full entry from the JSONL                        |
+| `earlier`                                | `before`                              | read the preceding window from the JSONL                  |
+| `models` / `thinking`                    | —                                     | Pi `get_available_models` / levels                        |
+| `set_model` / `set_thinking`             | `provider`, `id` / `level`            | set directly                                              |
+| `set_model_query` / `set_thinking_query` | `query`                               | resolve exact, then unique suffix/prefix, then set        |
+| `compact`                                | `instructions?`                       | Pi `compact`                                              |
+| `set_session_name`                       | `name`                                | Pi `set_session_name`                                     |
+| `new_session`                            | —                                     | Pi `new_session`, then re-key                             |
+| `copy`                                   | —                                     | Pi `get_last_assistant_text`                              |
+| `tree`                                   | —                                     | Pi `get_tree`                                             |
+| `fork`                                   | `entryId`                             | Pi `fork`, then re-key                                    |
+| `clone`                                  | —                                     | Pi `clone`, then re-key                                   |
+| `import`                                 | `path`                                | copy JSONL into the session dir, `switch_session`, re-key |
+| `export`                                 | —                                     | `export_html`, answer with download URLs                  |
+| `resnapshot`                             | —                                     | full snapshot with `replace: true`                        |
+| `ui`                                     | `id`, `value`/`confirmed`/`cancelled` | `extension_ui_response`                                   |
+| `ui_more_time`                           | `id`, `more`, `draft`                 | extend or shelve a pending dialog                         |
+| `reask`                                  | `id`, `action`                        | ask the agent to re-issue a timed-out dialog              |
+| `park`                                   | —                                     | keep the socket, drop the session subscription            |
+| `resume`                                 | `since?`                              | re-subscribe and resume from the cursor                   |
 
 Streaming frames are `event`, `status`, `sessions`, `footer`, `inbox`, `notice`, `restarting`, `policy`, `commands`, `live_thinking` and the pending-UI notices. Everything else is a direct answer to one client frame. `snapshot` is both: it is the attach response and the place where a streaming window is established.
 
@@ -158,28 +153,28 @@ Streaming frames are `event`, `status`, `sessions`, `footer`, `inbox`, `notice`,
 
 REST is for discovery, process verbs and downloads. It never carries streaming.
 
-| route | purpose |
-| --- | --- |
-| `GET /health` | pid, startedAt, reloads, generation |
-| `POST /api/refresh` | soft refresh of assets/policy/index |
-| `GET /api/info` | daemon and home/cwd defaults |
-| `GET /api/sessions` | session list |
-| `POST /api/sessions` | create a session |
-| `GET /api/dirs?path=`, `POST /api/dirs` | directory browse and create |
-| `GET /api/worktrees?cwd=`, `DELETE /api/worktrees` | worktree discovery and removal |
-| `POST /api/sessions/:id/stop` | detach |
-| `POST /api/sessions/:id/archive`, `POST /api/sessions/archive-inactive` | archive one or many |
-| `POST /api/sessions/:id/protect` | exclude from bulk archive |
-| `DELETE /api/sessions/:id` | move to trash with an undo token |
-| `GET /api/archived`, `POST /api/archived/:id/restore`, `DELETE /api/archived/:id` | archive sheet |
-| `GET /api/trash`, `POST /api/trash/:id/restore`, `DELETE /api/trash/:id` | trash sheet |
-| `POST /api/sessions/:id/uploads?name=` | raw non-image attachment upload |
-| `GET /api/sessions/:id/files?path=` | one image download for `show_image_to_user` |
-| `GET /api/sessions/:id/export.html`, `.jsonl` | attachment downloads |
+| route                                                                                                                   | purpose                                                   |
+| ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `GET /health`                                                                                                           | pid, startedAt, reloads, generation                       |
+| `POST /api/refresh`                                                                                                     | soft refresh of assets/policy/index                       |
+| `GET /api/info`                                                                                                         | daemon and home/cwd defaults                              |
+| `GET /api/sessions`                                                                                                     | session list                                              |
+| `POST /api/sessions`                                                                                                    | create a session                                          |
+| `GET /api/dirs?path=`, `POST /api/dirs`                                                                                 | directory browse and create                               |
+| `GET /api/worktrees?cwd=`, `DELETE /api/worktrees`                                                                      | worktree discovery and removal                            |
+| `POST /api/sessions/:id/stop`                                                                                           | detach                                                    |
+| `POST /api/sessions/:id/archive`, `POST /api/sessions/archive-inactive`                                                 | archive one or many                                       |
+| `POST /api/sessions/:id/protect`                                                                                        | exclude from bulk archive                                 |
+| `DELETE /api/sessions/:id`                                                                                              | move to trash with an undo token                          |
+| `GET /api/archived`, `POST /api/archived/:id/restore`, `DELETE /api/archived/:id`                                       | archive sheet                                             |
+| `GET /api/trash`, `POST /api/trash/:id/restore`, `DELETE /api/trash/:id`                                                | trash sheet                                               |
+| `POST /api/sessions/:id/uploads?name=`                                                                                  | raw non-image attachment upload                           |
+| `GET /api/sessions/:id/files?path=`                                                                                     | one image download for `show_image_to_user`               |
+| `GET /api/sessions/:id/export.html`, `.jsonl`                                                                           | attachment downloads                                      |
 | `GET /api/inbox`, `POST /api/inbox`, `POST /api/inbox/reports`, `POST /api/inbox/extension`, `POST /api/inbox/read-all` | inbox list, send, report attach, extension send, read-all |
-| `POST /api/inbox/:id/read`, `/archive`, `/restore`, `DELETE /api/inbox/:id` | one-message verbs |
-| `GET /reports/<name>/`, `/reports/<name>/<asset>` | sandboxed HTML reports |
-| `GET /api/dev/panel-fixture` | dev-only A2UI fixture |
+| `POST /api/inbox/:id/read`, `/archive`, `/restore`, `DELETE /api/inbox/:id`                                             | one-message verbs                                         |
+| `GET /reports/<name>/`, `/reports/<name>/<asset>`                                                                       | sandboxed HTML reports                                    |
+| `GET /api/dev/panel-fixture`                                                                                            | dev-only A2UI fixture                                     |
 
 The UI itself is served as static assets; there is no bundler and no build step. Uploads are the one place binary data enters over HTTP rather than the websocket.
 
@@ -225,11 +220,11 @@ Preserve these or the product changes:
 - **Cursor-based resume.** Reconnect is delta-first; the client dedupes and holds scroll position when a prepend arrives.
 - **Pending-UI replay.** An unanswered blocking request must reappear on a new socket, in original order relative to the snapshot.
 - **Re-key notification.** Every tab following a session must learn that its Pi id changed before it paints the replacement.
-- **Backend seam.** The hub's state machine and wire frames do not depend on whether the child is the embedded host or system Pi.
+- **Backend seam.** The hub's state machine and wire frames do not depend on which Pi/Pi-Bolt distribution is configured.
 
 Replaceable without changing behaviour:
 
-- the embedded host implementation, as long as it speaks RPC v1 plus `hello` and `reload`;
+- the configured Pi/Pi-Bolt distribution, as long as it speaks RPC v1 and supports `--print`;
 - Node's module-generation reload machinery — a supervised restart may deliver the same user-visible contract;
 - `src/rpc.ts` and the transport internals, as long as LF framing, response correlation and original-string passthrough remain;
 - the client's renderer, as long as it consumes the same frames and keeps the same window/scroll contract.
@@ -238,14 +233,14 @@ Replaceable without changing behaviour:
 
 The module seams exist so a Rust port is mechanical:
 
-| here | Rust shape |
-| --- | --- |
-| `src/rpc.ts` | child process + LF lines codec, response map to oneshot channels; no Unicode line reader |
-| `src/hub.ts` | session map behind one command loop, explicit state enum, timer for idle |
-| `src/wire.ts` | tagged enums; event passthrough as `RawValue` |
-| `src/server.ts` | HTTP router plus websocket extractor; static assets embedded |
-| `src/reload/*` | Node-only; replace with a supervised restart |
-| `src/client/*` | unchanged static assets |
+| here            | Rust shape                                                                               |
+| --------------- | ---------------------------------------------------------------------------------------- |
+| `src/rpc.ts`    | child process + LF lines codec, response map to oneshot channels; no Unicode line reader |
+| `src/hub.ts`    | session map behind one command loop, explicit state enum, timer for idle                 |
+| `src/wire.ts`   | tagged enums; event passthrough as `RawValue`                                            |
+| `src/server.ts` | HTTP router plus websocket extractor; static assets embedded                             |
+| `src/reload/*`  | Node-only; replace with a supervised restart                                             |
+| `src/client/*`  | unchanged static assets                                                                  |
 
 Budget constraints the new design must meet or consciously change: prompt → `agent_start` under 15 ms local; event → frame in the same tick; event → paint within one rAF; switch/reconnect green/yellow → readable transcript under 250 ms target and 500 ms acceptable; open a stopped session under 300 ms; create → usable composer under 1.5 s; no request per keystroke, no polling, no server-side transcript re-sends. Current measured hub overhead is single-digit milliseconds; the perceived cost is Pi startup, provider latency and browser load.
 
@@ -255,7 +250,7 @@ Budget constraints the new design must meet or consciously change: prompt → `a
 
 ```svg
 <svg viewBox="0 0 760 340" width="100%" style="display:block;width:100%;max-width:760px;height:auto" role="img" aria-labelledby="wf90-context">
-  <title id="wf90-context">Browser talks JSON frames to the hub; hub spawns one Pi host per attached session and reads Pi JSONL as the source of truth</title>
+  <title id="wf90-context">Browser talks JSON frames to the hub; hub spawns one system Pi child per attached session and reads Pi JSONL as the source of truth</title>
   <rect x="4" y="4" width="752" height="332" rx="14" fill="#16141f" stroke="#322b45"/>
   <rect x="24" y="48" width="170" height="232" rx="9" fill="#1d1a29" stroke="#7aa2f7"/>
   <text x="36" y="70" font-family="ui-monospace, monospace" font-size="11" fill="#e7e3f2">browser</text>
@@ -281,11 +276,11 @@ Budget constraints the new design must meet or consciously change: prompt → `a
   <text x="302" y="234" font-family="ui-monospace, monospace" font-size="9" fill="#cfc9e0">verbatim ev, never parsed</text>
 
   <rect x="566" y="48" width="170" height="110" rx="9" fill="#1d1a29" stroke="#9ece6a"/>
-  <text x="578" y="70" font-family="ui-monospace, monospace" font-size="11" fill="#e7e3f2">pi host child</text>
+  <text x="578" y="70" font-family="ui-monospace, monospace" font-size="11" fill="#e7e3f2">system Pi child</text>
   <text x="578" y="90" font-family="ui-monospace, monospace" font-size="9" fill="#6f6889">one per attached session</text>
-  <text x="578" y="108" font-family="ui-monospace, monospace" font-size="9" fill="#6f6889">RPC v1 + hello + panel</text>
+  <text x="578" y="108" font-family="ui-monospace, monospace" font-size="9" fill="#6f6889">RPC v1 + direct panels</text>
   <text x="578" y="126" font-family="ui-monospace, monospace" font-size="9" fill="#6f6889">user extensions untouched</text>
-  <text x="578" y="144" font-family="ui-monospace, monospace" font-size="9" fill="#6f6889">system pi is opt-in</text>
+  <text x="578" y="144" font-family="ui-monospace, monospace" font-size="9" fill="#6f6889">configured Pi/Pi-Bolt</text>
 
   <rect x="566" y="184" width="170" height="96" rx="9" fill="#1d1a29" stroke="#e0af68"/>
   <text x="578" y="204" font-family="ui-monospace, monospace" font-size="11" fill="#e7e3f2">pi JSONL</text>
@@ -397,24 +392,24 @@ Budget constraints the new design must meet or consciously change: prompt → `a
 
   <text x="540" y="170" font-family="ui-monospace, monospace" font-size="9" fill="#6f6889">BACKEND</text>
   <rect x="540" y="184" width="108" height="34" rx="6" fill="#1d1a29" stroke="#322b45"/>
-  <text x="548" y="205" font-family="ui-monospace, monospace" font-size="8" fill="#e7e3f2">host (default)</text>
+  <text x="548" y="205" font-family="ui-monospace, monospace" font-size="8" fill="#e7e3f2">system Pi (default)</text>
   <rect x="540" y="228" width="108" height="34" rx="6" fill="#1d1a29" stroke="#322b45"/>
-  <text x="548" y="249" font-family="ui-monospace, monospace" font-size="8" fill="#e7e3f2">--use-system-pi</text>
-  <text x="658" y="198" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">SDK in-process</text>
-  <text x="658" y="214" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">hello + reload</text>
-  <text x="658" y="242" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">explicit --pi</text>
+  <text x="548" y="249" font-family="ui-monospace, monospace" font-size="8" fill="#e7e3f2">--pi / PIXIP_PI / [pi].bin</text>
+  <text x="658" y="198" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">user-provided executable</text>
+  <text x="658" y="214" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">baseline RPC v1 + print-titles</text>
+  <text x="658" y="242" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">--version probe</text>
   <text x="658" y="258" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">no silent fallback</text>
-  <text x="18" y="390" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">same frames and hub state for both backends; only the spawn seam changes</text>
+  <text x="18" y="390" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">same frames and hub state for every configured Pi executable; only the spawn seam changes</text>
 </svg>
 ```
 
 ## Sources
 
-`src/rpc.ts`, `src/wire.ts`, `src/server.ts`, `src/hub.ts`, `src/hubLive.ts`, `src/hubControl.ts`, `src/hubSession.ts`, `src/backend.ts`, `src/pendingReask.ts`, `src/liveThinking.ts`, `pi-host/README.md`, `pi-host/src/{main,args,protocol,runtime}.ts`, `ARCHITECTURE.md` (invariants, embedded host boundary, wire protocol, Rust port map, measured latency).
+`src/rpc.ts`, `src/wire.ts`, `src/server.ts`, `src/hub.ts`, `src/hubLive.ts`, `src/hubControl.ts`, `src/hubSession.ts`, `src/backend.ts`, `src/modelsCompat.ts`, `src/pendingReask.ts`, `src/liveThinking.ts`, `ARCHITECTURE.md` (invariants, system Pi backend boundary, wire protocol, Rust port map, measured latency).
 
 ## Boundaries and open items
 
 - RPC and wire framing are documented as contracts here, not as a promise that the current Node modules stay in place. The reload machinery is explicitly replaceable.
-- The host shares the user's Pi agent directory; plugin and login isolation are later work, not part of this contract.
-- Pre-existing concerns outside this area: cold attach remains ~1.3–3.7 s because the SDK and extension set load in-process (warm pool is deliberately not done); snapshot plus live events has a small race that the durable cursor and buffer dedupe close in practice; multi-client optimistic input is not shared between sockets.
+- The configured Pi child shares the user's Pi agent directory; plugin and login isolation are later work, not part of this contract.
+- Pre-existing concerns outside this area: cold attach still waits for the Pi distribution and extension set to boot, typically ~0.1–1.3 s (warm pool is deliberately not done); snapshot plus live events has a small race that the durable cursor and buffer dedupe close in practice; multi-client optimistic input is not shared between sockets.
 - No port verdicts are recorded here. The measured numbers and budgets are constraints for whoever redesigns the transport, not a recommendation.

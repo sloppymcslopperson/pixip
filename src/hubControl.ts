@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 import type { RpcChild } from "./rpc.ts";
-import { RELOAD, hasBackendCapability, type BackendInfo, type PiBackend } from "./backend.ts";
+import type { BackendInfo, PiBackend } from "./backend.ts";
 import { MAX_UPLOAD_BYTES, normalizeImageAttachments, safeUploadName } from "./attachments.ts";
 import { type NameSource } from "./sessionIndex.ts";
 import {
@@ -46,8 +46,6 @@ const run = promisify(execFile);
 
 export interface HubOptions {
 	piBin: string;
-	/** `pixip-pi-host` bin; when set, new and reattached sessions spawn it instead of `pi`. */
-	piHostBin?: string;
 	sessionsDir: string;
 	/** `<data-dir>`: where `pixip.json`, the pid/log and the index live. */
 	dataDir?: string;
@@ -70,12 +68,14 @@ export interface HubOptions {
 	pendingUiGraceMs?: number;
 	/** Extra environment for every child; `process.env` is inherited first. */
 	env?: Record<string, string | undefined>;
-	/** Spawn seam for the RPC host; defaults to the real `pi --mode rpc` child. */
+	/** Spawn seam for the Pi RPC child. */
 	backend?: PiBackend;
 	/** Version probe seam; defaults to `<command> --version`. */
 	versionProbe?: import("./backend.ts").VersionProbe;
 	/** Version probe timeout in ms. */
 	versionProbeTimeoutMs?: number;
+	/** Optional pin/replacement monitor for a configured system Pi binary. */
+	piPin?: { beforeSpawn(command: string): Promise<void> };
 	/** How long deleted sessions stay restorable in the trash. Default 60 s. */
 	trashGraceMs?: number;
 	/** Model for automatic session labels (`provider/id`); defaults to the session's model. */
@@ -614,10 +614,9 @@ export function restartBlockers(this: any): ReloadBlocker[] {
 }
 
 /**
- * Reload every live child after the assets/policy have been swapped. Children
- * without the `reload` capability are respawned from JSONL; children that
- * declare it answer the in-place `reload` command. Failures are per-child and
- * do not stop the remaining sessions.
+ * Reload every live child after the assets/policy have been swapped by
+ * respawning it from JSONL. Failures are per-child and do not stop the
+ * remaining sessions.
  */
 export async function reloadChildren(this: any): Promise<ReloadChildResult[]> {
 	const results: ReloadChildResult[] = [];
@@ -626,12 +625,7 @@ export async function reloadChildren(this: any): Promise<ReloadChildResult[]> {
 		const id = live.info.id as string;
 		const name = live.info.name as string | undefined;
 		try {
-			if (!hasBackendCapability(live.info.backend ?? live.backend, RELOAD)) {
-				await this.respawnSession(id);
-				results.push({ id, ...(name ? { name } : {}), ok: true, migrated: true });
-				continue;
-			}
-			await live.proc.command({ type: "reload" });
+			await this.respawnSession(id);
 			results.push({ id, ...(name ? { name } : {}), ok: true });
 		} catch (error) {
 			results.push({ id, ...(name ? { name } : {}), ok: false, error: (error as Error).message });

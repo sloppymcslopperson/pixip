@@ -6,12 +6,21 @@ import { dirname } from "node:path";
 import type { RpcChild } from "./rpc.ts";
 import {
 	baselineCapabilities,
-	helloCapabilities,
+	parseVersionOutput,
 	piRpcBackend,
-	probePiVersion,
+	probePiCommandVersion,
 	type BackendInfo,
 	type PiBackend,
+	type PiVersionInfo,
 } from "./backend.ts";
+import {
+	evaluateModelsCompatibility,
+	logModelsCompatibilityWarnings,
+	modelsGuardError,
+	refreshBackendCompatibility,
+	rememberModelsScan,
+	scanModelsConfig,
+} from "./modelsCompat.ts";
 import { type NameSource } from "./sessionIndex.ts";
 import { isBlockingUiMethod, SYMBOL_PENDING, coverageKey, pathExists } from "./jsonl.ts";
 import {
@@ -107,8 +116,6 @@ import {
 
 export interface HubOptions {
 	piBin: string;
-	/** `pixip-pi-host` bin; when set, new and reattached sessions spawn it instead of `pi`. */
-	piHostBin?: string;
 	sessionsDir: string;
 	/** `<data-dir>`: where `pixip.json`, the pid/log and the index live. */
 	dataDir?: string;
@@ -138,7 +145,7 @@ export interface HubOptions {
 	pendingUiMoreTimeMs?: number;
 	/** Extra environment for every child; `process.env` is inherited first. */
 	env?: Record<string, string | undefined>;
-	/** Spawn seam for the RPC host; defaults to the real `pi --mode rpc` child. */
+	/** Spawn seam for the Pi RPC child. */
 	backend?: PiBackend;
 	/** How long deleted sessions stay restorable in the trash. Default 60 s. */
 	trashGraceMs?: number;
@@ -635,7 +642,7 @@ export async function attach(this: any, id: string): Promise<SessionInfo> {
 
 /**
  * Replace one idle session's child with a fresh spawn from its JSONL, using the
- * daemon's current `piHostBin`/`piBin`/env. The replacement is started first; the
+ * daemon's current `piBin`/env. The replacement is started first; the
  * old child is closed only after `spawn` has installed the new live entry, so a
  * failed spawn leaves the old one serving. Subscribers move with the session.
  */
@@ -677,7 +684,7 @@ export async function respawnSession(this: any, id: string): Promise<SessionInfo
 	this.clearIdle(previous);
 	this.clearPendingUi(previous);
 	await previous.proc.close().catch(() => {});
-	this.options.log(`respawned ${info.id} with ${this.options.piHostBin ? "host" : "pi"}`);
+	this.options.log(`respawned ${info.id} with ${this.options.piBin}`);
 	return info;
 }
 
@@ -947,42 +954,58 @@ export async function shutdown(this: any): Promise<void> {
 	await Promise.all([...this.live.keys()].map((id) => this.stop(id).catch(() => {})));
 	// Do not leave a version probe writing into a fixture directory after the
 	// hub is gone; failures are already handled inside each cached promise.
-	const probes = this.backendVersionProbes as Map<string, Promise<string | undefined>> | undefined;
+	const probes = this.backendVersionProbes as Map<string, Promise<PiVersionInfo | undefined>> | undefined;
 	if (probes?.size) await Promise.allSettled([...probes.values()]);
 }
 
-/** Run the cached version probe when neither hello nor a probe supplied a version. */
-export function applyVersionProbe(this: any, live: LiveSession): void {
-	const backend = live.info.backend ?? live.backend;
-	if (!backend || backend.piVersion) return;
-	const command = backend.command;
-	const cache = this.backendVersionProbes as Map<string, Promise<string | undefined>>;
+/**
+ * Cached effective Pi version for one command path (success and failure stay
+ * cached for the daemon lifetime). The models.json guard awaits this before
+ * spawn only when the config has version-sensitive entries.
+ */
+export function cachedBackendVersion(this: any, command: string): Promise<PiVersionInfo | undefined> {
+	const cache = this.backendVersionProbes as Map<string, Promise<PiVersionInfo | undefined>>;
 	let pending = cache.get(command);
 	if (!pending) {
-		const probe =
-			this.options.versionProbe ??
-			((cmd: string) =>
-				probePiVersion({
-					command: cmd,
+		const customProbe = this.options.versionProbe as ((cmd: string) => Promise<string | undefined>) | undefined;
+		pending = Promise.resolve()
+			.then(() => {
+				if (customProbe) {
+					return customProbe(command).then((value) => {
+						if (typeof value !== "string" || !value.trim()) return undefined;
+						const info = parseVersionOutput(value.trim());
+						return info.piVersion ? info : { piVersion: value.trim() };
+					});
+				}
+				return probePiCommandVersion({
+					command,
 					env: this.options.env,
 					dataDir: this.options.dataDir,
 					timeoutMs: this.options.versionProbeTimeoutMs,
-				}));
-		pending = Promise.resolve()
-			.then(() => probe(command))
-			.then((value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined))
+				});
+			})
 			.catch((error: unknown) => {
 				this.options.log(`pi version probe failed for ${command}: ${(error as Error).message}`);
 				return undefined;
 			});
 		cache.set(command, pending);
 	}
-	void pending.then((version: string | undefined) => {
-		if (!version) return;
+	return pending;
+}
+
+/** Run the cached version probe when the version is not known yet. */
+export function applyVersionProbe(this: any, live: LiveSession): void {
+	const backend = live.info.backend ?? live.backend;
+	if (!backend || backend.piVersion) return;
+	const command = backend.command;
+	void cachedBackendVersion.call(this, command).then((version: PiVersionInfo | undefined) => {
+		if (!version?.piVersion) return;
 		const current = live.info.backend;
-		if (!current || current.piVersion || current.versionSource === "hello") return;
-		current.piVersion = version;
+		if (!current || current.piVersion) return;
+		current.piVersion = version.piVersion;
+		if (version.distribution) current.distribution = version.distribution;
 		current.versionSource = "probe";
+		refreshBackendCompatibility(current, current.piVersion);
 		if (this.live.get(live.info.id) === live) this.emitStatus(live);
 	});
 }
@@ -1013,13 +1036,30 @@ export async function spawn(
 
 	const worktree = input.worktree ?? (await detectWorktree(input.cwd));
 	const repo = worktree?.repo ?? (await detectRepo(input.cwd));
-	const host = this.options.piHostBin;
-	const command = host ?? this.options.piBin;
+	const command = this.options.piBin;
+	if (this.options.piPin) await this.options.piPin.beforeSpawn(command);
+	const modelScan = await scanModelsConfig({ ...process.env, ...this.options.env });
+	let probedVersion: PiVersionInfo | undefined;
+	if (modelScan.guarded.length > 0) probedVersion = await cachedBackendVersion.call(this, command);
+	const compatibility = evaluateModelsCompatibility(modelScan, probedVersion?.piVersion);
+	if (compatibility.status === "blocked") {
+		throw new Error(modelsGuardError(compatibility, command, probedVersion?.piVersion));
+	}
+	logModelsCompatibilityWarnings(this.options.log, compatibility);
 	const backend: BackendInfo = {
-		kind: host ? "pi-host" : "rpc",
+		kind: "rpc",
 		command,
 		capabilities: baselineCapabilities(),
+		compatibility,
+		...(probedVersion?.piVersion
+			? {
+					piVersion: probedVersion.piVersion,
+					versionSource: "probe" as const,
+					...(probedVersion.distribution ? { distribution: probedVersion.distribution } : {}),
+				}
+			: {}),
 	};
+	rememberModelsScan(backend, modelScan);
 	const info: SessionInfo = {
 		id: "",
 		logicalId,
@@ -1035,9 +1075,7 @@ export async function spawn(
 	const sessionToken = randomBytes(32).toString("hex");
 	const proc = (this.options.backend ?? piRpcBackend).create({
 		command,
-		// The host accepts the same session flags; extra Pi-only args belong to the
-		// legacy child and would be rejected by the host's strict parser.
-		args: host ? input.args : [...input.args, ...this.options.extraPiArgs],
+		args: [...input.args, ...this.options.extraPiArgs],
 		cwd: input.cwd,
 		env: {
 			...this.options.env,
@@ -1050,7 +1088,7 @@ export async function spawn(
 		},
 		dataDir: this.options.dataDir,
 		onRecord: (raw, record) => this.onRecord(info, raw, record),
-		onStderr: (chunk) => this.options.log(`[${host ? "host" : "pi"} ${input.cwd}] ${chunk.trimEnd()}`),
+		onStderr: (chunk) => this.options.log(`[pi ${input.cwd}] ${chunk.trimEnd()}`),
 		onExit: (code, signal) => {
 			const live = this.live.get(info.id);
 			if (live?.proc === proc) {
@@ -1105,6 +1143,12 @@ export async function spawn(
 		throw error;
 	}
 
+	if (backend.compatibility?.status === "blocked") {
+		this.live.delete(SYMBOL_PENDING);
+		this.retireSessionToken(sessionToken);
+		await proc.close().catch(() => {});
+		throw new Error(modelsGuardError(backend.compatibility, command, backend.piVersion));
+	}
 	if (!state.sessionId) {
 		this.live.delete(SYMBOL_PENDING);
 		this.retireSessionToken(sessionToken);
@@ -1165,8 +1209,7 @@ export async function spawn(
 	// A recorded re-ask belongs to this logical session even after a reattach.
 	await this.refreshAwaitingUser(live);
 	this.emitStatus(live);
-	// Probe only after startup so hello (which arrives before get_state)
-	// already supplied the version when the backend has one.
+	// Probe asynchronously after startup so cold attach stays fast.
 	if (!live.info.backend?.piVersion) applyVersionProbe.call(this, live);
 	if (info.state === "idle") this.scheduleIdle(live);
 	resolveState(info);
@@ -1193,43 +1236,11 @@ export function onRecord(this: any, info: SessionInfo, raw: string, record: unkn
 		widgetKey?: string;
 		widgetLines?: unknown;
 		widgetPlacement?: string;
-		protocol?: number;
-		piVersion?: string;
-		capabilities?: unknown;
 	};
 	// Stamp the entry identity once, before the status bookkeeping below.
 	const key = coverageKey(target, typed);
 
 	switch (typed.type) {
-		case "hello": {
-			// Protocol handshake, not transcript. Record it for diagnostics and
-			// never hand it to the client as an event.
-			const backend = target.info.backend ?? target.backend;
-			if (typeof typed.protocol !== "number" || typed.protocol !== 1) {
-				this.options.log(
-					`pi host hello ignored from ${backend?.command ?? "?"}: unsupported protocol ${String(typed.protocol ?? "?")}`,
-				);
-				return;
-			}
-			let declared: string[] = [];
-			if (Array.isArray(typed.capabilities)) {
-				declared = typed.capabilities.filter((value): value is string => typeof value === "string");
-			} else {
-				this.options.log(`pi host hello from ${backend?.command ?? "?"} has no capabilities array; treating as empty`);
-			}
-			if (!backend) return;
-			backend.protocol = typed.protocol;
-			backend.capabilities = helloCapabilities(declared);
-			if (typeof typed.piVersion === "string" && typed.piVersion) {
-				backend.piVersion = typed.piVersion;
-				backend.versionSource = "hello";
-			}
-			this.options.log(
-				`pi host hello: protocol ${backend.protocol} pi ${backend.piVersion ?? "?"} [${backend.capabilities.join(", ")}]`,
-			);
-			if (target.info.id) this.emitStatus(target);
-			return;
-		}
 		case "agent_start":
 			// A new run cannot inherit a tool from an aborted turn; a stale start
 			// would otherwise replay as a phantom running card.

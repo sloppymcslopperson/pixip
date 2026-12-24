@@ -435,8 +435,8 @@ token, and the hub appends a synthetic `panel` pending-UI frame. It returns the
 verbatim browser `value` or `{cancelled:true}` to the HTTP caller; direct answers
 never go to the Pi child. A legacy host may still provide `ctx.ui.panel`, which
 `pixip-panel` uses as a fallback after the injected channel and direct channel.
-The hub never validates the panel schema, and both stock Pi and `pixip-pi-host`
-support direct panels.
+The hub never validates the panel schema, and stock Pi, Pi-Bolt and any other
+Pi RPC child support direct panels.
 
 ### Where pending requests live
 

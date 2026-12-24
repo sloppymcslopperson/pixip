@@ -2,16 +2,7 @@ import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 
 import type { Hub } from "../src/hub.ts";
-import {
-	HOST_FIXTURE,
-	cleanupRoots,
-	fixtureRoot,
-	hubFor,
-	infoEntry,
-	sessionFile,
-	spawns,
-	waitFor,
-} from "./helpers/harness.ts";
+import { cleanupRoots, fixtureRoot, hubFor, infoEntry, sessionFile, spawns, waitFor } from "./helpers/harness.ts";
 
 after(async () => {
 	await cleanupRoots();
@@ -30,10 +21,10 @@ const spawnCount = async (paths: Awaited<ReturnType<typeof fixtureRoot>>) =>
 	(await spawns(paths)).filter((record) => record["type"] === "spawn").length;
 
 describe("respawnSession", () => {
-	it("migrates a system-pi session to the current host and keeps its identity", async () => {
+	it("respawns a session from JSONL and keeps its identity", async () => {
 		const paths = await fixtureRoot("pixip-respawn-");
 		const file = await sessionFile(paths, [infoEntry("Respawn me")]);
-		const hub = hubFor(paths, { env: { FAKE_HOST_LOG: paths.logPath } });
+		const hub = hubFor(paths);
 		try {
 			const before = await hub.attach(file.id);
 			assert.equal(before.id, file.id);
@@ -50,12 +41,11 @@ describe("respawnSession", () => {
 				}
 			});
 
-			setOption(hub, "piHostBin", HOST_FIXTURE);
 			const after = await hub.respawnSession(file.id);
 			assert.equal(after.id, file.id);
 			assert.equal(after.logicalId, logicalId);
 			assert.equal(after.sessionFile, sessionFileBefore);
-			assert.equal(backendOf(hub, file.id), "pi-host");
+			assert.equal(backendOf(hub, file.id), "rpc");
 			assert.equal((await hub.list()).filter((info) => info.id === file.id).length, 1);
 
 			// The subscriber moved to the replacement child.
@@ -92,14 +82,14 @@ describe("respawnSession", () => {
 	it("leaves the old child serving when the replacement cannot start", async () => {
 		const paths = await fixtureRoot("pixip-respawn-");
 		const file = await sessionFile(paths, [infoEntry("Failed")]);
-		const hub = hubFor(paths, { env: { FAKE_HOST_LOG: paths.logPath } });
+		const hub = hubFor(paths);
 		try {
 			await hub.attach(file.id);
-			setOption(hub, "piHostBin", `${paths.dir}/missing-host`);
+			setOption(hub, "piBin", `${paths.dir}/missing-pi`);
 			await assert.rejects(hub.respawnSession(file.id), /ENOENT|spawn/i);
 			assert.equal(backendOf(hub, file.id), "rpc");
 
-			// The previous system child still answers, so it was not closed early.
+			// The previous child still answers, so it was not closed early.
 			const models = await hub.models(file.id);
 			assert.deepEqual(models.models, []);
 		} finally {

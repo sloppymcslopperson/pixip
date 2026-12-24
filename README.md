@@ -12,50 +12,59 @@ Prototype. Single supervisor process (`pixip`) + static client, no build step.
 
 ```bash
 npm install
-node bin/pixip.ts --data-dir ./tmp/dev        # http://127.0.0.1:8137/
+node bin/pixip.ts --data-dir ./tmp/dev --pi /path/to/pi   # http://127.0.0.1:8137/
 ```
 
 `--data-dir` is the isolation boundary: Pi runs with `--session-dir
 <data-dir>/sessions`, so pointing it at a scratch directory never touches
 `~/.pi/agent/sessions`.
 
-`pi-host/` is a workspace package, `pixip-pi-host`: an embedded Pi RPC host
-that adds a startup `hello` record and a `reload` command while otherwise
-keeping Pi RPC v1. See [pi-host/README.md](pi-host/README.md). It is the default
-backend:
+pixip spawns a user-provided system Pi or Pi-Bolt executable. There is no
+embedded Pi SDK or `pixip-pi-host` backend; select the executable with `--pi`,
+`PIXIP_PI`, or a `[pi].bin` pin in `<data-dir>/pixip.toml`:
 
 ```bash
-node bin/pixip.ts --data-dir ./tmp/dev                  # spawn pixip-pi-host
-PIXIP_PI_HOST=/path/to/pixip-pi-host node bin/pixip.ts  # override the host bin
+node bin/pixip.ts --data-dir ./tmp/dev --pi /path/to/pi
+PIXIP_PI=/path/to/pi node bin/pixip.ts --data-dir ./tmp/dev
 ```
 
-The legacy `pi --mode rpc` backend is an explicit opt-in and needs a Pi
-executable from `--pi` or `PIXIP_PI`:
+With none of those configured, startup fails with an install/configuration
+hint instead of resolving a global `pi` from `PATH`.
 
-```bash
-node bin/pixip.ts --data-dir ./tmp/dev --use-system-pi --pi /path/to/pi
-PIXIP_PI=/path/to/pi node bin/pixip.ts --data-dir ./tmp/dev --use-system-pi
+Every child is a plain Pi RPC v1 subprocess with the baseline capabilities
+`rpc-v1` + `print-titles`. Session diagnostics expose the executable, Pi
+version, distribution identity and `models.json` compatibility. The mixed Pi
+1.10/Pi 1.11 runtime is experimental but guarded: `classifier`/`image` model
+entries require Pi 1.11+, so a Pi 1.10 child refuses such a config instead of
+loading them as chat models; unknown future entry types warn and continue. See
+[ARCHITECTURE.md](ARCHITECTURE.md#backend-contract-and-capabilities) and
+[docs/pi-bolt.md](docs/pi-bolt.md).
+
+Stock Pi-Bolt is a first-class executable on that path. Pin it in
+`<data-dir>/pixip.toml`:
+
+```toml
+[pi]
+bin = "/opt/pi-bolt/pi"
+version = "1.6.0"
+pi_version = "1.10.0"
+sha256 = "<optional 64 hex chars>"
 ```
 
-Stock Pi, Pi-Bolt and `pixip-pi-host` are all RPC v1 backends with the same
-capability contract: `hello` is optional, no-hello children baseline to
-`rpc-v1` + `print-titles`, and in-place `reload` requires a declared `reload`
-capability (otherwise `/reload` respawns from JSONL). Session diagnostics expose
-each child's backend identity, Pi version and effective capabilities. See
-[ARCHITECTURE.md](ARCHITECTURE.md#backend-contract-and-capabilities).
-
-A missing host executable fails startup with an install hint instead of silently
-falling back. The host embeds the project-local Pi SDK and shares the user's Pi
-agent dir and extension set for now; plugin/config isolation is tracked in
-`90-pi-plugin-isolation` on the board.
+A configured mismatch warns clearly and continues; a missing/non-executable
+binary refuses startup. Pi-Bolt auto-update is disabled for spawned children
+(`PIBOLT_NO_AUTO_UPDATE=1`), and replacing the executable while the daemon runs
+warns on the next spawn so upgrading is a deliberate restart. `/reload`
+respawns every child from its JSONL. Platform notes, the `models.json` guard and
+the measured boot numbers are in [docs/pi-bolt.md](docs/pi-bolt.md); the live
+acceptance run is `PIXIP_PI_BOLT=/path/to/pi-bolt/pi node tools/pi-bolt-acceptance.mjs`.
 
 ### Inline panels and questionnaires
 
 Blocking `panel` requests render in a collapsible surface between the
 transcript and the composer, not as a modal. Extensions reach the hub through
 the shared `pixip-panel` client and its direct `POST /api/extension/ui` channel
-(a legacy `ctx.ui.panel` still works when a host provides it), so stock Pi and
-`pixip-pi-host` both work. A2UI v1.0 surfaces use a vendored renderer that is
+(a legacy `ctx.ui.panel` still works when a host provides it), so stock Pi and Pi-Bolt both work. A2UI v1.0 surfaces use a vendored renderer that is
 fetched only when the first panel arrives; extension dialogs stay a bottom
 sheet. The hub never parses A2UI, and completed surfaces are not written to
 session history (a pending panel replays on reattach).
@@ -250,9 +259,9 @@ refuses to start when a daemon already owns it. Soft refresh (`pixip refresh` or
 sockets, and its endpoint
 accepts loopback peers and the exact bind address because the UI has no auth.
 `/reload` (or `pixip reload`) is the in-place step beyond that: it refuses while
-any session is busy, re-reads assets/policy/index, reloads every live host child
-(auto-respawning system-pi children to the current host), keeps a local
-transcript notice, and refreshes every connected page for the new nonce. It is
+any session is busy, re-reads assets/policy/index, respawns every live child
+from its JSONL, keeps a local transcript notice, and refreshes every connected
+page for the new nonce. It is
 user-only; a `pixip reload` run from inside an agent exits 2. `--watch` is an
 off-by-default developer convenience: a 200 ms debounce over `src/` and
 `extensions/` runs the same reload. A busy session defers the reload (the
@@ -268,7 +277,8 @@ unless the user explicitly asks.
 ## Options file
 
 `<data-dir>/pixip.toml` sets program defaults for that data dir: `host`, `port`,
-`idle_ms`, `title_model`, and the `[pending_ui]` timeouts (`timeout_ms`,
+`idle_ms`, `title_model`, the optional `[pi]` pin (`bin`, `version`,
+`pi_version`, `sha256`), and the `[pending_ui]` timeouts (`timeout_ms`,
 `open_timeout_ms`, `more_time_ms`, `reask_reply_ms`). It is unrelated to
 `pixip.json`, the per-session command policy. The file is read once at startup
 (`run`, `daemon`, `restart`), so restart the daemon after an edit, and CLI flags
@@ -516,7 +526,7 @@ dashboard/session/composer boundaries; see the module map in `ARCHITECTURE.md`.
 ```
 bin/pixip.ts        supervisor entry: flags, data dir, signals
 src/rpc.ts          `pi --mode rpc` peer: LF framing, id correlation, raw records
-src/backend.ts      spawn seam: default Pi RPC child, replaceable by `pixip-pi-host`
+src/backend.ts      spawn seam: configured system Pi RPC child and capability contract
 src/hub.ts          Hub facade: session registry, attach/stop, idle policy, re-keying
 src/hubLive.ts      per-child lifecycle, records, pending UI, footer, idle timers
 src/hubStore.ts     index, JSONL scan, archive/trash store and restore

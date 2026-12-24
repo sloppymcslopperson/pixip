@@ -55,6 +55,14 @@ describe("spawnEnv", () => {
 		assert.equal(env["PIXIP_INSIDE"], "1");
 	});
 
+	it("disables Pi-Bolt background auto-update for every child unless explicitly overridden", async () => {
+		const runtime = await tempRoot("pixip-runtime-owned-");
+		const env = spawnEnv({}, { XDG_RUNTIME_DIR: runtime, PIBOLT_NO_AUTO_UPDATE: "0" });
+		assert.equal(env["PIBOLT_NO_AUTO_UPDATE"], "1");
+		const overridden = spawnEnv({ PIBOLT_NO_AUTO_UPDATE: "0" }, { XDG_RUNTIME_DIR: runtime });
+		assert.equal(overridden["PIBOLT_NO_AUTO_UPDATE"], "0");
+	});
+
 	it("keeps an owned XDG_RUNTIME_DIR", async () => {
 		const home = await tempRoot("pixip-runtime-home-");
 		const runtime = await tempRoot("pixip-runtime-owned-");

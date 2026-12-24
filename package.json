@@ -8,7 +8,6 @@
 		"pixip": "./bin/pixip.ts"
 	},
 	"workspaces": [
-		"pi-host",
 		"extensions/*"
 	],
 	"engines": {

@@ -8,7 +8,7 @@
  * - `<data-dir>/pixip.pid` — bare pid of the serving process;
  * - `<data-dir>/pixip.state.json` — `{pid, host, port, url, startedAt, dataDir,
  *   args, env}`, where `args` are the serve flags and `env` the extra
- *   environment (for example a custom `PIXIP_PI_HOST`) so `restart` can
+ *   environment (for example a custom `PIXIP_PI`) so `restart` can
  *   reproduce the running configuration;
  * - `<data-dir>/pixip.log` — detached stdout/stderr.
  *
@@ -43,7 +43,7 @@ export interface DaemonState {
 	dataDir: string;
 	/** Serve args (without the subcommand) so `restart` keeps the configuration. */
 	args: string[];
-	/** Extra environment for a detached start (for example `PIXIP_PI_HOST`). */
+	/** Extra environment for a detached start (for example `PIXIP_PI`). */
 	env?: Record<string, string>;
 }
 
