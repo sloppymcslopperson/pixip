@@ -35,7 +35,7 @@ export const CLUSTERS = {
 	],
 	inbox: ["inbox", "inboxModel"],
 	session: ["session", "sessionEffects", "sessionPlan"],
-	composer: ["composer", "composerAttachments", "composerBash"],
+	composer: ["composer", "composerAttachments", "composerBash", "composerHistory", "composerHistoryStore"],
 };
 
 const CLUSTER_OF = new Map(

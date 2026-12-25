@@ -970,6 +970,93 @@ async function runBashAbortFlow(page, base, sessionId, paths, viewport) {
 	});
 }
 
+async function setComposerWithCaret(page, text) {
+	await page.evaluate((text) => {
+		const input = document.querySelector("#input");
+		input.focus();
+		input.value = text;
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+		input.setSelectionRange(text.length, text.length);
+	}, text);
+}
+
+async function inputValue(page) {
+	return await page.evaluate(() => document.querySelector("#input")?.value ?? "");
+}
+
+async function runComposerHistoryFlow(page, base, sessionId, paths, viewport) {
+	const one = `history ${viewport.width} one`;
+	const two = `history ${viewport.width} two`;
+	const draft = `unsent draft ${viewport.width}`;
+	await page.goto(`${base}?flow=history#s=${sessionId}`, { waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
+	await waitForSession(page);
+
+	for (const text of [one, two]) {
+		await setComposerWithCaret(page, text);
+		await page.click("#send");
+		await page.waitForFunction(() => document.querySelector("#input")?.value === "", { timeout: FLOW_TIMEOUT });
+		await logHas(paths, (record) => record.type === "prompt" && record.text === text, `prompt ${text}`);
+	}
+
+	// Walk from the draft to newest and older, then back to the draft.
+	await setComposerWithCaret(page, draft);
+	await page.keyboard.press("ArrowUp");
+	assert.equal(await inputValue(page), two, "ArrowUp recalls the newest prompt");
+	await page.keyboard.press("ArrowUp");
+	assert.equal(await inputValue(page), one, "repeated ArrowUp walks older");
+	await page.keyboard.press("ArrowDown");
+	assert.equal(await inputValue(page), two, "ArrowDown walks back toward newest");
+	await page.keyboard.press("ArrowDown");
+	assert.equal(await inputValue(page), draft, "ArrowDown past newest restores the draft");
+
+	// Leaving the field while browsing restores the saved draft.
+	await page.keyboard.press("ArrowUp");
+	assert.equal(await inputValue(page), two);
+	await page.evaluate(() => document.querySelector("#input")?.blur());
+	await page.waitForFunction(
+		(draft) => document.querySelector("#input")?.value === draft,
+		{ timeout: FLOW_TIMEOUT },
+		draft,
+	);
+
+	// Typing after recall resets the cursor; the next ArrowUp saves the edit as draft.
+	await page.evaluate(() => {
+		const input = document.querySelector("#input");
+		input?.focus();
+		input?.setSelectionRange(input.value.length, input.value.length);
+	});
+	await page.keyboard.press("ArrowUp");
+	assert.equal(await inputValue(page), two);
+	await page.keyboard.type(" plus");
+	await page.waitForFunction(
+		(value) => document.querySelector("#input")?.value === value,
+		{ timeout: FLOW_TIMEOUT },
+		`${two} plus`,
+	);
+	await page.keyboard.press("ArrowUp");
+	assert.equal(await inputValue(page), two, "typing resets the history cursor");
+	await page.keyboard.press("ArrowDown");
+	assert.equal(await inputValue(page), `${two} plus`, "the edited draft is restored");
+
+	// The command menu still owns ArrowUp/ArrowDown while open.
+	await setComposerWithCaret(page, "/");
+	await page.waitForSelector("#menu:not([hidden]) .menu-row", { timeout: FLOW_TIMEOUT });
+	await page.keyboard.press("ArrowDown");
+	await page.waitForFunction(() => document.querySelector("#menu .menu-row.active")?.dataset.index === "1", {
+		timeout: FLOW_TIMEOUT,
+	});
+	assert.equal(await inputValue(page), "/", "menu navigation does not recall history");
+	await page.keyboard.press("Escape");
+
+	// History survives a reload through device-local storage for this session.
+	await page.reload({ waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
+	await waitForSession(page);
+	await page.evaluate(() => document.querySelector("#input")?.focus());
+	await page.keyboard.press("ArrowUp");
+	assert.equal(await inputValue(page), two, "reload restores the session's newest history entry");
+	await checkNoOverflow(page, "composer history");
+}
+
 function selectRequest(id) {
 	return {
 		type: "extension_ui_request",
@@ -2693,6 +2780,7 @@ async function runViewport(browser, base, fixture, viewport) {
 		await runWorktreeFlow(page, base, fixture);
 		await runComposerFlow(page, base, fixture.sessionId, fixture.paths, viewport);
 		await runBashAbortFlow(page, base, fixture.sessionId, fixture.paths, viewport);
+		await runComposerHistoryFlow(page, base, fixture.sessionId, fixture.paths, viewport);
 		await runRefTagChipsFlow(page, base, fixture.sessionId, fixture);
 		await runRefCopyFlow(page, base, fixture.sessionId, fixture.hub, fixture.paths);
 		await runRefChipNavigationFlow(page, base, fixture.sessionId, fixture);
