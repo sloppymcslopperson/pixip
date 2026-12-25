@@ -774,6 +774,27 @@ details.tool.empty > summary {
 	color: var(--warn);
 	border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
 }
+.block.bash .bash-abort {
+	flex: none;
+	align-self: center;
+	padding: 2px 8px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--bg-raised);
+	color: var(--fg-dim);
+	font-size: 0.83em;
+	line-height: 1.4;
+	cursor: pointer;
+}
+.block.bash .bash-abort:hover,
+.block.bash .bash-abort:focus-visible {
+	color: var(--err);
+	border-color: var(--err);
+}
+.block.bash .bash-abort:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
 .block.bash .bash-out {
 	margin: 0;
 	padding: 9px;

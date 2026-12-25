@@ -291,9 +291,14 @@ describe("rendering", () => {
 		const running = bashCardHtml({ command: "npm test", output: "", running: true });
 		assert.match(running, /class="block bash running empty"/);
 		assert.match(running, /running…/);
+		assert.match(running, /class="bash-abort"[^>]*>abort</);
+		const cancelled = bashCardHtml({ command: "npm test", output: "", cancelled: true, exitCode: null });
+		assert.match(cancelled, /cancelled/);
+		assert.doesNotMatch(cancelled, /bash-abort/);
 		const failed = bashCardHtml({ command: "false", output: "", exitCode: 1 });
 		assert.match(failed, /class="block bash error empty"/);
 		assert.match(failed, /exit 1/);
+		assert.doesNotMatch(failed, /bash-abort/);
 		const truncated = bashCardHtml({
 			command: "yes",
 			output: "x",

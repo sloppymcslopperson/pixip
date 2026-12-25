@@ -688,6 +688,11 @@ export class Hub {
 		return await hubControl.abort.apply(this, arguments as any);
 	}
 
+	/** Cancel the running `!`/`!!` bash command without touching the turn. */
+	async abortBash(id: string): Promise<void> {
+		return await hubControl.abortBash.apply(this, arguments as any);
+	}
+
 	/**
 	 * Replace one idle session's child from its own JSONL using the daemon's
 	 * current spawn configuration. The logical id, session file and subscribers

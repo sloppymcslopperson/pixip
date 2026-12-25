@@ -164,6 +164,37 @@ describe("! and !!", () => {
 		await hub.shutdown();
 	});
 
+	it("aborts only the running bash with abort_bash and keeps the session alive", async () => {
+		const paths = await fixtureRoot("pixip-prefix-", { logName: "commands.jsonl" });
+		const { hub, server } = await boot(paths, { env: { FAKE_PI_BASH_DELAY_MS: "1000" } });
+		const created = await hub.create(paths.dir);
+		const inbox = await connect(`${server?.url}ws?session=${created.id}`);
+		await waitFor(() => inbox.frames.some((frame) => frame["t"] === "snapshot"));
+
+		inbox.ws.send(JSON.stringify({ t: "bash", id: "b4-test", command: "sleep 30", excludeFromContext: false }));
+		await waitFor(() => eventsOf(inbox, "bash_execution_update").length > 0);
+		inbox.ws.send(JSON.stringify({ t: "abort_bash" }));
+		await waitFor(() => frameOf(inbox, "bash").length > 0);
+
+		const [result] = frameOf(inbox, "bash");
+		assert.equal(result?.["id"], "b4-test");
+		assert.equal(result?.["cancelled"], true);
+		assert.equal(result?.["exitCode"], null);
+		assert.equal(frameOf(inbox, "error").length, 0);
+
+		// The abort belongs to bash alone: the child is still alive and the bash
+		// slot is free for the next command.
+		const next = await hub.bash(created.id, "b5", "echo ok", false);
+		assert.equal(next.exitCode, 0);
+		const calls = (await records(paths)).filter((record) => record["type"] === "abort_bash");
+		assert.equal(calls.length, 1);
+		assert.equal(frameOf(inbox, "bash").filter((frame) => frame["id"] === "b4-test").length, 1);
+
+		inbox.close();
+		await server?.close();
+		await hub.shutdown();
+	});
+
 	it("reports a failed bash on the matching card id, not as a generic error", async () => {
 		const paths = await fixtureRoot("pixip-prefix-", { logName: "commands.jsonl" });
 		const { hub, server } = await boot(paths);

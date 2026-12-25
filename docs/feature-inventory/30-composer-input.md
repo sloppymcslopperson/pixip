@@ -87,7 +87,7 @@ A line starting with `!` or `!!` is a shell escape, not a prompt. The check is o
 
 A valid line adds an optimistic bash item to the current live activity owner and opens/updates the activity affordance/temp row, not an inline transcript card; output streams into the item's drawer card. The final result replaces the optimistic item: output, exit code, cancellation, truncation and full-output path all come from the terminal frame. A non-zero exit or cancellation tints the card as an error. See the transcript-reading inventory for the activity drawer itself.
 
-`!!` is the same card with an `excluded` badge, because its output is recorded in the session but kept out of model context. There is no in-card abort control: a long-running bash can only be ended by stopping the session, which detaches the child. This is a known parity gap, not a hidden gesture.
+`!!` is the same card with an `excluded` badge, because its output is recorded in the session but kept out of model context. A running card carries an `abort` control: it sends Pi's `abort_bash` RPC, which cancels only that bash command and settles the card as `cancelled`, leaving the session and transcript alive.
 
 ## Command policy
 
@@ -335,7 +335,7 @@ Port notes only; the user-facing rules above are the contract.
 
 ### Prompt, steer and stop mapping
 
-A plain send emits `prompt` when idle and `steer` when busy; the hub maps `steer` to Pi's `prompt` with `streamingBehavior: "steer"`. RPC `steer` is not used because it only queues and does not execute extension commands. A slash command always uses `prompt`, adding the steering behavior while busy. A failed prompt response is advisory, because extension handlers can outlive timeouts. `stop` closes the child after persisting the name and status; the JSONL stays authoritative. The `abort` frame exists but has no composer control.
+A plain send emits `prompt` when idle and `steer` when busy; the hub maps `steer` to Pi's `prompt` with `streamingBehavior: "steer"`. RPC `steer` is not used because it only queues and does not execute extension commands. A slash command always uses `prompt`, adding the steering behavior while busy. A failed prompt response is advisory, because extension handlers can outlive timeouts. `stop` closes the child after persisting the name and status; the JSONL stays authoritative. The `abort` frame exists but has no composer control; `abort_bash` is the in-card control for a running bash.
 
 ### Queue and clear
 

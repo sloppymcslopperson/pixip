@@ -584,7 +584,10 @@ export function bashCardHtml(message) {
 	if (message.cancelled || (typeof message.exitCode === "number" && message.exitCode !== 0)) classes.push("error");
 	if (!output) classes.push("empty");
 	const badge = excluded ? '<span class="badge excluded">excluded</span>' : "";
-	return `<section class="${classes.join(" ")}"><div class="bash-head"><span class="bash-prompt">$</span><span class="bash-cmd">${escapeHtml(command)}</span>${badge}</div><pre class="bash-out">${escapeHtml(output)}</pre><div class="bash-meta">${escapeHtml(meta.join(" · "))}</div></section>`;
+	const abort = message.running
+		? '<button type="button" class="bash-abort" aria-label="Abort bash command">abort</button>'
+		: "";
+	return `<section class="${classes.join(" ")}"><div class="bash-head"><span class="bash-prompt">$</span><span class="bash-cmd">${escapeHtml(command)}</span>${badge}${abort}</div><pre class="bash-out">${escapeHtml(output)}</pre><div class="bash-meta">${escapeHtml(meta.join(" · "))}</div></section>`;
 }
 
 /**

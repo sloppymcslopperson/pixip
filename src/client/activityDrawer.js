@@ -21,6 +21,7 @@ import {
 } from "./activityView.js";
 import { LIVE_OWNER_KEY } from "./activity.js";
 import { activityItemHtml } from "./render.js";
+import { send } from "./transport.js";
 import { state } from "./kernel/state.js";
 import { ui } from "./kernel/ui.js";
 
@@ -201,6 +202,14 @@ export function installActivityDrawer() {
 		true,
 	);
 	els.log.addEventListener("click", (event) => {
+		const abort = event.target.closest(".bash-abort");
+		if (abort) {
+			event.preventDefault();
+			abort.disabled = true;
+			abort.textContent = "aborting…";
+			send({ t: "abort_bash" });
+			return;
+		}
 		const button = event.target.closest(".activity-load-full");
 		if (!button) return;
 		event.preventDefault();
