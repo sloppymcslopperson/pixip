@@ -22,8 +22,13 @@ import {
 	type InboxView,
 } from "./inbox.ts";
 import type { CommandLayer } from "./commands.ts";
-import type { CreateWorktreeRequest } from "./worktree.ts";
-import type { RemoveWorktreeRequest, RemoveWorktreeResult, WorktreeListing } from "./hubWorktree.ts";
+import type { CreateWorktreeRequest, WorktreeMergeResult } from "./worktree.ts";
+import type {
+	MergeWorktreeRequest,
+	RemoveWorktreeRequest,
+	RemoveWorktreeResult,
+	WorktreeListing,
+} from "./hubWorktree.ts";
 import { InboxReportStore, type ReportInput } from "./inboxReport.ts";
 import type { RpcChild } from "./rpc.ts";
 import type {
@@ -386,6 +391,14 @@ export class Hub {
 	 */
 	async removeWorktree(request: RemoveWorktreeRequest): Promise<RemoveWorktreeResult> {
 		return await hubWorktree.remove.apply(this, arguments as any);
+	}
+
+	/**
+	 * Merge a pixip worktree branch into the main repository's checked-out branch.
+	 * Refusals are returned as data; the target tree is left clean on conflict.
+	 */
+	async mergeWorktree(request: MergeWorktreeRequest): Promise<WorktreeMergeResult> {
+		return await hubWorktree.merge.apply(this, arguments as any);
 	}
 
 	async attach(id: string): Promise<SessionInfo> {
@@ -1269,5 +1282,16 @@ export type {
 	SessionTarget,
 } from "./sessionIndex.ts";
 export type { SessionInfo, SessionPeer, SessionState, WorktreeInfo } from "./wire.ts";
-export type { RemoveWorktreeRequest, RemoveWorktreeResult, WorktreeListing } from "./hubWorktree.ts";
-export type { WorktreeEntry } from "./worktree.ts";
+export type {
+	MergeWorktreeRequest,
+	RemoveWorktreeRequest,
+	RemoveWorktreeResult,
+	WorktreeListing,
+} from "./hubWorktree.ts";
+export type {
+	MergeRefusalReason,
+	WorktreeEntry,
+	WorktreeMergeRefusal,
+	WorktreeMergeResult,
+	WorktreeMergeSuccess,
+} from "./worktree.ts";

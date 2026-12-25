@@ -198,6 +198,87 @@ describe("pixip worktree CLI", () => {
 		await cli(["stop", "--data-dir", dir]);
 	});
 
+	it("merges via the running daemon and reports refusals with exit 2", async () => {
+		const dir = await tempRoot("pixip-worktree-cli-");
+		const { repo } = await initRepo();
+		const { url } = await start(dir);
+		const path = worktreePath(repo, "cli-merge");
+		await git(repo, "worktree", "add", "-b", "pixip/cli-merge", path, "HEAD");
+		await writeFile(join(path, "work.txt"), "new\n");
+		await git(path, "add", "work.txt");
+		await git(path, "commit", "-m", "worktree commit");
+		const sourceHead = await git(path, "rev-parse", "HEAD");
+
+		const merged = await cli(["worktree", "merge", path, "--data-dir", dir, "--json"]);
+		assert.equal(merged.code, 0, merged.stderr);
+		const mergedJson = JSON.parse(merged.stdout) as {
+			merged: boolean;
+			status: string;
+			target: string;
+			commit: string;
+			fastForward: boolean;
+		};
+		assert.equal(mergedJson.merged, true);
+		assert.equal(mergedJson.status, "merged");
+		assert.equal(mergedJson.target, "main");
+		assert.equal(mergedJson.commit, sourceHead);
+		assert.equal(mergedJson.fastForward, true);
+		assert.equal(await git(repo, "show", "HEAD:work.txt"), "new");
+
+		const again = await cli(["worktree", "merge", path, "--data-dir", dir]);
+		assert.equal(again.code, 0, again.stderr);
+		assert.match(again.stdout, /already merged pixip\/cli-merge into main \(/);
+
+		const mismatch = await cli(["worktree", "merge", path, "--into", "other", "--data-dir", dir, "--json"]);
+		assert.equal(mismatch.code, 2, mismatch.stderr);
+		const mismatchJson = JSON.parse(mismatch.stdout) as { merged: boolean; reason: string };
+		assert.equal(mismatchJson.merged, false);
+		assert.equal(mismatchJson.reason, "target-not-checked-out");
+
+		const dirtyPath = worktreePath(repo, "cli-dirty");
+		await git(repo, "worktree", "add", "-b", "pixip/cli-dirty", dirtyPath, "HEAD");
+		await writeFile(join(dirtyPath, "untracked.txt"), "x\n");
+		const dirty = await cli(["worktree", "merge", dirtyPath, "--data-dir", dir]);
+		assert.equal(dirty.code, 2, dirty.stderr);
+		assert.match(dirty.stderr, /source worktree has uncommitted changes/);
+
+		await cli(["stop", "--data-dir", dir]);
+		assert.equal(url.startsWith("http"), true);
+	});
+
+	it("merges offline with no daemon and rolls back a conflict", async () => {
+		const dir = await tempRoot("pixip-worktree-cli-");
+		const { repo } = await initRepo();
+		const path = worktreePath(repo, "offline-merge");
+		await git(repo, "worktree", "add", "-b", "pixip/offline-merge", path, "HEAD");
+		await writeFile(join(path, "work.txt"), "new\n");
+		await git(path, "add", "work.txt");
+		await git(path, "commit", "-m", "worktree commit");
+		const sourceHead = await git(path, "rev-parse", "HEAD");
+
+		const merged = await cli(["worktree", "merge", path, "--data-dir", dir]);
+		assert.equal(merged.code, 0, merged.stderr);
+		assert.equal(merged.stdout, `merged pixip/offline-merge into main (fast-forward) ${sourceHead}\n`);
+		assert.equal(await git(repo, "show", "HEAD:work.txt"), "new");
+
+		const conflictPath = worktreePath(repo, "offline-conflict");
+		await git(repo, "worktree", "add", "-b", "pixip/offline-conflict", conflictPath, "HEAD");
+		await writeFile(join(conflictPath, "file.txt"), "branch\n");
+		await git(conflictPath, "add", "file.txt");
+		await git(conflictPath, "commit", "-m", "branch conflict");
+		await writeFile(join(repo, "file.txt"), "main\n");
+		await git(repo, "add", "file.txt");
+		await git(repo, "commit", "-m", "main conflict");
+		const targetHead = await git(repo, "rev-parse", "HEAD");
+
+		const conflict = await cli(["worktree", "merge", conflictPath, "--data-dir", dir]);
+		assert.equal(conflict.code, 2, conflict.stderr);
+		assert.match(conflict.stderr, /refusing to merge .*conflict in file\.txt/);
+		assert.equal(await git(repo, "rev-parse", "HEAD"), targetHead);
+		assert.equal(await git(repo, "status", "--porcelain"), "");
+		await assert.rejects(git(repo, "rev-parse", "--verify", "MERGE_HEAD"));
+	});
+
 	it("prunes a stale worktree", async () => {
 		const dir = await tempRoot("pixip-worktree-cli-");
 		const { repo } = await initRepo();

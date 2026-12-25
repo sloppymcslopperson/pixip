@@ -749,7 +749,8 @@ capability: `GET /api/sessions`,
 `DELETE /api/sessions/:id`, `GET /api/archived`, `POST /api/archived/:id/restore`,
 `DELETE /api/archived/:id`, `GET /api/trash`, `POST /api/trash/:id/restore`,
 `DELETE /api/trash/:id`, `GET /api/worktrees?cwd=`, `DELETE /api/worktrees`
-(JSON `{cwd, worktree: {branch}, force?}`),
+(JSON `{cwd, worktree: {branch}, force?}`), `POST /api/worktrees/merge`
+(JSON `{path, into?}`),
 `GET /api/sessions/:id/export.html` and `GET /api/sessions/:id/export.jsonl`
 (both `Content-Disposition: attachment`), `GET /api/info`, `GET /health`
 (`pid`, `startedAt`, `reloads`) and `POST /api/refresh`. Refresh accepts a local
@@ -832,6 +833,18 @@ changed-file count. The main worktree is never removable. The CLI applies the
 same rules (`pixip worktree remove <path> [--force]`), except that `--force`
 only overrides dirty state: references and external trees always refuse.
 
+Merge is explicit and also never automatic. `POST /api/worktrees/merge` takes
+`{path, into?}` and merges the exact pixip-active linked tree into the main
+repository's checked-out branch; the main tree is never switched, so detached
+HEAD (`detached`) and a non-checked-out `--into` (`target-not-checked-out`) are
+refused. Both trees must be clean including untracked files (`dirty`, with
+`tree` and `changedFiles`), external trees refuse (`external`), unborn branches
+refuse (`unborn`), and an ancestor source returns `already-merged` with no
+mutation. Otherwise `git merge --ff --no-edit` fast-forwards or makes a merge
+commit; a conflict lists `diff --diff-filter=U` files, aborts the merge, restores
+the target clean, and returns 409 `conflict`. Merge never pushes or removes the
+tree.
+
 The CLI keeps git logic in `src/worktree.ts` rather than duplicating commands:
 
 - `pixip worktree list [<path>] [--json]` resolves the repository, lists every
@@ -843,6 +856,10 @@ The CLI keeps git logic in `src/worktree.ts` rather than duplicating commands:
   repo and delegates to the hub remove path (REST when a daemon is running,
   otherwise the offline Hub). Safe refusals exit `2`; usage/git/daemon errors exit
   `1`.
+- `pixip worktree merge <path> [--into <branch>] [--json]` requires the exact tree
+  root and delegates to the hub merge path (REST when a daemon is running,
+  otherwise the offline Hub). It prints merged/already-merged with the commit
+  sha, or the refusal reason; safe refusals exit `2`.
 - `pixip worktree prune [<path>]` resolves the repo and runs `git worktree prune`
   through `src/worktree.ts`, printing the pruned repository. Prune only clears git
   admin records for trees whose directories disappeared; it never deletes a live
@@ -1415,7 +1432,7 @@ protocol path is still one obvious place to start:
 | `src/jsonl.ts`                                                              | pure parse/window/truncate/coverage helpers (unit-tested)                                                                                       |
 | `src/inboxReport.ts`                                                        | hub-owned report directories, `parse5` allowlist validation, cleanup and serving lookup                                                         |
 | `src/sessionIndex.ts`                                                       | index/archive/trash record shapes and normalization                                                                                             |
-| `src/worktree.ts` / `src/hubWorktree.ts`                                    | the git boundary (detect/create/list/remove/dirty/merged) and hub list/remove safety rules                                                      |
+| `src/worktree.ts` / `src/hubWorktree.ts`                                    | the git boundary (detect/create/list/remove/merge/dirty/merged) and hub list/remove/merge safety rules                                          |
 | `src/wire.ts`                                                               | the frame constructors; the protocol table above is authoritative                                                                               |
 | `src/client/app.js`                                                         | composition root: boot, DOM listeners, transport/navigation wiring; imports all features and exports nothing                                    |
 | `src/client/frames.js`                                                      | protocol adapter: one frame switch, routed to feature handlers, plus socket-close reconnect                                                     |
@@ -1435,7 +1452,7 @@ protocol path is still one obvious place to start:
 | `src/client/sessionPlan.js`                                                 | pure frame-effect plans used by `session.js` and `sessionEffects.js`                                                                            |
 | `src/client/transcript.js`                                                  | snapshot/windows, live events, footer, thinking/activity state                                                                                  |
 | `src/client/activity.js`                                                    | pure activity grouping/visibility model, visible-tool policy, live helpers and search-hit resolution                                            |
-| `src/client/activityView.js`                                                | activity wrench buttons, live temp-row DOM, mode preference, selected-owner state and live-temp-row transitions                                    |
+| `src/client/activityView.js`                                                | activity wrench buttons, live temp-row DOM, mode preference, selected-owner state and live-temp-row transitions                                 |
 | `src/client/activityDrawer.js` / `activityDrawerModel.js`                   | shared activity drawer DOM (follow, message-sent, full-entry updates) and its pure state transitions                                            |
 | `src/client/sheets.js`                                                      | app-owned modal sheets (settings/model/tree/export/directory/notices) and `notify` routing                                                      |
 | `src/client/surface.js`                                                     | inline blocking-request surface: queue, collapse, Replace banner, answer/cancel                                                                 |

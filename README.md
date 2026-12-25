@@ -463,6 +463,7 @@ The CLI inspects the same data without the UI:
 ```bash
 pixip worktree list [<repo-or-path>] [--json]
 pixip worktree remove <path> [--force]
+pixip worktree merge <path> [--into <branch>] [--json]
 pixip worktree prune [<repo-or-path>]
 ```
 
@@ -473,7 +474,14 @@ none is running. `remove` takes the exact worktree root; `--force` discards
 uncommitted changes. Removal is never automatic: stop, archive and session
 delete leave the tree alone. A tree referenced by any listed session, or an
 external tree that pixip did not create/mount, is always refused, even with
-`--force`. Refusals exit `2`; usage, git and daemon errors exit `1`.
+`--force`. `merge` takes the exact worktree root and merges its branch into the
+main repo's checked-out branch (or `--into`, which must already be checked out
+there). Both trees must be clean, untracked files included; external trees and
+detached HEAD refuse. It fast-forwards when possible, otherwise creates a merge
+commit with git's default message, reports an already-merged branch as a no-op,
+and aborts conflicts to leave the target clean with the conflicting files named.
+It never pushes or removes the worktree. Refusals exit `2`; usage, git and daemon
+errors exit `1`.
 
 **Worktrees are not a sandbox.** They are parallel working directories, not
 isolation: agents share your user, network, credentials and the rest of the

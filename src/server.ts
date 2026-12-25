@@ -640,6 +640,38 @@ async function handleHttp(
 			);
 			return;
 		}
+		if (req.method === "POST" && url.pathname === "/api/worktrees/merge") {
+			let parsed: { path?: unknown; into?: unknown };
+			try {
+				parsed = JSON.parse((await readBody(req)) || "{}") as { path?: unknown; into?: unknown };
+			} catch {
+				send(400, JSON.stringify({ error: "request body must be JSON" }));
+				return;
+			}
+			const path = typeof parsed.path === "string" ? parsed.path.trim() : "";
+			if (!path) {
+				send(400, JSON.stringify({ error: "path is required" }));
+				return;
+			}
+			if (parsed.into !== undefined && (typeof parsed.into !== "string" || !parsed.into.trim())) {
+				send(400, JSON.stringify({ error: "into must be a non-empty branch name" }));
+				return;
+			}
+			try {
+				const result = await hub.mergeWorktree({
+					path,
+					...(typeof parsed.into === "string" ? { into: parsed.into.trim() } : {}),
+				});
+				if (result.merged) {
+					send(200, JSON.stringify(result));
+					return;
+				}
+				send(409, JSON.stringify({ error: result.message, ...result }));
+			} catch (error) {
+				send(400, JSON.stringify({ error: (error as Error).message }));
+			}
+			return;
+		}
 		if (req.method === "GET" && url.pathname === "/api/agents") {
 			try {
 				const filters = parseAgentFilters(url.searchParams);
