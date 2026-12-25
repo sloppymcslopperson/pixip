@@ -21,6 +21,7 @@ import {
 	parseActivityMode,
 	resolveActivityItem,
 	splitFinalTrailingOwner,
+	trailingOwnerKey,
 } from "../src/client/activity.js";
 import {
 	activityRowHtml,
@@ -34,8 +35,8 @@ function assistant(id, content, extra = {}) {
 	return { id, type: "message", message: { role: "assistant", content, ...extra } };
 }
 
-function user(id, text) {
-	return { id, type: "message", message: { role: "user", content: [{ type: "text", text }] } };
+function user(id, text, extra = {}) {
+	return { id, type: "message", message: { role: "user", content: [{ type: "text", text }], ...extra } };
 }
 
 function toolResult(id, callId, toolName, content = "", extra = {}) {
@@ -109,8 +110,9 @@ describe("snapshot live seeding split", () => {
 		);
 		assert.equal(split.model.ownerByKey.has(model.owners[2].key), false);
 		assert.equal(split.model.byEntry.get("a3")[0].ownerKey, LIVE_OWNER_KEY);
-		// Earlier trailing activity stays in the snapshot model untouched.
+		// Earlier trailing activity stays in the snapshot model untouched and resolvable.
 		assert.equal(split.model.owners[1].items[0].text, "early trailing");
+		assert.equal(split.model.ownerByKey.get(model.owners[1].key), split.model.owners[1]);
 	});
 
 	it("returns the model unchanged when the final owner is not trailing", () => {
@@ -312,6 +314,36 @@ describe("activity grouping", () => {
 		);
 		assert.equal(model.owners[2].items[0].entryId, "b1");
 		assert.equal(model.byEntry.get("b1")[0].ownerKey, "entry:a3");
+	});
+
+	it("registers trailing owners in ownerByKey and keys steer boundaries by user timestamp", () => {
+		const model = groupEntries([
+			user("u1", "go", { timestamp: 1000 }),
+			assistant("a1", [{ type: "thinking", thinking: "pre steer" }]),
+			user("u2", "change direction", { timestamp: 2000 }),
+			assistant("a2", [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "x" } }]),
+			user("u3", "stop", { timestamp: 3000 }),
+		]);
+		assert.deepEqual(
+			model.owners.map((owner) => owner.key),
+			["trailing-before:2000", "trailing-before:3000"],
+		);
+		for (const owner of model.owners) {
+			assert.equal(owner.trailing, true);
+			assert.equal(owner.entryId, null);
+			assert.equal(model.ownerByKey.get(owner.key), owner);
+		}
+		assert.equal(model.byEntry.get("a1")[0].ownerKey, "trailing-before:2000");
+		const hit = resolveActivityItem(model, { id: "a1", fields: ["thinking"] });
+		assert.equal(hit.ownerKey, "trailing-before:2000");
+		assert.equal(hit.kind, "thinking");
+	});
+
+	it("computes matching trailing keys for live and snapshot tool items", () => {
+		assert.equal(trailingOwnerKey({ timestamp: 42 }), "trailing-before:42");
+		assert.equal(trailingOwnerKey({ item: { id: "live:tool:c1" } }), "trailing:tool:c1");
+		assert.equal(trailingOwnerKey({ item: { id: "tool:c1" } }), "trailing:tool:c1");
+		assert.equal(trailingOwnerKey({}), "trailing:end");
 	});
 
 	it("keeps compaction, branch summaries and custom notes visible without splitting activity", () => {
