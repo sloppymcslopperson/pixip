@@ -123,11 +123,12 @@ the same way:
 pi install /path/to/pixip/extensions/pixip-show-image
 ```
 
-`extensions/pixip-agents` registers `agent_list`, a read-only way for an agent
-to find other sessions (live, attached or stopped) and get their absolute
-`#s=<id>` page URL, plus `agent_send`, which messages a target like a human
-prompt and returns the acknowledgement and URL. Archived/trash sessions are
-opt-in with `all: true` and messageable only by explicit id.
+`extensions/pixip-agents` registers one `agents` tool: `action: "list"` is a
+read-only way for an agent to find other sessions (live, attached or stopped)
+and get their absolute `#s=<id>` page URL, and `action: "send"` messages a
+target like a human prompt and returns the acknowledgement and URL.
+Archived/trash sessions are opt-in with `all: true` and messageable only by
+explicit id.
 
 ```bash
 pi install /path/to/pixip/extensions/pixip-agents
@@ -421,10 +422,10 @@ pi install /path/to/pixip/extensions/pixip-agents
 ```
 
 ```ts
-agent_list();
-agent_list({ state: "idle", query: "auth" });
-agent_list({ all: true });
-agent_send({ target: "auth", message: "Please review the login fix." });
+agents({ action: "list" });
+agents({ action: "list", state: "idle", query: "auth" });
+agents({ action: "list", all: true });
+agents({ action: "send", target: "auth", message: "Please review the login fix." });
 ```
 
 ## Refs

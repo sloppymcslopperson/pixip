@@ -1,4 +1,4 @@
-// The one inter-agent marker grammar. `agent_send` prefixes a normal prompt
+// The one inter-agent marker grammar. The `agents` send action prefixes a normal prompt
 // with `[pixip-agent=<senderId>]` on its own first line; the transcript hides
 // that line and paints the message as an agent bubble instead.
 //

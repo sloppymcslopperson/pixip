@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { after, describe, it } from "node:test";
 
-import { listAgents, runAgentListTool, runAgentSendTool, sendAgentMessage } from "../src/agents.ts";
+import pixipAgents from "../src/index.ts";
+import { AGENTS_TOOL, listAgents, runAgentListTool, runAgentSendTool, sendAgentMessage } from "../src/agents.ts";
 
 interface Captured {
 	method: string;
@@ -72,7 +73,7 @@ after(async () => {
 	await Promise.all(servers.splice(0).map((instance) => instance.close()));
 });
 
-describe("agent_list", () => {
+describe("agent list", () => {
 	it("GETs the discovery route with filters, resolved paths and the caller as self", async () => {
 		const hub = await boot();
 		const result = await listAgents(
@@ -159,7 +160,7 @@ const sendAck = {
 	at: "2026-11-21T00:00:00.000Z",
 };
 
-describe("agent_send", () => {
+describe("agent send", () => {
 	it("POSTs the target, message and caller as sender", async () => {
 		const hub = await boot(200, sendAck);
 		const ack = await sendAgentMessage(
@@ -204,5 +205,140 @@ describe("agent_send", () => {
 			() => sendAgentMessage({ target: "x", message: " " }, { env: { PIXIP_DAEMON_URL: "http://127.0.0.1:1/" } }),
 			/message must not be empty/,
 		);
+	});
+});
+
+interface RegisteredTool {
+	name: string;
+	label: string;
+	description: string;
+	promptSnippet?: string;
+	promptGuidelines?: string[];
+	parameters: unknown;
+	execute: (
+		id: string,
+		params: unknown,
+	) => Promise<{ content: { type: string; text?: string }[]; isError?: boolean; details: Record<string, unknown> }>;
+}
+
+function registeredTools(): RegisteredTool[] {
+	const tools: RegisteredTool[] = [];
+	const pi = {
+		registerTool(tool: RegisteredTool) {
+			tools.push(tool);
+		},
+	};
+	pixipAgents(pi as unknown as Parameters<typeof pixipAgents>[0]);
+	return tools;
+}
+
+async function withEnv<T>(env: Record<string, string | undefined>, fn: () => Promise<T>): Promise<T> {
+	const saved = new Map<string, string | undefined>();
+	for (const [key, value] of Object.entries(env)) {
+		saved.set(key, process.env[key]);
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+	try {
+		return await fn();
+	} finally {
+		for (const [key, value] of saved) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	}
+}
+
+describe("agents tool", () => {
+	it("registers exactly one tool named agents with merged guidance", () => {
+		const tools = registeredTools();
+		assert.equal(tools.length, 1);
+		const [tool] = tools;
+		assert.ok(tool);
+		assert.equal(tool.name, AGENTS_TOOL);
+		assert.equal(tool.name, "agents");
+		assert.match(tool.description, /action "list"/);
+		assert.match(tool.description, /action "send"/);
+		assert.match(tool.promptSnippet ?? "", /page URL/);
+		const guidelines = (tool.promptGuidelines ?? []).join("\n");
+		assert.match(guidelines, /agents\(\{action:"list"\}\)/);
+		assert.match(guidelines, /agents\(\{action:"send", target, message\}\)/);
+		assert.match(guidelines, /no automatic receipt/);
+		assert.doesNotMatch(guidelines, /agent_list|agent_send/);
+	});
+
+	it("runs the list action and ignores unrecognized extra fields", async () => {
+		const hub = await boot();
+		const [tool] = registeredTools();
+		assert.ok(tool);
+		const result = await withEnv({ PIXIP_DAEMON_URL: hub.url, PIXIP_SESSION_ID: undefined }, () =>
+			tool.execute("call-1", { action: "list", all: true, query: "migration", extra: "ignored" }),
+		);
+		assert.equal(result.isError, undefined);
+		assert.match(result.content[0]?.text ?? "", /Review migration/);
+		const call = hub.captured[0];
+		assert.ok(call);
+		const url = new URL(call.url, "http://localhost");
+		assert.equal(url.pathname, "/api/agents");
+		assert.equal(url.searchParams.get("all"), "1");
+		assert.equal(url.searchParams.get("query"), "migration");
+		assert.equal(url.searchParams.has("extra"), false);
+	});
+
+	it("runs the send action with current delivery semantics", async () => {
+		const hub = await boot(200, sendAck);
+		const [tool] = registeredTools();
+		assert.ok(tool);
+		const result = await withEnv({ PIXIP_DAEMON_URL: hub.url, PIXIP_SESSION_ID: "self-1" }, () =>
+			tool.execute("call-2", { action: "send", target: "Review migration", message: "please look" }),
+		);
+		assert.equal(result.isError, undefined);
+		assert.match(result.content[0]?.text ?? "", /Delivered delivery-1/);
+		assert.match(result.content[0]?.text ?? "", /http:\/\/127\.0\.0\.1:8137\/#s=pi-1/);
+		assert.deepEqual(result.details, sendAck);
+		const call = hub.captured[0];
+		assert.ok(call);
+		assert.equal(call.method, "POST");
+		assert.equal(call.url, "/api/agents/Review%20migration/messages");
+		assert.deepEqual(JSON.parse(call.body), { message: "please look", sender: "self-1" });
+	});
+
+	it("rejects wrong actions, missing fields and mismatched action fields with actionable errors", async () => {
+		const [tool] = registeredTools();
+		assert.ok(tool);
+		const cases: { params: unknown; expected: RegExp; detailsError?: boolean }[] = [
+			{ params: {}, expected: /action is required; expected "list" or "send"/ },
+			{ params: { action: "delete" }, expected: /unknown action "delete"; expected "list" or "send"/ },
+			{ params: { action: "send" }, expected: /action "send" requires target and message/ },
+			{ params: { action: "send", target: "pi-1" }, expected: /action "send" requires message/ },
+			{ params: { action: "send", message: "hi" }, expected: /action "send" requires target/ },
+			{ params: { action: "list", message: "hi" }, expected: /action "list" does not accept message/ },
+			{ params: { action: "list", target: "pi-1" }, expected: /action "list" does not accept target/ },
+			{
+				params: { action: "send", target: "pi-1", message: "hi", state: "idle" },
+				expected: /action "send" does not accept state/,
+			},
+			{
+				params: { action: "list", all: "yes" },
+				expected: /action "list" all must be a boolean/,
+			},
+			{
+				params: { action: "send", target: 42, message: "hi" },
+				expected: /action "send" target must be a string/,
+				detailsError: true,
+			},
+		];
+		for (const testCase of cases) {
+			const result: Awaited<ReturnType<RegisteredTool["execute"]>> = await withEnv(
+				{ PIXIP_DAEMON_URL: undefined },
+				() => tool.execute("call", testCase.params),
+			);
+			assert.equal(result.isError, true, `expected error for ${JSON.stringify(testCase.params)}`);
+			const text = result.content[0]?.text ?? "";
+			assert.match(text, testCase.expected, `for ${JSON.stringify(testCase.params)} got ${text}`);
+			if (testCase.detailsError) {
+				assert.equal(result.details.error, text);
+			}
+		}
 	});
 });
