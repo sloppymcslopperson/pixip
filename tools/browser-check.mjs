@@ -2008,12 +2008,11 @@ async function runNoiseReductionFlow(page, base, sessionId, hub) {
 	assert.equal(
 		await page.evaluate(
 			() =>
-				document
-					.querySelector("#log .activity-trailing .activity-wrench")
-					?.dataset.activityOwner?.startsWith("live-trailing:") === true,
+				document.querySelector("#log .activity-trailing .activity-wrench")?.dataset.activityOwner ===
+				"trailing-before:1735689602000",
 		),
 		true,
-		"activity before a steering message stays as its trailing owner",
+		"activity before a steering message stays as its trailing owner keyed by the steer timestamp",
 	);
 	await inject(hub, sessionId, {
 		type: "tool_execution_start",
@@ -2195,6 +2194,148 @@ async function runReloadLiveActivityFlow(page, base, fixture, viewport) {
 			"the end updates the single seeded tool",
 		);
 		await checkNoOverflow(page, "reload live activity");
+	} finally {
+		await inject(fixture.hub, sessionId, { type: "agent_settled" }).catch(() => {});
+		await writeFile(fixture.sessionPath, original);
+	}
+}
+
+async function runReloadSteerActivityFlow(page, base, fixture, viewport) {
+	const sessionId = fixture.sessionId;
+	const original = await readFile(fixture.sessionPath, "utf8");
+	const width = viewport.width;
+	const userTs = 1735689610000;
+	const steerTs = 1735689611000;
+	const beforeCall = `steer-before-${width}`;
+	const afterCall = `steer-after-${width}`;
+	const persisted = [
+		{
+			type: "message",
+			id: `steer-user-1-${width}`,
+			parentId: "h330",
+			timestamp: new Date(userTs).toISOString(),
+			message: {
+				role: "user",
+				timestamp: userTs,
+				content: [{ type: "text", text: `steer reload prompt ${width}` }],
+			},
+		},
+		{
+			type: "message",
+			id: `steer-assistant-1-${width}`,
+			parentId: `steer-user-1-${width}`,
+			timestamp: new Date(userTs + 1).toISOString(),
+			message: {
+				role: "assistant",
+				timestamp: userTs + 1,
+				content: [
+					{ type: "thinking", thinking: `pre-steer thought ${width}` },
+					{ type: "toolCall", id: beforeCall, name: "read", arguments: { path: "steer-before.js" } },
+				],
+			},
+		},
+		{
+			type: "message",
+			id: `steer-user-2-${width}`,
+			parentId: `steer-assistant-1-${width}`,
+			timestamp: new Date(steerTs).toISOString(),
+			message: {
+				role: "user",
+				timestamp: steerTs,
+				content: [{ type: "text", text: `steer reload steer ${width}` }],
+			},
+		},
+		{
+			type: "message",
+			id: `steer-assistant-2-${width}`,
+			parentId: `steer-user-2-${width}`,
+			timestamp: new Date(steerTs + 1).toISOString(),
+			message: {
+				role: "assistant",
+				timestamp: steerTs + 1,
+				content: [
+					{ type: "thinking", thinking: `post-steer thought ${width}` },
+					{ type: "toolCall", id: afterCall, name: "read", arguments: { path: "steer-after.js" } },
+				],
+			},
+		},
+	];
+	const liveRow = '#log .activity-row[data-activity-live="1"]';
+	const ownerKey = `trailing-before:${steerTs}`;
+	try {
+		await page.goto(`${base}?flow=reload-steer#s=${sessionId}`, {
+			waitUntil: "domcontentloaded",
+			timeout: FLOW_TIMEOUT,
+		});
+		await waitForSession(page);
+		await appendFile(fixture.sessionPath, `${persisted.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+		await inject(fixture.hub, sessionId, { type: "agent_start" });
+		await inject(fixture.hub, sessionId, {
+			type: "tool_execution_start",
+			toolCallId: afterCall,
+			toolName: "read",
+			args: { path: "steer-after.js" },
+		});
+		await page.reload({ waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
+		await waitForSession(page);
+		await page.waitForSelector(liveRow, { timeout: FLOW_TIMEOUT });
+
+		const seeded = await page.evaluate((selector) => {
+			const row = document.querySelector(selector);
+			return {
+				thinking: [...row.querySelectorAll(".activity-chip.thinking")].map((node) => node.title),
+				tools: [...row.querySelectorAll(".activity-chip.tool")].map((node) => node.title),
+				trailing: document.querySelectorAll("#log .activity-trailing").length,
+			};
+		}, liveRow);
+		assert.equal(seeded.thinking.length, 1, "post-steer thinking seeds the live row");
+		assert.match(seeded.thinking[0] ?? "", new RegExp(`post-steer thought ${width}`));
+		assert.deepEqual(
+			seeded.tools,
+			["read · steer-after.js · running"],
+			"the replayed post-steer tool start updates the seeded item",
+		);
+		assert.equal(seeded.trailing, 0, "pre-steer activity attaches to its preceding visible prompt");
+
+		await page.waitForSelector(`#log .activity-wrench[data-activity-owner="${ownerKey}"]`, {
+			timeout: FLOW_TIMEOUT,
+		});
+		assert.equal(
+			await page.evaluate((ownerKey) => {
+				const button = document.querySelector(`#log .activity-wrench[data-activity-owner="${ownerKey}"]`);
+				return button?.closest(".block.user")?.textContent?.includes(`steer reload prompt`) === true;
+			}, ownerKey),
+			true,
+			"the trailing owner wrench sits on the preceding visible message byline",
+		);
+
+		await page.evaluate((ownerKey) => {
+			document.querySelector(`#log .activity-wrench[data-activity-owner="${ownerKey}"]`)?.click();
+		}, ownerKey);
+		await page.waitForSelector(`#activity-drawer:not([hidden]) .tool[data-call="${beforeCall}"]`, {
+			timeout: FLOW_TIMEOUT,
+		});
+		assert.match(
+			await page.$eval("#activity-drawer", (node) => node.textContent ?? ""),
+			new RegExp(`pre-steer thought ${width}`),
+			"the reloaded trailing owner opens its pre-steer activity in the drawer",
+		);
+		assert.equal(
+			await page.evaluate(
+				(ownerKey) =>
+					document
+						.querySelector(`#log .activity-wrench[data-activity-owner="${ownerKey}"]`)
+						?.classList.contains("selected") === true,
+				ownerKey,
+			),
+			true,
+			"the reloaded trailing owner selection is stable",
+		);
+		await page.click("#activity-drawer .activity-drawer-close");
+		await page.waitForFunction(() => document.querySelector("#activity-drawer")?.hidden === true, {
+			timeout: FLOW_TIMEOUT,
+		});
+		await checkNoOverflow(page, "reload steer activity");
 	} finally {
 		await inject(fixture.hub, sessionId, { type: "agent_settled" }).catch(() => {});
 		await writeFile(fixture.sessionPath, original);
@@ -2529,6 +2670,7 @@ async function runViewport(browser, base, fixture, viewport) {
 		await runToolAttachFlow(page, base, fixture.sessionId, fixture.hub);
 		await runNoiseReductionFlow(page, base, fixture.sessionId, fixture.hub);
 		await runReloadLiveActivityFlow(page, base, fixture, viewport);
+		await runReloadSteerActivityFlow(page, base, fixture, viewport);
 		await delay(50);
 		assert.deepEqual(problems, [], `${viewport.width}px browser problems`);
 	} finally {

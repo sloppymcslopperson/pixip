@@ -13,6 +13,7 @@ import {
 	liveToolStart,
 	liveToolUpdate,
 	parseActivityMode,
+	trailingOwnerKey,
 } from "./activity.js";
 import { activityRowHtml, activityRowInnerHtml, activityTrailingHtml, activityWrenchButtonHtml } from "./render.js";
 import { ensureBlockActions } from "./reftagActions.js";
@@ -234,7 +235,7 @@ export function syncActivityWrenchSelection(root = ui.log) {
 	}
 }
 
-export function attachActivityWrench(block, owner) {
+export function attachActivityWrench(block, owner, { replace = true } = {}) {
 	if (!block || !owner || (owner.items?.length ?? 0) === 0) return null;
 	const actions = ensureBlockActions(block);
 	if (!actions) return null;
@@ -242,6 +243,7 @@ export function attachActivityWrench(block, owner) {
 	const html = activityWrenchButtonHtml(owner.key, owner.items, { selected });
 	const existing = actions.querySelector(".activity-wrench");
 	if (existing) {
+		if (!replace && existing.dataset.activityOwner !== owner.key) return null;
 		existing.outerHTML = html;
 	} else {
 		const more = actions.querySelector(":scope > .reftag-more");
@@ -274,6 +276,23 @@ function lastMessageBlock() {
 	return blocks.at(-1) ?? null;
 }
 
+/**
+ * Place a trailing owner on the preceding visible message's action row when
+ * that row does not already belong to another owner; otherwise keep the
+ * standalone trailing wrench.
+ */
+function placeTrailingOwner(owner) {
+	if (!owner || (owner.items?.length ?? 0) === 0) return false;
+	const target = lastMessageBlock();
+	if (target && attachActivityWrench(target, owner, { replace: false })) return true;
+	const html = activityTrailingHtml(owner.key, owner.items, {
+		selected: state.activity.selectedKey === owner.key,
+	});
+	if (!html) return false;
+	ui.log.insertAdjacentHTML("beforeend", html);
+	return true;
+}
+
 export function decorateActivityWrenches(root = ui.log) {
 	if (!root || typeof root.querySelectorAll !== "function") return;
 	const model = state.activity.model;
@@ -293,8 +312,7 @@ export function decorateActivityWrenches(root = ui.log) {
 			continue;
 		}
 		const target = previousMessageBlock(trailing);
-		if (target) {
-			attachActivityWrench(target, owner);
+		if (target && attachActivityWrench(target, owner, { replace: false })) {
 			trailing.remove();
 		}
 	}
@@ -359,9 +377,12 @@ export function beginLiveTurn() {
 	state.activity.turnSeq += 1;
 	// A steering/retry continuation emits a fresh agent_start before the next
 	// user boundary; keep the activity already collected for this turn until
-	// that boundary settles it instead of wiping it here.
-	if ((state.activity.live.items?.length ?? 0) === 0) state.activity.live = createLiveActivity();
-	state.activity.livePhase = 0;
+	// that boundary settles it instead of wiping it here. Keep the phase
+	// counter moving so a later thinking item cannot overwrite an earlier one.
+	if ((state.activity.live.items?.length ?? 0) === 0) {
+		state.activity.live = createLiveActivity();
+		state.activity.livePhase = 0;
+	}
 	state.activity.liveActive = true;
 	state.activity.liveWorking = true;
 	renderLiveRow();
@@ -485,16 +506,7 @@ export function liveBashFinish(frame) {
 
 function completeTrailingOwner(owner) {
 	state.activity.completed.set(owner.key, owner);
-	if ((owner.items?.length ?? 0) > 0) {
-		const target = lastMessageBlock();
-		if (target) attachActivityWrench(target, owner);
-		else {
-			const html = activityTrailingHtml(owner.key, owner.items, {
-				selected: state.activity.selectedKey === owner.key,
-			});
-			if (html) ui.log.insertAdjacentHTML("beforeend", html);
-		}
-	}
+	placeTrailingOwner(owner);
 	findLiveRow()?.remove();
 	scheduleScroll();
 }
@@ -532,21 +544,22 @@ export function completeLiveAnswer(message = {}, target = null) {
 /**
  * A steering user message closes the preceding activity span. Freeze what the
  * live row holds into a completed trailing owner placed before the new user
- * block, then start a fresh working row for activity after it.
+ * block (on the preceding visible message's action row when possible), then
+ * start a fresh working row for activity after it.
  */
-export function flushLiveActivityBeforeUser() {
+export function flushLiveActivityBeforeUser(message = null) {
 	const items = state.activity.live.items;
 	if (items.length === 0) return null;
 	const owner = liveOwnerFrom(state.activity.live, {
-		key: `live-trailing:${state.activity.turnSeq}:${state.activity.livePhase}:${items.at(-1)?.id ?? "end"}`,
+		key: trailingOwnerKey({
+			timestamp: typeof message?.timestamp === "number" ? message.timestamp : undefined,
+			item: items.at(-1),
+		}),
 		kind: "trailing",
 		trailing: true,
 	});
 	state.activity.completed.set(owner.key, owner);
-	const html = activityTrailingHtml(owner.key, owner.items, {
-		selected: state.activity.selectedKey === owner.key,
-	});
-	if (html) ui.log.insertAdjacentHTML("beforeend", html);
+	placeTrailingOwner(owner);
 	moveSelectionFromLive(owner.key, owner);
 	state.activity.live = createLiveActivity();
 	state.activity.liveActive = state.info?.state === "busy";
@@ -561,7 +574,7 @@ export function settleLiveTurn() {
 	const items = state.activity.live.items;
 	if (items.length > 0) {
 		const owner = liveOwnerFrom(state.activity.live, {
-			key: `live-trailing:${state.activity.turnSeq}:${items.at(-1)?.id ?? "end"}`,
+			key: trailingOwnerKey({ item: items.at(-1) }),
 			kind: "trailing",
 			trailing: true,
 		});
@@ -612,9 +625,12 @@ export function setActivityModel(model) {
 	state.activity.model = model;
 	const selected = state.activity.selectedKey;
 	if (selected && selected !== LIVE_OWNER_KEY && !state.activity.completed.has(selected)) {
-		if (!model?.ownerByKey?.has(selected)) {
+		const owner = model?.ownerByKey?.get(selected);
+		if (!owner) {
 			state.activity.selectedKey = null;
 			handlers.close?.();
+		} else {
+			handlers.update?.(selected, owner);
 		}
 	}
 }

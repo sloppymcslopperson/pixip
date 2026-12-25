@@ -263,7 +263,6 @@ export function htmlOf(entries, calls, model = null, options = {}) {
 	const selectedKey = options.selectedKey ?? state.activity?.selectedKey ?? null;
 	const blocks = [];
 	for (const entry of entries) {
-		let visible = false;
 		if (entry?.type === "message" && entry.message?.role === "assistant") {
 			const body = renderAssistantBody(entry.message.content ?? [], false);
 			const failure = assistantErrorHtml(entry.message);
@@ -271,7 +270,6 @@ export function htmlOf(entries, calls, model = null, options = {}) {
 				(body ? `<section class="block assistant"><div class="who">pi</div>${body}</section>` : "") + failure;
 			if (inner) {
 				blocks.push(tagAssistantEntry(inner, entry));
-				visible = true;
 			}
 		} else if (entry?.type === "message" && entry.message?.role === "toolResult") {
 			const call = calls.get(entry.message.toolCallId);
@@ -292,27 +290,23 @@ export function htmlOf(entries, calls, model = null, options = {}) {
 						entry,
 					),
 				);
-				visible = true;
 			}
 		} else if (entry?.type === "message" && entry.message?.role === "bashExecution") {
 			// Bash cards are elided from main chat; they live in the activity drawer.
 		} else {
 			const html = tagEntry(renderEntry(entry, context), entry);
-			if (html) {
-				blocks.push(html);
-				visible = true;
-			}
+			if (html) blocks.push(html);
 		}
-		// Trailing activity whose anchor entry paints no visible block gets a
-		// standalone wrench affordance in transcript order.
-		if (!visible) {
-			for (const owner of anchors.get(entry?.id) ?? []) {
-				blocks.push(
-					activityTrailingHtml(owner.key, owner.items, {
-						selected: owner.key === selectedKey,
-					}),
-				);
-			}
+		// Trailing activity is painted in transcript order after its anchor entry
+		// (visible or not); decorateActivityWrenches then attaches it to the
+		// preceding visible message when that message has no other owner.
+		for (const owner of anchors.get(entry?.id) ?? []) {
+			if (owner.trailing !== true) continue;
+			blocks.push(
+				activityTrailingHtml(owner.key, owner.items, {
+					selected: owner.key === selectedKey,
+				}),
+			);
 		}
 	}
 	return blocks.join("");
@@ -614,7 +608,7 @@ export function handleEvent(event) {
 				reconcilePendingEcho(textOf(message?.content));
 				// A steering message closes the activity span before it; keep that
 				// activity as a trailing owner ahead of the user block.
-				flushLiveActivityBeforeUser();
+				flushLiveActivityBeforeUser(message);
 				const content = renderUserContent(message, { sessions: state.sessions });
 				const section = appendBlock(content.className, content.html, true);
 				stampRef(section, tagForLiveMessage(message));

@@ -100,16 +100,36 @@ function hasAnswer(message) {
 	return renderAssistantBody(Array.isArray(message?.content) ? message.content : [], false) !== "";
 }
 
-function flushTrailing(owners, pending, kind = "trailing") {
-	if (pending.length === 0) return;
+function trailingItemToken(item) {
+	const id = typeof item?.id === "string" ? item.id : "";
+	return id.startsWith("live:") ? id.slice(5) : id;
+}
+
+/**
+ * Stable owner key for a trailing activity span. A span closed by a user
+ * message uses that message's timestamp so the live boundary and the persisted
+ * snapshot boundary produce the same key; otherwise it falls back to the last
+ * item's id (with the live namespace prefix stripped).
+ */
+export function trailingOwnerKey({ timestamp, item } = {}) {
+	if (typeof timestamp === "number") return `trailing-before:${timestamp}`;
+	const token = trailingItemToken(item);
+	return `trailing:${token || "end"}`;
+}
+
+function flushTrailing(owners, ownerByKey, pending, options = {}) {
+	if (pending.length === 0) return null;
 	const last = pending.at(-1);
-	owners.push({
-		key: `trailing:${last.id}`,
-		kind,
+	const owner = {
+		key: trailingOwnerKey({ timestamp: options.timestamp, item: last }),
+		kind: options.kind ?? "trailing",
 		entryId: null,
 		items: pending,
 		trailing: true,
-	});
+	};
+	owners.push(owner);
+	ownerByKey.set(owner.key, owner);
+	return owner;
 }
 
 /**
@@ -157,7 +177,9 @@ export function groupEntries(entries, options = {}) {
 			if (message.role === "user") {
 				// A user message closes the previous span: any unowned activity keeps
 				// a trailing owner row before it, and no activity row of its own.
-				flushTrailing(owners, pending);
+				flushTrailing(owners, ownerByKey, pending, {
+					timestamp: typeof message.timestamp === "number" ? message.timestamp : undefined,
+				});
 				pending = [];
 				continue;
 			}
@@ -224,7 +246,7 @@ export function groupEntries(entries, options = {}) {
 		}
 		// Compaction boundaries and branch summaries stay inline, not activity owners.
 	}
-	flushTrailing(owners, pending);
+	flushTrailing(owners, ownerByKey, pending);
 
 	const byEntry = new Map();
 	const register = (entryId, owner, item) => {
