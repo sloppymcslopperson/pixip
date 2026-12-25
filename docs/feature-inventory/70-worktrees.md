@@ -11,6 +11,7 @@ A worktree is pixip's way to run a second agent on the same repository without d
 - [Joining or switching to an existing worktree](#joining-or-switching-to-an-existing-worktree)
 - [Sharing a directory with peers](#sharing-a-directory-with-peers)
 - [Removing a worktree](#removing-a-worktree)
+- [Merging a worktree branch](#merging-a-worktree-branch)
 - [Pruning stale trees](#pruning-stale-trees)
 - [The command line](#the-command-line)
 - [Archive, delete and restart](#archive-delete-and-restart)
@@ -25,6 +26,7 @@ A worktree is pixip's way to run a second agent on the same repository without d
 - As a user with several worktrees, I want sessions grouped by the tree they belong to, so I can tell `pixip/fix-a` from `pixip/fix-b`.
 - As a user, I want to join or switch to an existing worktree from the dashboard rather than opening a terminal.
 - As a user, I want to remove a worktree with a clear confirmation, and a force step when uncommitted work would be lost.
+- As a user, I want to merge a finished worktree branch back into the main checkout safely, with conflicts rolled back cleanly.
 - As a user, I want a stale tree whose directory disappeared to be prunable without touching a live tree.
 - As an operator, I want the same listing and removal from the CLI, on a headless box or over SSH.
 
@@ -34,7 +36,7 @@ A worktree is a parallel working directory, not a sandbox: agents in different t
 
 pixip-created trees live beside the repository: `<repo-parent>/pixip_worktrees/<repo-name>/<slug>`. The slug is the directory name and branch suffix, so `fix-reconnect` becomes `pixip/fix-reconnect`. Trees branch from the main repository's current `HEAD` unless a caller supplies a base; an invalid or taken branch is refused rather than renamed.
 
-Identity has two layers. A *repository* is the main tree's root, carried by every session in its worktrees and subdirectories. A *worktree* is a linked tree with its own root, branch, and a flag for whether pixip created it or mounted a session in it. The branch chip is separate: the checked-out branch of the session's exact cwd, with detached head as its short SHA and no chip outside a repository.
+Identity has two layers. A _repository_ is the main tree's root, carried by every session in its worktrees and subdirectories. A _worktree_ is a linked tree with its own root, branch, and a flag for whether pixip created it or mounted a session in it. The branch chip is separate: the checked-out branch of the session's exact cwd, with detached head as its short SHA and no chip outside a repository.
 
 Joining is detection, not creation. Opening a session at an existing linked worktree never runs `worktree add`; the hub reads the layout and inherits `{repo, path, branch}`, so a hand-made tree lands in the right group.
 
@@ -78,13 +80,21 @@ The client shows it once per open session, inline above the history: `another ag
 
 Removal is deliberate, from a worktree group's `+` → `delete worktree` or a row's `delete`. The sheet states the contract: removal deletes the directory and git link, never the branch, and sessions keep their files. Three states can stop it.
 
-A *referenced* tree — any listed session whose cwd is inside it — is refused before anything is touched. The sheet becomes `worktree in use`, names each session with state and cwd, and offers `open` or `actions`, so archiving or deleting references is one tap away; either releases the reference and leaves the tree.
+A _referenced_ tree — any listed session whose cwd is inside it — is refused before anything is touched. The sheet becomes `worktree in use`, names each session with state and cwd, and offers `open` or `actions`, so archiving or deleting references is one tap away; either releases the reference and leaves the tree.
 
-A *dirty* tree is refused with its changed-file count. The button reads `continue`, and a second confirmation names the files at risk and reads `delete anyway`. Only that press sends `force: true`; the first never discards work.
+A _dirty_ tree is refused with its changed-file count. The button reads `continue`, and a second confirmation names the files at risk and reads `delete anyway`. Only that press sends `force: true`; the first never discards work.
 
-An *external* tree — the main worktree, or a linked tree pixip neither created nor mounted — has no delete path. The row is disabled and labelled `external`, and even a forced REST or CLI request is refused; the main worktree is never removable.
+An _external_ tree — the main worktree, or a linked tree pixip neither created nor mounted — has no delete path. The row is disabled and labelled `external`, and even a forced REST or CLI request is refused; the main worktree is never removable.
 
 Success closes the sheet, toasts the branch, and refreshes so the group disappears with the directory. A failed REST call is classified by `reason`: `dirty` reopens the force confirmation, `referenced` opens the in-use sheet, `external` toasts the refusal, anything else the message.
+
+## Merging a worktree branch
+
+Merge is explicit and safe by default: `POST /api/worktrees/merge` or `pixip worktree merge <path> [--into <branch>]` merges one pixip-active linked worktree branch into the main repository's currently checked-out branch. The main tree is never switched or checked out by merge; `--into` must name the branch already checked out there, and a detached main HEAD is refused (`detached`).
+
+Both trees must be clean, counting staged, unstaged and untracked files; a dirty tree is refused with reason `dirty`, the offending tree (`source` or `target`) and its changed-file count, with no force override. A source that is the main worktree or has `pixipActive: false` is refused as `external`, matching removal safety. An unborn source or target branch is refused as `unborn`.
+
+When the target is an ancestor of the source, merge fast-forwards; when they diverged it creates a merge commit with git's default message. An already-merged branch is a no-op reported as `already-merged`. If a merge conflicts, pixip aborts it, restores the target tree clean, leaves the source tree untouched, and returns reason `conflict` with the conflicting file paths. Merge never pushes and never removes the worktree; the branch is kept until you remove the tree explicitly.
 
 ## Pruning stale trees
 
@@ -97,10 +107,11 @@ The CLI has parity for listing and removal, plus prune, which is CLI-only.
 ```bash
 pixip worktree list [<repo-or-path>] [--json]
 pixip worktree remove <path> [--force]
+pixip worktree merge <path> [--into <branch>] [--json]
 pixip worktree prune [<repo-or-path>] [--json]
 ```
 
-`list` defaults to the current directory, walks to the repository, and shows repo, path, branch, owner (`pixip` or `external`), live agent count, dirty state, and session names and states. It prefers a running daemon (`GET /api/worktrees` plus the session list) and otherwise instantiates the hub offline with startup trash cleanup disabled, so a read cannot purge the daemon's trash. `remove` takes the exact root, resolves it to a real path, and delegates to the same hub rules: REST `DELETE /api/worktrees` when a daemon owns the data directory, otherwise the offline hub. `--force` only overrides dirty; references and external trees always refuse. Safe refusals exit `2` and name what is in the way; usage, git and daemon errors exit `1`. No CLI verb creates a session in a worktree: that is the daemon's job.
+`list` defaults to the current directory, walks to the repository, and shows repo, path, branch, owner (`pixip` or `external`), live agent count, dirty state, and session names and states. It prefers a running daemon (`GET /api/worktrees` plus the session list) and otherwise instantiates the hub offline with startup trash cleanup disabled, so a read cannot purge the daemon's trash. `remove` takes the exact root, resolves it to a real path, and delegates to the same hub rules: REST `DELETE /api/worktrees` when a daemon owns the data directory, otherwise the offline hub. `--force` only overrides dirty; references and external trees always refuse. `merge` also takes the exact root and shares the hub/REST rules (`POST /api/worktrees/merge` when a daemon is running, otherwise the offline hub), printing merged/already-merged with the resulting commit sha or refusing with the shared reason. Safe refusals exit `2` and name what is in the way; usage, git and daemon errors exit `1`. No CLI verb creates a session in a worktree: that is the daemon's job.
 
 ## Archive, delete and restart
 
@@ -314,7 +325,7 @@ Repository resolution runs `rev-parse --show-toplevel`, `--absolute-git-dir` and
 
 ### The git boundary
 
-`src/worktree.ts` is the only file that shells out to git, so the Rust port replaces one module. It uses `execFile("git", ["-C", cwd, …])` with a 15 s timeout and 1 MiB buffer. Slugs match `^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,79})$`, additionally rejecting `..`, a trailing dot and `.lock`; a defensive `pixip/` prefix is stripped. `createWorktree` makes the parent and runs `worktree add -b pixip/<slug> <path> <base|HEAD>`. `listWorktrees` parses `worktree list --porcelain` and enriches each entry with `dirtyWorktree` (`status --porcelain` line count, untracked included). `isWorktreeMerged` (`merge-base --is-ancestor`) is in the boundary and tested but has no caller.
+`src/worktree.ts` is the only file that shells out to git, so the Rust port replaces one module. It uses `execFile("git", ["-C", cwd, …])` with a 15 s timeout and 1 MiB buffer. Slugs match `^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,79})$`, additionally rejecting `..`, a trailing dot and `.lock`; a defensive `pixip/` prefix is stripped. `createWorktree` makes the parent and runs `worktree add -b pixip/<slug> <path> <base|HEAD>`. `listWorktrees` parses `worktree list --porcelain` and enriches each entry with `dirtyWorktree` (`status --porcelain` line count, untracked included). `mergeWorktree` resolves the source entry, enforces external/detached/`--into`/unborn/clean preconditions, checks already-merged and fast-forward with `merge-base --is-ancestor`, runs `git merge --ff --no-edit`, and on conflict collects `diff --diff-filter=U` then `merge --abort`, leaving the target clean. It is the only merge path; the hub, REST route and CLI all call it.
 
 `pixipActive` is true for a `pixip/` branch, a managed path, or a mounted session. It is an ownership marker for removal, not a security boundary.
 
@@ -324,9 +335,9 @@ Repository resolution runs `rev-parse --show-toplevel`, `--absolute-git-dir` and
 
 ### REST, CLI and bind posture
 
-`GET /api/worktrees?cwd=` and `DELETE /api/worktrees` (`{cwd, worktree: {branch}, force?}`) are ordinary dashboard routes and deliberately follow the server bind, including a LAN/Tailscale address; only `/api/refresh` is loopback-only, and no worktree route adds a token. Creation with a worktree goes through `POST /api/sessions` or the `create` frame, both normalized by `normalizeWorktreeRequest` (`{branch, base?}`; branch required).
+`GET /api/worktrees?cwd=`, `DELETE /api/worktrees` (`{cwd, worktree: {branch}, force?}`) and `POST /api/worktrees/merge` (`{path, into?}`) are ordinary dashboard routes and deliberately follow the server bind, including a LAN/Tailscale address; only `/api/refresh` is loopback-only, and no worktree route adds a token. Merge returns 200 with `{merged:true, status, worktree, target, commit, fastForward}` or 409 with `{error, merged:false, reason, message, worktree, target?, tree?, changedFiles?, conflicts?}` (reason one of `external`, `dirty`, `detached`, `target-not-checked-out`, `unborn`, `conflict`), and 400 for missing/malformed fields. Creation with a worktree goes through `POST /api/sessions` or the `create` frame, both normalized by `normalizeWorktreeRequest` (`{branch, base?}`; branch required).
 
-The CLI shares the code: daemon present → `GET /api/worktrees` + `GET /api/sessions` for list and `DELETE /api/worktrees` for remove; no daemon → `new Hub({skipStartupTrash: true, idleMs: 0})` and the same hub methods. `remove` matches the exact tree by `realCwd` first, then lexical path. Safe refusals exit `2`; everything else `1`.
+The CLI shares the code: daemon present → `GET /api/worktrees` + `GET /api/sessions` for list, `DELETE /api/worktrees` for remove and `POST /api/worktrees/merge` for merge; no daemon → `new Hub({skipStartupTrash: true, idleMs: 0})` and the same hub methods. `remove` matches the exact tree by `realCwd` first, then lexical path; `merge` resolves the exact worktree root the same way and reads `--into`. Safe refusals exit `2`; everything else `1`.
 
 ### Client grouping and pure modules
 
@@ -334,8 +345,8 @@ The CLI shares the code: daemon present → `GET /api/worktrees` + `GET /api/ses
 
 ## Boundaries
 
-Creating the session that the worktree hosts is the new-session/composer area's flow; this area only owns the worktree confirm and the git mutation. The group header's branch chip and the footer's branch text are session-info surfaces. The directory picker and its home fence are their own feature; this area only records how a worktree path relates to it. Archive and trash lifecycle belong to the dashboard/session areas; here only the reference release matters. Peer *coordination* does not exist: no locks, no merge tooling, no conflict detection.
+Creating the session that the worktree hosts is the new-session/composer area's flow; this area only owns the worktree confirm and the git mutation. The group header's branch chip and the footer's branch text are session-info surfaces. The directory picker and its home fence are their own feature; this area only records how a worktree path relates to it. Archive and trash lifecycle belong to the dashboard/session areas; here only the reference release matters. Merge is explicit and aborts conflicts; peer _coordination_ does not exist: no locks, no automatic conflict resolution, and no dashboard merge button.
 
 ## Sources
 
-`src/worktree.ts`, `src/hubWorktree.ts`, `src/hubLive.ts` (`create`, `spawn`, `refreshPeers`), `src/hubStore.ts` (`gitBranch`, list/archive/restore), `src/hubSession.ts` (import detection), `src/hub.ts`, `src/wire.ts`, `src/server.ts` (worktree and session routes), `src/client/sessionGroups.js`, `src/client/dashboardWorktree.js`, `src/client/dashboardList.js`, `src/client/session.js`, `src/client/sessionView.js`, `src/client/dashboardPicker.js`, `bin/pixip.ts` (`worktree list/remove/prune`), `README.md` (Worktrees), `ARCHITECTURE.md` (Worktrees, repo groups and peers; UI strategy), `test/worktree.test.ts`, `test/worktree-hub.test.ts`, `test/worktree-routes.test.ts`, `test/worktree-cli.test.ts`, `test/sessionGroups.test.js`, `test/branch-hub.test.ts`, `test/directoryPicker.test.js`.
+`src/worktree.ts`, `src/hubWorktree.ts`, `src/hubLive.ts` (`create`, `spawn`, `refreshPeers`), `src/hubStore.ts` (`gitBranch`, list/archive/restore), `src/hubSession.ts` (import detection), `src/hub.ts`, `src/wire.ts`, `src/server.ts` (worktree and session routes), `src/client/sessionGroups.js`, `src/client/dashboardWorktree.js`, `src/client/dashboardList.js`, `src/client/session.js`, `src/client/sessionView.js`, `src/client/dashboardPicker.js`, `bin/pixip.ts` (`worktree list/remove/merge/prune`), `README.md` (Worktrees), `ARCHITECTURE.md` (Worktrees, repo groups and peers; UI strategy), `test/worktree.test.ts`, `test/worktree-hub.test.ts`, `test/worktree-routes.test.ts`, `test/worktree-cli.test.ts`, `test/sessionGroups.test.js`, `test/branch-hub.test.ts`, `test/directoryPicker.test.js`.

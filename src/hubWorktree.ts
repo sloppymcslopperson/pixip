@@ -4,7 +4,9 @@
 import type { SessionInfo } from "./wire.ts";
 import {
 	type WorktreeEntry,
+	type WorktreeMergeResult,
 	listWorktrees,
+	mergeWorktree,
 	removeWorktree,
 	worktreeBranch,
 	worktreePath,
@@ -30,6 +32,13 @@ export type RemoveWorktreeResult =
 	| { removed: false; reason: "referenced"; worktree: WorktreeEntry; sessions: SessionInfo[] }
 	| { removed: false; reason: "dirty"; worktree: WorktreeEntry }
 	| { removed: false; reason: "external"; worktree: WorktreeEntry };
+
+export interface MergeWorktreeRequest {
+	/** Exact linked worktree root (or a path that resolves to it). */
+	path: string;
+	/** Target branch in the main repo; defaults to its checked-out branch. */
+	into?: string;
+}
 
 export async function list(this: any, cwd: string): Promise<WorktreeListing> {
 	const worktrees = await listWorktrees(cwd);
@@ -70,4 +79,14 @@ export async function remove(this: any, request: RemoveWorktreeRequest): Promise
 
 	await removeWorktree(target.path, { force: request.force === true, repo: listing.repo });
 	return { removed: true, worktree: target };
+}
+
+export async function merge(this: any, request: MergeWorktreeRequest): Promise<WorktreeMergeResult> {
+	const path = typeof request?.path === "string" ? request.path.trim() : "";
+	if (!path) throw new Error("path is required");
+	const into = request.into;
+	if (into !== undefined && (typeof into !== "string" || !into.trim())) {
+		throw new Error("into must be a non-empty branch name");
+	}
+	return await mergeWorktree(path, into !== undefined ? { into: into.trim() } : {});
 }

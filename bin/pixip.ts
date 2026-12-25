@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { Hub } from "../src/hub.ts";
-import type { RemoveWorktreeResult, WorktreeListing } from "../src/hub.ts";
+import type { MergeWorktreeRequest, RemoveWorktreeResult, WorktreeListing, WorktreeMergeResult } from "../src/hub.ts";
 import type { RunningServer } from "../src/server.ts";
 import type { WatchHandle } from "../src/reload/watch.ts";
 import type { PauseTarget } from "../src/reload/pause.ts";
@@ -126,6 +126,8 @@ interface Options {
 	lines: number;
 	/** `restart --force` */
 	force: boolean;
+	/** `worktree merge --into <branch>` */
+	into: string;
 	/** `protect --off`: clear the flag instead of setting it. */
 	off: boolean;
 	/** `restart --when-idle` */
@@ -223,6 +225,7 @@ function parseArgs(argv: string[], serve = false): Options {
 				follow: false,
 				lines: 200,
 				force: false,
+				into: "",
 				off: false,
 				whenIdle: false,
 				timeoutS: 300,
@@ -317,6 +320,9 @@ function parseArgs(argv: string[], serve = false): Options {
 				break;
 			case "--force":
 				options.force = true;
+				break;
+			case "--into":
+				options.into = next();
 				break;
 			case "--off":
 				options.off = true;
@@ -505,8 +511,8 @@ Commands:
                       PIXIP_SESSION_ID, so an agent can protect its own session.
                       The flag is stored in the session index and survives
                       restarts and archive/restore; manual archive still works
-  worktree <list|remove|prune>
-                      inspect or remove git worktrees (see 'pixip worktree --help')
+  worktree <list|remove|merge|prune>
+                      inspect, merge or remove git worktrees (see 'pixip worktree --help')
   inbox <send|list|read|archive|delete>
                       durable messages from agents, readable in the dashboard
                       (see 'pixip inbox --help')
@@ -591,6 +597,11 @@ Commands:
                       remove one exact worktree root. --force discards
                       uncommitted changes; referenced and external trees are
                       always refused (exit 2)
+  merge <path> [--into <branch>] [--json]
+                      merge one exact worktree root back into the main repo's
+                      checked-out branch (or --into, which must already be
+                      checked out there). Both trees must be clean; conflicts
+                      abort and restore the target tree (exit 2)
   prune [<path>]      run git worktree prune for the repository containing
                       <path> (default: cwd)
 
@@ -599,6 +610,7 @@ Options:
                       when no daemon is running (default ./tmp/dev)
   --json              machine-readable output
   --force             allow removing a dirty worktree
+  --into <branch>     target branch for merge (default: main checked-out branch)
 `;
 	process.stdout.write(usage);
 }
@@ -1742,6 +1754,69 @@ async function cmdWorktreeRemove(options: Options): Promise<void> {
 	}
 }
 
+async function mergeViaDaemon(url: string, request: MergeWorktreeRequest): Promise<WorktreeMergeResult> {
+	const response = await fetch(new URL("api/worktrees/merge", url), {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(request),
+		signal: AbortSignal.timeout(30_000),
+	});
+	const text = await response.text();
+	let body: Record<string, unknown> = {};
+	try {
+		body = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+	} catch {
+		body = {};
+	}
+	if (response.ok && body["merged"] === true) return body as unknown as WorktreeMergeResult;
+	if (response.status === 409 && body["merged"] === false) return body as unknown as WorktreeMergeResult;
+	const error = body["error"];
+	throw new Error(typeof error === "string" ? error : `merge failed (${response.status})`);
+}
+
+function reportMerge(result: WorktreeMergeResult, options: Options): void {
+	if (result.merged) {
+		if (options.json) {
+			process.stdout.write(`${JSON.stringify(result)}\n`);
+		} else if (result.status === "already-merged") {
+			process.stdout.write(`already merged ${result.worktree.branch} into ${result.target} (${result.commit})\n`);
+		} else {
+			process.stdout.write(
+				`merged ${result.worktree.branch} into ${result.target} (${result.fastForward ? "fast-forward" : "merge commit"}) ${result.commit}\n`,
+			);
+		}
+		return;
+	}
+	if (options.json) {
+		process.stdout.write(`${JSON.stringify(result)}\n`);
+	} else {
+		process.stderr.write(`refusing to merge ${result.worktree.path}: ${result.message}\n`);
+	}
+	process.exitCode = 2;
+}
+
+async function cmdWorktreeMerge(options: Options): Promise<void> {
+	if (options.positionals.length !== 1) {
+		throw new Error("usage: pixip worktree merge <path> [--into <branch>] [--json]");
+	}
+	const path = resolve(options.positionals[0] as string);
+	const into = options.into.trim();
+	const request: MergeWorktreeRequest = { path, ...(into ? { into } : {}) };
+	const daemon = await runningDaemon(options.dataDir);
+	if (daemon) {
+		const result = await mergeViaDaemon(daemon.url, request);
+		reportMerge(result, options);
+		return;
+	}
+	const hub = await offlineHub(options);
+	try {
+		const result = await hub.mergeWorktree(request);
+		reportMerge(result, options);
+	} finally {
+		await hub.shutdown();
+	}
+}
+
 async function cmdWorktreePrune(options: Options): Promise<void> {
 	if (options.positionals.length > 1) {
 		throw new Error("usage: pixip worktree prune [<repo-or-path>] [--json]");
@@ -1764,6 +1839,8 @@ async function cmdWorktree(action: string, options: Options): Promise<void> {
 			return await cmdWorktreeList(options);
 		case "remove":
 			return await cmdWorktreeRemove(options);
+		case "merge":
+			return await cmdWorktreeMerge(options);
 		case "prune":
 			return await cmdWorktreePrune(options);
 		default:

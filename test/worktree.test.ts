@@ -11,6 +11,7 @@ import {
 	dirtyWorktree,
 	isWorktreeMerged,
 	listWorktrees,
+	mergeWorktree,
 	pruneWorktrees,
 	removeWorktree,
 	worktreeBranch,
@@ -118,5 +119,146 @@ describe("worktree helpers", () => {
 		await assert.rejects(createWorktree(plain, { branch: "nope" }), /not a git repository/);
 		const expected = join(dirname(plain), "pixip_worktrees", basename(plain), "nope");
 		assert.equal(await exists(expected), false);
+	});
+});
+
+describe("worktree merge", () => {
+	it("fast-forwards a clean worktree branch into the main checkout", async () => {
+		const { repo } = await initRepo();
+		const created = await createWorktree(repo, { branch: "merge-clean" });
+		await writeFile(join(created.path, "work.txt"), "new\n");
+		await git(created.path, "add", "work.txt");
+		await git(created.path, "commit", "-m", "worktree commit");
+		const sourceHead = await git(created.path, "rev-parse", "HEAD");
+
+		const result = await mergeWorktree(created.path);
+		assert.equal(result.merged, true);
+		if (result.merged) {
+			assert.equal(result.status, "merged");
+			assert.equal(result.target, "main");
+			assert.equal(result.commit, sourceHead);
+			assert.equal(result.fastForward, true);
+			assert.equal(result.worktree.path, created.path);
+		}
+		assert.equal(await git(repo, "rev-parse", "HEAD"), sourceHead);
+		assert.equal(await git(repo, "show", "HEAD:work.txt"), "new");
+		assert.equal(await exists(created.path), true);
+	});
+
+	it("reports an already-merged branch as a no-op", async () => {
+		const { repo } = await initRepo();
+		const created = await createWorktree(repo, { branch: "merge-noop" });
+		const before = await git(repo, "rev-parse", "HEAD");
+		const result = await mergeWorktree(created.path);
+		assert.equal(result.merged, true);
+		if (result.merged) {
+			assert.equal(result.status, "already-merged");
+			assert.equal(result.target, "main");
+			assert.equal(result.commit, before);
+			assert.equal(result.fastForward, false);
+		}
+		assert.equal(await git(repo, "rev-parse", "HEAD"), before);
+	});
+
+	it("creates a merge commit when the main branch has diverged", async () => {
+		const { repo } = await initRepo();
+		const created = await createWorktree(repo, { branch: "merge-diverge" });
+		await writeFile(join(created.path, "work.txt"), "work\n");
+		await git(created.path, "add", "work.txt");
+		await git(created.path, "commit", "-m", "worktree commit");
+		await writeFile(join(repo, "main.txt"), "main\n");
+		await git(repo, "add", "main.txt");
+		await git(repo, "commit", "-m", "main commit");
+
+		const result = await mergeWorktree(created.path);
+		assert.equal(result.merged, true);
+		if (result.merged) {
+			assert.equal(result.status, "merged");
+			assert.equal(result.fastForward, false);
+		}
+		assert.equal(await git(repo, "show", "HEAD:work.txt"), "work");
+		assert.equal(await git(repo, "show", "HEAD:main.txt"), "main");
+		const parents = (await git(repo, "rev-list", "--parents", "-n", "1", "HEAD")).split(" ");
+		assert.equal(parents.length, 3);
+	});
+
+	it("refuses dirty source and target trees without touching git", async () => {
+		const { repo } = await initRepo();
+		const created = await createWorktree(repo, { branch: "merge-dirty" });
+		await writeFile(join(created.path, "work.txt"), "work\n");
+		await git(created.path, "add", "work.txt");
+		await git(created.path, "commit", "-m", "worktree commit");
+		const before = await git(repo, "rev-parse", "HEAD");
+
+		await writeFile(join(created.path, "untracked.txt"), "x\n");
+		const dirtySource = await mergeWorktree(created.path);
+		assert.equal(dirtySource.merged, false);
+		if (!dirtySource.merged) {
+			assert.equal(dirtySource.reason, "dirty");
+			assert.equal(dirtySource.tree, "source");
+			assert.equal(dirtySource.changedFiles, 1);
+		}
+		assert.equal(await git(repo, "rev-parse", "HEAD"), before);
+		await rm(join(created.path, "untracked.txt"));
+
+		await writeFile(join(repo, "dirty.txt"), "x\n");
+		const dirtyTarget = await mergeWorktree(created.path);
+		assert.equal(dirtyTarget.merged, false);
+		if (!dirtyTarget.merged) {
+			assert.equal(dirtyTarget.reason, "dirty");
+			assert.equal(dirtyTarget.tree, "target");
+			assert.equal(dirtyTarget.changedFiles, 1);
+		}
+		assert.equal(await git(repo, "rev-parse", "HEAD"), before);
+	});
+
+	it("aborts a conflicting merge and restores the target tree clean", async () => {
+		const { repo } = await initRepo();
+		const created = await createWorktree(repo, { branch: "merge-conflict" });
+		await writeFile(join(created.path, "file.txt"), "worktree\n");
+		await git(created.path, "add", "file.txt");
+		await git(created.path, "commit", "-m", "worktree conflict");
+		await writeFile(join(repo, "file.txt"), "main\n");
+		await git(repo, "add", "file.txt");
+		await git(repo, "commit", "-m", "main conflict");
+		const targetHead = await git(repo, "rev-parse", "HEAD");
+		const sourceHead = await git(created.path, "rev-parse", "HEAD");
+
+		const result = await mergeWorktree(created.path);
+		assert.equal(result.merged, false);
+		if (!result.merged) {
+			assert.equal(result.reason, "conflict");
+			assert.deepEqual(result.conflicts, ["file.txt"]);
+			assert.match(result.message, /file\.txt/);
+		}
+		assert.equal(await git(repo, "rev-parse", "HEAD"), targetHead);
+		assert.equal(await git(repo, "status", "--porcelain"), "");
+		await assert.rejects(git(repo, "rev-parse", "--verify", "MERGE_HEAD"));
+		assert.equal(await git(created.path, "rev-parse", "HEAD"), sourceHead);
+		assert.equal(await git(created.path, "status", "--porcelain"), "");
+		assert.equal(await exists(created.path), true);
+	});
+
+	it("refuses external trees, detached HEAD and a mismatched --into", async () => {
+		const { root, repo } = await initRepo();
+		const external = join(root, "external-tree");
+		await git(repo, "worktree", "add", "-b", "external-branch", external, "HEAD");
+		const externalResult = await mergeWorktree(external);
+		assert.equal(externalResult.merged, false);
+		if (!externalResult.merged) assert.equal(externalResult.reason, "external");
+		assert.equal(await exists(external), true);
+
+		const created = await createWorktree(repo, { branch: "merge-targets" });
+		const mismatch = await mergeWorktree(created.path, { into: "other" });
+		assert.equal(mismatch.merged, false);
+		if (!mismatch.merged) assert.equal(mismatch.reason, "target-not-checked-out");
+
+		const before = await git(repo, "rev-parse", "HEAD");
+		await git(repo, "checkout", "--detach");
+		const detached = await mergeWorktree(created.path);
+		assert.equal(detached.merged, false);
+		if (!detached.merged) assert.equal(detached.reason, "detached");
+		assert.equal(await git(repo, "rev-parse", "HEAD"), before);
+		await git(repo, "checkout", "main");
 	});
 });

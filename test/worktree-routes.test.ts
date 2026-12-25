@@ -7,6 +7,7 @@ import { after, describe, it } from "node:test";
 
 import { startServer, type RunningServer } from "../src/server.ts";
 import { cleanupRoots, exists, fixtureRoot, hubFor, tempRoot } from "./helpers/harness.ts";
+import { worktreePath } from "../src/worktree.ts";
 
 const run = promisify(execFile);
 
@@ -134,6 +135,79 @@ describe("worktree REST routes", () => {
 			assert.equal(refused.status, 409);
 			assert.equal(((await refused.json()) as { reason: string }).reason, "external");
 			assert.equal(await exists(external), true);
+		} finally {
+			await server.close();
+			await hub.shutdown();
+		}
+	});
+});
+
+describe("worktree merge REST route", () => {
+	it("merges a clean tree, reports already-merged, and maps validation and refusals", async () => {
+		const { root, repo } = await initRepo();
+		const { hub, server } = await boot();
+		const postMerge = (body: Record<string, unknown>, headers: Record<string, string> = {}) =>
+			fetch(new URL("api/worktrees/merge", server.url), {
+				method: "POST",
+				headers: { "content-type": "application/json", ...headers },
+				body: JSON.stringify(body),
+			});
+		try {
+			const session = await hub.create(repo, "merge-route", { branch: "route-merge" });
+			const worktree = session.worktree?.path ?? session.cwd;
+			await writeFile(join(worktree, "work.txt"), "new\n");
+			await git(worktree, "add", "work.txt");
+			await git(worktree, "commit", "-m", "worktree commit");
+			const sourceHead = await git(worktree, "rev-parse", "HEAD");
+
+			const missing = await postMerge({});
+			assert.equal(missing.status, 400);
+			assert.match(((await missing.json()) as { error: string }).error, /path is required/);
+			const badInto = await postMerge({ path: worktree, into: "" });
+			assert.equal(badInto.status, 400);
+			const crossSite = await postMerge({ path: worktree }, { origin: "http://evil.invalid" });
+			assert.equal(crossSite.status, 403);
+
+			const merged = await postMerge({ path: worktree });
+			assert.equal(merged.status, 200);
+			const body = (await merged.json()) as {
+				merged: boolean;
+				status: string;
+				target: string;
+				commit: string;
+				fastForward: boolean;
+				worktree: { path: string };
+			};
+			assert.equal(body.merged, true);
+			assert.equal(body.status, "merged");
+			assert.equal(body.target, "main");
+			assert.equal(body.commit, sourceHead);
+			assert.equal(body.fastForward, true);
+			assert.equal(body.worktree.path, worktree);
+			assert.equal(await git(repo, "show", "HEAD:work.txt"), "new");
+			assert.equal(await exists(worktree), true);
+
+			const again = await postMerge({ path: worktree });
+			assert.equal(again.status, 200);
+			assert.equal(((await again.json()) as { status: string }).status, "already-merged");
+
+			const dirtyPath = worktreePath(repo, "route-dirty");
+			await git(repo, "worktree", "add", "-b", "pixip/route-dirty", dirtyPath, "HEAD");
+			await writeFile(join(dirtyPath, "untracked.txt"), "x\n");
+			const dirty = await postMerge({ path: dirtyPath });
+			assert.equal(dirty.status, 409);
+			const dirtyBody = (await dirty.json()) as { merged: boolean; reason: string; error: string };
+			assert.equal(dirtyBody.merged, false);
+			assert.equal(dirtyBody.reason, "dirty");
+			assert.match(dirtyBody.error, /uncommitted changes/);
+
+			const external = join(root, "external-route-tree");
+			await git(repo, "worktree", "add", "-b", "external-route-branch", external, "HEAD");
+			const refused = await postMerge({ path: external });
+			assert.equal(refused.status, 409);
+			const refusedBody = (await refused.json()) as { reason: string; error: string };
+			assert.equal(refusedBody.reason, "external");
+			assert.match(refusedBody.error, /external worktree/);
 		} finally {
 			await server.close();
 			await hub.shutdown();

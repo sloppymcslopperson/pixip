@@ -34,6 +34,35 @@ export interface WorktreeEntry {
 	pixipActive: boolean;
 }
 
+export type MergeRefusalReason = "external" | "dirty" | "detached" | "target-not-checked-out" | "unborn" | "conflict";
+
+export interface WorktreeMergeSuccess {
+	merged: true;
+	status: "merged" | "already-merged";
+	worktree: WorktreeEntry;
+	target: string;
+	commit: string;
+	fastForward: boolean;
+}
+
+export interface WorktreeMergeRefusal {
+	merged: false;
+	reason: MergeRefusalReason;
+	message: string;
+	worktree: WorktreeEntry;
+	target?: string;
+	tree?: "source" | "target";
+	changedFiles?: number;
+	conflicts?: string[];
+}
+
+export type WorktreeMergeResult = WorktreeMergeSuccess | WorktreeMergeRefusal;
+
+export interface MergeWorktreeOptions {
+	/** Target branch in the main repo; defaults to its checked-out branch. */
+	into?: string;
+}
+
 interface Repository {
 	root: string;
 	topLevel: string;
@@ -247,6 +276,173 @@ export async function isWorktreeMerged(path: string, into = "HEAD"): Promise<boo
 	const target = (await git(repo.root, ["rev-parse", into])).stdout.trim();
 	const result = await git(path, ["merge-base", "--is-ancestor", "HEAD", target], [1]);
 	return result.status === 0;
+}
+
+async function revParseMaybe(cwd: string, ref: string): Promise<string | undefined> {
+	const result = await git(cwd, ["rev-parse", "--verify", "--quiet", ref], [1, 128]);
+	const sha = result.stdout.trim();
+	return result.status === 0 && sha ? sha : undefined;
+}
+
+async function abortMergeIfAny(cwd: string): Promise<void> {
+	if (!(await revParseMaybe(cwd, "MERGE_HEAD"))) return;
+	try {
+		await git(cwd, ["merge", "--abort"]);
+	} catch {
+		await git(cwd, ["reset", "--merge"]).catch(() => {});
+	}
+}
+
+/**
+ * Merge a linked worktree branch into the main repository's checked-out branch.
+ * Refuses external trees, detached heads, mismatched `--into`, unborn branches,
+ * and dirty trees before touching git. A fast-forward is used when possible,
+ * otherwise a merge commit with git's default message. A conflict aborts the
+ * merge and restores the target tree clean.
+ */
+export async function mergeWorktree(path: string, options: MergeWorktreeOptions = {}): Promise<WorktreeMergeResult> {
+	const sourcePath = resolve(path);
+	const repo = await repository(sourcePath);
+	const entries = await listWorktrees(repo.root);
+	const realSource = await realCwd(sourcePath);
+	let source = entries.find((entry) => resolve(entry.path) === sourcePath);
+	if (!source) {
+		for (const entry of entries) {
+			if ((await realCwd(entry.path)) === realSource) {
+				source = entry;
+				break;
+			}
+		}
+	}
+	if (!source) throw new Error(`unknown worktree ${path}`);
+	const main = entries.find((entry) => entry.path === repo.root);
+	if (!main) throw new Error(`not a git repository: ${path}`);
+	const target = main.detached ? undefined : main.branch;
+
+	if (source.path === repo.root || !source.pixipActive) {
+		return {
+			merged: false,
+			reason: "external",
+			message: "external worktree; pixip will not merge it",
+			worktree: source,
+			...(target ? { target } : {}),
+		};
+	}
+	if (main.detached || !target) {
+		return {
+			merged: false,
+			reason: "detached",
+			message: "main worktree is in detached HEAD; check out the target branch first",
+			worktree: source,
+			...(options.into ? { target: options.into } : {}),
+		};
+	}
+	if (options.into !== undefined && options.into !== target) {
+		return {
+			merged: false,
+			reason: "target-not-checked-out",
+			message: `branch ${options.into} is not checked out in the main worktree (currently ${target})`,
+			worktree: source,
+			target: options.into,
+		};
+	}
+
+	const sourceHead = await revParseMaybe(source.path, "HEAD");
+	if (!sourceHead) {
+		return {
+			merged: false,
+			reason: "unborn",
+			message: "source worktree has no commits (unborn HEAD)",
+			worktree: source,
+			target,
+			tree: "source",
+		};
+	}
+	const targetHead = await revParseMaybe(repo.root, "HEAD");
+	if (!targetHead) {
+		return {
+			merged: false,
+			reason: "unborn",
+			message: `target branch ${target} has no commits (unborn HEAD)`,
+			worktree: source,
+			target,
+			tree: "target",
+		};
+	}
+
+	const targetDirty = await dirtyWorktree(repo.root);
+	if (targetDirty.dirty) {
+		return {
+			merged: false,
+			reason: "dirty",
+			message: `target worktree has uncommitted changes (${targetDirty.changedFiles} changed file(s))`,
+			worktree: source,
+			target,
+			tree: "target",
+			changedFiles: targetDirty.changedFiles,
+		};
+	}
+	const sourceDirty = await dirtyWorktree(source.path);
+	if (sourceDirty.dirty) {
+		return {
+			merged: false,
+			reason: "dirty",
+			message: `source worktree has uncommitted changes (${sourceDirty.changedFiles} changed file(s))`,
+			worktree: source,
+			target,
+			tree: "source",
+			changedFiles: sourceDirty.changedFiles,
+		};
+	}
+
+	const merged = await git(source.path, ["merge-base", "--is-ancestor", sourceHead, targetHead], [1]);
+	if (merged.status === 0) {
+		return {
+			merged: true,
+			status: "already-merged",
+			worktree: source,
+			target,
+			commit: targetHead,
+			fastForward: false,
+		};
+	}
+	const fastForward =
+		(await git(source.path, ["merge-base", "--is-ancestor", targetHead, sourceHead], [1])).status === 0;
+	const mergeRef = source.detached ? sourceHead : source.branch;
+	let result: GitOutput;
+	try {
+		result = await git(repo.root, ["merge", "--ff", "--no-edit", mergeRef], [1]);
+	} catch (error) {
+		await abortMergeIfAny(repo.root);
+		throw error;
+	}
+	if (result.status !== 0) {
+		const conflicts = (await git(repo.root, ["diff", "--name-only", "--diff-filter=U"], [1])).stdout
+			.split("\n")
+			.filter(Boolean);
+		await abortMergeIfAny(repo.root);
+		return {
+			merged: false,
+			reason: "conflict",
+			message:
+				conflicts.length > 0
+					? `merge conflict in ${conflicts.join(", ")}; aborted and restored the target worktree`
+					: "merge failed and was aborted; target worktree restored",
+			worktree: source,
+			target,
+			tree: "target",
+			conflicts,
+		};
+	}
+	const commit = (await git(repo.root, ["rev-parse", "HEAD"])).stdout.trim();
+	return {
+		merged: true,
+		status: "merged",
+		worktree: source,
+		target,
+		commit,
+		fastForward,
+	};
 }
 
 export async function removeWorktree(path: string, options: { force?: boolean; repo?: string } = {}): Promise<void> {
