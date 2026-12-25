@@ -21,6 +21,7 @@ import {
 	truncateEntries,
 	isPendingKey,
 	coverageKeys,
+	hasVisibleTranscriptEntries,
 } from "./jsonl.ts";
 import { resolveSessionPolicy, type CommandLayer } from "./commands.ts";
 import type { ReloadBlocker, ReloadChildResult } from "./reload.ts";
@@ -164,15 +165,25 @@ interface DiskWindow {
  */
 async function readDiskWindow(path: string, limit: number, maxBytes: number): Promise<DiskWindow> {
 	try {
-		const tail = await readFromEnd(path, maxBytes);
-		const parsed = transcriptEntries(parseEntries(tail.text, { dropFirst: tail.offset > 0 }));
-		const windowed = parsed.slice(-limit);
-		const leaf = windowed.at(-1) as { id?: unknown } | undefined;
-		return {
-			entries: truncateEntries(windowed, ENTRY_TEXT_LIMIT),
-			leafId: typeof leaf?.id === "string" ? leaf.id : null,
-			more: tail.offset > 0 || parsed.length > windowed.length,
-		};
+		const ceiling = Math.max(maxBytes, EARLIER_BYTES_CAP);
+		let budget = Math.max(1, maxBytes);
+		for (;;) {
+			const read = Math.min(budget, ceiling);
+			const tail = await readFromEnd(path, read);
+			const parsed = transcriptEntries(parseEntries(tail.text, { dropFirst: tail.offset > 0 }));
+			const windowed = parsed.slice(-limit);
+			const done =
+				tail.offset === 0 || read >= ceiling || (windowed.length >= limit && hasVisibleTranscriptEntries(windowed));
+			if (done) {
+				const leaf = windowed.at(-1) as { id?: unknown } | undefined;
+				return {
+					entries: truncateEntries(windowed, ENTRY_TEXT_LIMIT),
+					leafId: typeof leaf?.id === "string" ? leaf.id : null,
+					more: tail.offset > 0 || parsed.length > windowed.length,
+				};
+			}
+			budget *= 4;
+		}
 	} catch {
 		// Missing or unreadable file: an empty window is the honest paint.
 		return { entries: [], leafId: null, more: false };

@@ -174,6 +174,92 @@ export function summarizeArgs(name, args) {
 	return text.replace(/\s+/g, " ").slice(0, 96);
 }
 
+const YAML_RESERVED =
+	/^(?:true|false|null|~|yes|no|on|off|y|n|[-+]?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?|0x[0-9a-fA-F]+|0o[0-7]+|[-+]?\.(?:inf|infinity)|\.(?:nan))$/i;
+
+function yamlPlainSafe(text) {
+	if (!text || /^\s|\s$/.test(text) || /[\x00-\x1f\x7f]/.test(text)) return false;
+	if (/^[-?:,\][{}#&*!|>'"%@`]/.test(text)) return false;
+	if (/: |\s#|:$/.test(text) || /[,\][{}]/.test(text)) return false;
+	return !YAML_RESERVED.test(text);
+}
+
+function yamlScalar(value) {
+	if (value === null || value === undefined) return "null";
+	if (typeof value === "string") return yamlPlainSafe(value) ? value : JSON.stringify(value);
+	if (typeof value === "number") return JSON.stringify(value);
+	if (typeof value === "boolean") return value ? "true" : "false";
+	if (typeof value === "bigint") return String(value);
+	try {
+		return JSON.stringify(value) ?? String(value);
+	} catch {
+		return String(value);
+	}
+}
+
+function isYamlMapping(value) {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function hasYamlChildren(value) {
+	if (Array.isArray(value)) return value.length > 0;
+	if (!isYamlMapping(value)) return false;
+	return Object.values(value).some((child) => child !== undefined);
+}
+
+function yamlLines(value, indent) {
+	const pad = " ".repeat(indent);
+	if (Array.isArray(value)) {
+		if (value.length === 0) return [`${pad}[]`];
+		const lines = [];
+		for (const item of value) {
+			if (hasYamlChildren(item)) {
+				const child = yamlLines(item, indent + 2);
+				lines.push(`${pad}- ${child[0].slice(indent + 2)}`);
+				lines.push(...child.slice(1));
+			} else {
+				lines.push(`${pad}- ${yamlScalar(item)}`);
+			}
+		}
+		return lines;
+	}
+	if (isYamlMapping(value)) {
+		const entries = Object.entries(value).filter(([, child]) => child !== undefined);
+		if (entries.length === 0) return [`${pad}{}`];
+		const lines = [];
+		for (const [key, child] of entries) {
+			const keyText = yamlPlainSafe(key) ? key : JSON.stringify(key);
+			if (hasYamlChildren(child)) {
+				lines.push(`${pad}${keyText}:`);
+				lines.push(...yamlLines(child, indent + 2));
+			} else {
+				lines.push(`${pad}${keyText}: ${yamlScalar(child)}`);
+			}
+		}
+		return lines;
+	}
+	return [`${pad}${yamlScalar(value)}`];
+}
+
+/**
+ * Complete tool-call arguments for a card body. Bash keeps its command raw so
+ * newlines and whitespace survive; every other tool renders YAML. An
+ * unknown/null argument bag has no call text to show.
+ */
+export function toolCallText(name, args) {
+	if (args === null || args === undefined) return "";
+	const tool = typeof name === "string" ? name.toLowerCase() : "";
+	if (tool === "bash" && args && typeof args === "object" && typeof args.command === "string") {
+		return args.command;
+	}
+	if (typeof args === "string") return args;
+	try {
+		return yamlLines(args, 0).join("\n");
+	} catch {
+		return String(args);
+	}
+}
+
 export function textOf(content) {
 	if (typeof content === "string") return content;
 	if (!Array.isArray(content)) return "";
@@ -583,8 +669,16 @@ export function toolBlock(name, summary, output, extraClass, durationMs, callId,
 			: "";
 		return `<section class="tool image-card${extraClass ?? ""}" ${attrs}><div class="tool-head">${head}${timing}</div><div class="msg-images tool-images">${thumb}</div>${text}</section>`;
 	}
-	const empty = output ? "" : " empty";
+	const callText = toolCallText(name, options.args);
+	const empty = output || callText ? "" : " empty";
 	const openAttr = options.open === true ? " open" : "";
+	if (options.sections === true) {
+		const callSection = callText
+			? `<section class="tool-section"><div class="tool-section-label">call</div><pre class="tool-in">${escapeHtml(callText)}</pre></section>`
+			: "";
+		const outputSection = `<section class="tool-section"><div class="tool-section-label">output</div><pre class="tool-out">${output}</pre></section>`;
+		return `<details class="tool${extraClass ?? ""}${empty}" ${attrs}${openAttr}><summary>${head}${timing}</summary><div class="tool-body">${callSection}${outputSection}</div></details>`;
+	}
 	return `<details class="tool${extraClass ?? ""}${empty}" ${attrs}${openAttr}><summary>${head}${timing}</summary><pre class="tool-out">${output}</pre></details>`;
 }
 
@@ -601,19 +695,19 @@ export function relativeTime(ms) {
 
 /** Human-readable summary shape for the single-button activity affordance. */
 export function activitySummaryText(items, options = {}) {
-	const parts = [];
 	const counts = { thinking: 0, tool: 0, bash: 0 };
 	for (const item of Array.isArray(items) ? items : []) {
 		if (item?.kind in counts) counts[item.kind] += 1;
 	}
-	if (counts.thinking > 0) parts.push("thinking");
-	if (counts.tool > 0) parts.push(counts.tool === 1 ? "1 tool" : `${counts.tool} tools`);
-	if (counts.bash > 0) parts.push(counts.bash === 1 ? "bash" : `${counts.bash} bash`);
 	const live = options.live === true || options.working === true;
 	if (live) {
+		const parts = [];
+		if (counts.tool > 0) parts.push(counts.tool === 1 ? "made 1 tool call" : `made ${counts.tool} tool calls`);
+		if (counts.bash > 0) parts.push(counts.bash === 1 ? "bash" : `${counts.bash} bash`);
 		return parts.length > 0 ? `agent is working · ${parts.join(" · ")}` : "agent is working";
 	}
-	return parts.join(" · ");
+	if (counts.tool > 0) return counts.tool === 1 ? "made with 1 tool call" : `made with ${counts.tool} tool calls`;
+	return counts.thinking > 0 || counts.bash > 0 ? "activity" : "";
 }
 
 function truncateTitle(text, limit = 120) {
@@ -709,6 +803,24 @@ export function activityRowInnerHtml(ownerKey, items, options = {}) {
 		.join("");
 }
 
+/** Wrench-count affordance for one owner (tool calls, not thinking/bash). */
+export function activityWrenchButtonHtml(ownerKey, items, options = {}) {
+	const key = escapeHtml(ownerKey ?? "");
+	const count = (Array.isArray(items) ? items : []).filter((item) => item?.kind === "tool").length;
+	const label = count === 1 ? "1 tool call" : `${count} tool calls`;
+	const selected = options.selected === true;
+	const classes = ["activity-wrench"];
+	if (selected) classes.push("selected");
+	return `<button type="button" class="${classes.join(" ")}" data-activity-owner="${key}" aria-label="Activity: ${escapeHtml(label)}" title="${escapeHtml(label)}" aria-pressed="${selected}">🔧 ${count}</button>`;
+}
+
+/** Standalone trailing-activity wrench when no visible message owns the activity. */
+export function activityTrailingHtml(ownerKey, items, options = {}) {
+	const button = activityWrenchButtonHtml(ownerKey, items, options);
+	if (!button) return "";
+	return `<div class="activity-trailing" data-activity-owner="${escapeHtml(ownerKey ?? "")}">${button}</div>`;
+}
+
 /** Full activity row wrapper with stable owner/anchor attributes. */
 export function activityRowHtml(ownerKey, items, options = {}) {
 	const inner = activityRowInnerHtml(ownerKey, items, options);
@@ -760,7 +872,7 @@ export function activityItemHtml(item, options = {}) {
 			item.error === true ? " error" : "",
 			typeof item.durationMs === "number" ? item.durationMs : null,
 			item.callId ?? "",
-			{ open, running },
+			{ open, running, args: item.arguments, sections: true },
 		);
 		return `<div class="activity-entry tool-entry${running ? " running" : ""}" data-activity-item="${itemId}">${card}${loadFull}</div>`;
 	}

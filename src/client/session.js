@@ -1,4 +1,5 @@
 // Client session module; shared state lives in kernel/state.js.
+import { resetLiveActivity } from "./activityView.js";
 import { createAddonUi } from "./addonUi.js";
 import { createDisplayState } from "./displayState.js";
 import { resetDisplaySurface, restoreDisplaySurface } from "./displaySurface.js";
@@ -60,6 +61,7 @@ export function showPendingSession() {
 	state.tools.clear();
 	state.streaming = null;
 	state.liveThought = null;
+	resetLiveActivity();
 	clearPendingInputs();
 	deps.clearPendingAttachment();
 	deps.resetSearch();
@@ -139,6 +141,7 @@ export function openSession(id) {
 	state.tools.clear();
 	state.streaming = null;
 	state.liveThought = null;
+	resetLiveActivity();
 	clearPendingInputs();
 	deps.clearPendingAttachment();
 	deps.resetSearch();

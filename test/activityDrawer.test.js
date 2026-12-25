@@ -151,6 +151,35 @@ describe("activity drawer entries", () => {
 		assert.match(bash, /all green/);
 	});
 
+	it("renders the complete call arguments from a drawer item", () => {
+		const command = `echo "${"y".repeat(120)}"\nsecond line`;
+		const bash = activityItemHtml(
+			{
+				id: "tool:c1",
+				kind: "tool",
+				callId: "c1",
+				name: "bash",
+				summary: "echo",
+				arguments: { command },
+				output: "done",
+			},
+			{ open: true },
+		);
+		assert.match(bash, /class="tool-section-label">call</);
+		assert.match(bash, /class="tool-section-label">output</);
+		assert.ok(bash.includes("y".repeat(120)));
+		assert.ok(bash.includes("\nsecond line"));
+		const read = activityItemHtml({
+			id: "tool:c2",
+			kind: "tool",
+			callId: "c2",
+			name: "read",
+			arguments: { path: "/tmp/a.js", limit: 5 },
+			output: "ok",
+		});
+		assert.ok(read.includes("path: /tmp/a.js\nlimit: 5"));
+	});
+
 	it("adds load full for truncated thinking/tool/bash entries using their entry ids", () => {
 		const thinking = activityItemHtml({
 			id: "thinking:e1:0",

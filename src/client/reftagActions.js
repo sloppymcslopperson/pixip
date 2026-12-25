@@ -143,8 +143,45 @@ function actionsElement(block, tag) {
 	return actions;
 }
 
+function bylineHost(block) {
+	if (!block || block.tagName === "DETAILS") return null;
+	if (block.querySelector(":scope > .tool-head")) return block.querySelector(":scope > .tool-head");
+	if (block.querySelector(":scope > .who, :scope > .block-head")) return block;
+	const inner = block.querySelector(":scope > .block");
+	return inner?.querySelector(":scope > .who, :scope > .block-head") ? inner : null;
+}
+
+function ensureBlockHead(host) {
+	if (!host) return null;
+	const existing = host.querySelector(":scope > .block-head");
+	if (existing) return existing;
+	const who = host.querySelector(":scope > .who");
+	if (!who) return null;
+	const head = document.createElement("div");
+	head.className = "block-head";
+	who.replaceWith(head);
+	head.append(who);
+	return head;
+}
+
 function actionsHost(block) {
-	return block?.tagName === "DETAILS" ? block.querySelector(":scope > summary") : block;
+	if (block?.tagName === "DETAILS") return block.querySelector(":scope > summary");
+	const byline = bylineHost(block);
+	if (byline?.classList.contains("tool-head")) return byline;
+	return ensureBlockHead(byline) ?? block;
+}
+
+/** The block's action button row, created inline with the byline when possible. */
+export function ensureBlockActions(block) {
+	const host = actionsHost(block);
+	if (!host) return null;
+	let actions = host.querySelector(":scope > .reftag-actions");
+	if (!actions) {
+		actions = document.createElement("div");
+		actions.className = "reftag-actions";
+		host.append(actions);
+	}
+	return actions;
 }
 
 /** Attach (or refresh) the corner actions on one block. */
@@ -215,7 +252,7 @@ export async function decorateUserRefs(root = ui.log) {
 export function blockText(block) {
 	if (!block) return "";
 	const clone = block.cloneNode(true);
-	clone.querySelectorAll(".reftag-actions, .who, .load-full").forEach((node) => node.remove());
+	clone.querySelectorAll(".reftag-actions, .block-head, .who, .load-full").forEach((node) => node.remove());
 	// A chipped ref is display-only; the excerpt is about what was sent, so put
 	// the raw tag back before reading the text.
 	for (const chip of clone.querySelectorAll(".reftag-inline[data-reftag]")) {

@@ -24,6 +24,7 @@ import {
 	LIVE_THINKING_SELECTOR,
 	summarizeArgs,
 	textOf,
+	toolCallText,
 	thinkingBoxHtml,
 	thinkingStatus,
 	toolBlock,
@@ -60,6 +61,46 @@ describe("rendering", () => {
 		assert.equal(summarizeArgs("bash", { command: "ls   -la\n  /tmp" }), "ls -la /tmp");
 		assert.equal(summarizeArgs("read", { path: "/a/b" }), "/a/b");
 		assert.equal(summarizeArgs("x", {}), "");
+	});
+
+	it("renders complete call arguments for drawer tool cards", () => {
+		const command = `echo "${"x".repeat(140)}"\necho <done>`;
+		const bash = toolBlock("bash", summarizeArgs("bash", { command }), "ok", "", 12, "c1", {
+			args: { command, timeout: 5000 },
+			sections: true,
+		});
+		assert.match(bash, /class="tool-section"/);
+		assert.match(bash, /class="tool-section-label">call</);
+		assert.match(bash, /class="tool-section-label">output</);
+		assert.match(bash, /class="tool-in">echo &quot;/);
+		assert.ok(bash.includes("x".repeat(140)));
+		assert.ok(bash.includes("\necho &lt;done&gt;"));
+		assert.ok(bash.indexOf("tool-in") < bash.indexOf("tool-out"));
+		// Unknown arguments do not invent a call section.
+		const unknown = toolBlock("read", "", "x", "", null, "c2", { args: null, sections: true });
+		assert.equal(unknown.includes('<div class="tool-section-label">call</div>'), false);
+	});
+
+	it("formats bash commands raw and other arguments as YAML", () => {
+		assert.equal(toolCallText("bash", { command: "a\n  b", timeout: 1 }), "a\n  b");
+		assert.equal(toolCallText("Bash", { command: "ls" }), "ls");
+		assert.equal(toolCallText("bash", { timeout: 1 }), "timeout: 1");
+		assert.equal(toolCallText("read", { path: "/a b", offset: 2 }), "path: /a b\noffset: 2");
+		assert.equal(toolCallText("read", null), "");
+	});
+
+	it("escapes YAML values that would change meaning and nests containers", () => {
+		assert.equal(
+			toolCallText("edit", {
+				path: "/tmp/a.js",
+				edits: [{ oldText: "a: b", newText: "line1\nline2" }],
+				force: true,
+				count: null,
+			}),
+			'path: /tmp/a.js\nedits:\n  - oldText: "a: b"\n    newText: "line1\\nline2"\nforce: true\ncount: null',
+		);
+		assert.equal(toolCallText("x", { flags: ["true", "-n", "plain"] }), 'flags:\n  - "true"\n  - "-n"\n  - plain');
+		assert.equal(toolCallText("x", { empty: {}, list: [] }), "empty: {}\nlist: []");
 	});
 
 	it("joins text content blocks", () => {

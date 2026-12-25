@@ -1,6 +1,6 @@
 # Transcript reading
 
-The transcript is where a pixip session is read: one append-only column of typed blocks that grows while the agent works and stays stable while the reader scrolls back. Main chat keeps prose, errors and deliberate image cards; thinking, tool and bash activity is collapsed behind a per-message affordance that opens one shared drawer north of the composer. A reader can switch between a wrapping icon row and one summary button, follow live activity or pause it, search into elided content, enlarge the text without moving the composer, load older history a window at a time, and jump back to the newest message. This area inventories that surface; composing, ref grammar, extension dialogs and session controls have their own areas.
+The transcript is where a pixip session is read: one append-only column of typed blocks that grows while the agent works and stays stable while the reader scrolls back. Main chat keeps prose, errors and deliberate image cards; thinking, tool and bash activity is collapsed behind a per-message wrench button that opens one shared drawer north of the composer. A reader can switch the live activity row between a wrapping icon row and one summary button, follow live activity or pause it, search into elided content, enlarge the text without moving the composer, load older history a window at a time, and jump back to the newest message. This area inventories that surface; composing, ref grammar, extension dialogs and session controls have their own areas.
 
 ## Contents
 
@@ -23,7 +23,7 @@ The transcript is where a pixip session is read: one append-only column of typed
 
 - As a reader on a phone, I want answers to reflow without sideways scrolling, so I never pan a paragraph or code block.
 - As a reader, I want thinking, tool cards and bash cards out of the main conversation and attached to the message that owns them, so logs do not bury the reply.
-- As a reader, I want an incognito-like choice between compact icon chips and one summary button per message, so I can scan activity without leaving the conversation.
+- As a reader, I want a per-message wrench button with a tool-call count, and a live choice between compact icon chips and one summary button, so I can scan activity without leaving the conversation.
 - As a reader debugging, I want to open the shared drawer on one message's activity, collapse entries, watch the live turn follow, and ask for the full text of a truncated block without loading the whole session.
 - As a reader searching old history, I want a hit on elided thinking, tool or bash content to open the owning message's drawer and highlight the exact entry.
 - As a reader of a long session, I want to load older history a window at a time and jump back to the newest message without losing my place.
@@ -37,7 +37,7 @@ The session screen is a header, the transcript column (`#log`), the shared activ
 
 A **user block** has a blue rail and a `you` label. Its text is literal with newlines preserved, so a pasted stack trace reads as sent; recorded image attachments appear as tappable thumbnails.
 
-An **assistant block** has the accent rail and a `pi` label. Its Markdown — headings, lists, tables, fenced code — renders once per message, never per delta. Fenced code scrolls inside its own box, so the page never scrolls sideways. Thinking and non-visible tool calls are not inline: they belong to the message's activity row.
+An **assistant block** has the accent rail and a `pi` label. Its Markdown — headings, lists, tables, fenced code — renders once per message, never per delta. Fenced code scrolls inside its own box, so the page never scrolls sideways. Thinking and non-visible tool calls are not inline: they belong behind the message's wrench button in the byline's action-button row.
 
 A **visible tool card** exists only for `show_image_to_user`; it stays in main chat with its image strip and folded text output. All other tool cards live in the drawer log, folded by default: name in warning colour, a one-line argument summary, and the duration once it ends. Opening one reveals ANSI-coloured output capped at 60 % of the viewport and scrolling internally; errors tint the name and empty calls are inert.
 
@@ -47,7 +47,7 @@ A **bash card** is the `!`/`!!` sibling and lives in the drawer log: green `$` p
 
 Two things sit in the flow without being history: the **peer notice** banner when another live session shares the directory, and the floating **jump to newest** pill.
 
-<svg viewBox="0 0 360 640" width="100%" style="display:block;width:100%;max-width:360px;height:auto" role="img" aria-label="Wireframe of the session transcript with main-chat prose, a per-message activity row, an open activity drawer above the composer, and a visible show_image_to_user image card">
+<svg viewBox="0 0 360 640" width="100%" style="display:block;width:100%;max-width:360px;height:auto" role="img" aria-label="Wireframe of the session transcript with main-chat prose, a per-message wrench button inline with the byline, an open activity drawer above the composer, and a visible show_image_to_user image card">
   <rect x="8" y="4" width="344" height="632" rx="18" fill="#16141f" stroke="#322b45"/>
   <text x="22" y="26" font-family="ui-monospace, monospace" font-size="10" fill="#9b93b4">‹</text>
   <text x="38" y="26" font-family="ui-monospace, monospace" font-size="10" fill="#e7e3f2">noise reduction</text>
@@ -61,7 +61,7 @@ Two things sit in the flow without being history: the **peer notice** banner whe
   <text x="30" y="124" font-family="ui-monospace, monospace" font-size="10" fill="#e7e3f2">Answers and errors stay in</text>
   <text x="30" y="138" font-family="ui-monospace, monospace" font-size="10" fill="#e7e3f2">main chat.</text>
   <rect x="30" y="148" width="176" height="24" rx="12" fill="#1d1a29" stroke="#322b45"/>
-  <text x="40" y="164" font-family="ui-monospace, monospace" font-size="8.5" fill="#9b93b4">thinking · 2 tools · bash</text>
+  <text x="40" y="164" font-family="ui-monospace, monospace" font-size="8.5" fill="#9b93b4">🔧 2</text>
   <rect x="20" y="190" width="2" height="52" fill="#bb9af7"/>
   <text x="30" y="196" font-family="ui-monospace, monospace" font-size="8" fill="#bb9af7">PI</text>
   <text x="30" y="212" font-family="ui-monospace, monospace" font-size="10" fill="#e7e3f2">Only show_image_to_user</text>
@@ -89,7 +89,7 @@ Two things sit in the flow without being history: the **peer notice** banner whe
   <text x="22" y="620" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">footer stays fixed under the composer</text>
 </svg>
 
-Main chat shows prose and the visible image card; thinking/tool/bash entries live behind the per-message activity row and open in the shared drawer above the composer. The pill and the composer/footer are not transcript history.
+Main chat shows prose and the visible image card; thinking/tool/bash entries live behind the per-message wrench button and open in the shared drawer above the composer. The pill and the composer/footer are not transcript history.
 
 ## Watching a turn arrive
 
@@ -166,7 +166,7 @@ Two statuses shape the screen before any message exists. A new session paints `s
 
 Pi streams reasoning as its own event type, and pixip keeps it out of main chat while making it available from the owning message's activity affordance and drawer.
 
-While the agent works, the temporary activity row at the bottom of `#log` shows the current thinking chip (or `agent is working` in summary mode); clicking it selects the live owner and opens the drawer, where the thought streams with ANSI styling and line breaks through the same collapsible thinking box as a finished thought. In the drawer, tapping the box opens or closes it. On attach the hub sends the current thought as a derived frame and the client restores it collapsed; a same-tab reconnect keeps the reader's open state. Completed thoughts come from the snapshot, and a thought that was never persisted is gone after a reload — it was never part of the session.
+While the agent works, the temporary activity row at the bottom of `#log` shows the current thinking chip (or `agent is working` in summary mode); clicking it selects the live owner and opens the drawer, where the thought streams with ANSI styling and line breaks through the same collapsible thinking box as a finished thought. Reloading a busy chat seeds the snapshot's final trailing activity into that live row (with replayed tool starts deduped by call id), and a same-tab reconnect keeps live drawer selection, expansion and follow state. In the drawer, tapping the box opens or closes it. On attach the hub sends the current thought as a derived frame and the client restores it collapsed; a same-tab reconnect keeps the reader's open state. Completed thoughts come from the snapshot, and a thought that was never persisted is gone after a reload — it was never part of the session.
 
 ## Tool cards and bash output
 
@@ -180,11 +180,11 @@ Both cards participate in truncation. The attach window caps text, marks the ent
 
 ## Activity affordances and the drawer
 
-Activity grouping is deterministic and client-only (`src/client/activity.js`, pure and Node-tested). Visible human-readable boundaries are assistant messages with non-empty answer text or an error, and visible `show_image_to_user` results. Each boundary owns the elided activity since the previous boundary: thinking blocks, non-visible tool calls/results (merged by `toolCallId` in call order) and `bashExecution` cards. Tool-only or thinking-only assistant messages paint no empty bubble; their activity attaches to the next boundary. User messages close the previous span and own no activity row. Compaction boundaries, branch summaries and custom notes stay inline and do not create or split owners. Trailing activity with no later human message gets a trailing owner row. A future tool defaults to elided unless added to the one `isVisibleTool(name)` seam.
+Activity grouping is deterministic and client-only (`src/client/activity.js`, pure and Node-tested). Visible human-readable boundaries are assistant messages with non-empty answer text or an error, and visible `show_image_to_user` results. Each boundary owns the elided activity since the previous boundary: thinking blocks, non-visible tool calls/results (merged by `toolCallId` in call order) and `bashExecution` cards. Tool-only or thinking-only assistant messages paint no empty bubble; their activity attaches to the next boundary. User messages close the previous span and own no activity row. Compaction boundaries, branch summaries and custom notes stay inline and do not create or split owners. Trailing activity with no later human message gets a standalone trailing wrench. A future tool defaults to elided unless added to the one `isVisibleTool(name)` seam.
 
-Every owner with elided activity gets a keyboard-accessible affordance at the bottom of its block; owners with no activity get no row. The overflow menu toggles two modes, persisted in `localStorage` under `pixip.activityAffordance` (default `icons`): a wrapping row of compact chips labelled with thinking/tool name/status/duration, or one summary button such as `thinking · 2 tools · bash` (and `agent is working` while live). The selected owner's affordance shows active state; clicking it or the live temp row selects the owner and opens the one shared drawer.
+Every owner with elided activity gets a keyboard-accessible wrench button with its tool-call count in the message's action-button row, inline with the byline; owners with no activity get no wrench. The selected owner's wrench shows active state; clicking it or the live temp row selects the owner and opens the one shared drawer. While a turn is live, the temporary activity row at the bottom of `#log` still offers the overflow-menu mode: a wrapping row of compact chips labelled with thinking/tool name/status/duration, or one summary button (such as `agent is working · made 2 tool calls`). The choice is persisted in `localStorage` under `pixip.activityAffordance` (default `icons`).
 
-The drawer (`#activity-drawer`) sits between `#log` and the extension display/blocking surfaces, north of the composer. It never auto-opens. It is content-sized with a max-height cap leaving a transcript sliver, and its log scrolls internally as a deliberate second scroll container; the composer stays visible and usable and extension panels keep their own slots. Entries reuse the collapsible thinking, folded tool and bash rendering. While following the live owner it scrolls to the newest entry; scrolling up pauses follow, returning to the bottom resumes it, and opening a historical owner never hijacks the live turn. When the final human message lands, the drawer stops following, stays open on the finished activity and shows `message sent` with a close button. Clicking the selected owner again, the close button, or Escape inside the drawer closes it; an owner leaving the loaded window closes it cleanly. A visible tool result boundary owns preceding activity and resets the live temp row to activity after the boundary.
+The drawer (`#activity-drawer`) sits between `#log` and the extension display/blocking surfaces, north of the composer. It never auto-opens. It is content-sized with a max-height cap leaving a transcript sliver, and its log scrolls internally as a deliberate second scroll container; the composer stays visible and usable and extension panels keep their own slots. Entries reuse the collapsible thinking, folded tool and bash rendering. While following the live owner it scrolls to the newest entry; scrolling up pauses follow, returning to the bottom resumes it, and opening a historical owner never hijacks the live turn. When the final human message lands, the drawer stops following, stays open on the finished activity and shows `message sent` with a close button. Clicking the selected owner again, the close button, or Escape inside the drawer closes it; an owner leaving the loaded window closes it cleanly. A visible tool result boundary owns preceding activity and resets the live temp row to activity after the boundary. A steering user message closes the live span before it into a trailing activity owner ahead of the user block, starts a fresh live row after it, and survives the continuation's `agent_start`.
 
 ## Search results and jumps
 
@@ -321,7 +321,7 @@ Port notes only; the rules above are the contract.
 
 ### Bounded transcript data
 
-The client never receives full history. On attach the hub reads backwards from the JSONL tail until 200 entries or ~256 KB of raw lines, capping every text field at 8 KB and marking the entry `truncated: true`. Older history is `earlier {before}` → `history {entries, more}` in 200-entry windows; a resumed socket asks for `snapshot(since=<last entry id>)` and gets only the delta. The one full entry behind `load full` is `entry {id}` → `entry {entry | error}`, hard-capped at 8 MB; an unflushed entry returns an error the reader can retry. Dedupe is by `id` on append and prepend (`unseenEntries`, `prependWindow`); `mergeTail` keeps loaded windows unless the frame is a replacement.
+The client never receives full history. On attach the hub reads backwards from the JSONL tail, starting at ~256 KB and growing up to 4 MB until the window holds 200 entries with visible main-chat content or reaches the file start, capping every text field at 8 KB and marking the entry `truncated: true`. If a capped window (or an older daemon) still lacks visible history, the client fallback fetches up to three preceding `earlier` windows; older history is `earlier {before}` → `history {entries, more}` in 200-entry windows; a resumed socket asks for `snapshot(since=<last entry id>)` and gets only the delta. The one full entry behind `load full` is `entry {id}` → `entry {entry | error}`, hard-capped at 8 MB; an unflushed entry returns an error the reader can retry. Dedupe is by `id` on append and prepend (`unseenEntries`, `prependWindow`); `mergeTail` keeps loaded windows unless the frame is a replacement.
 
 ### First paint and fill budgets
 

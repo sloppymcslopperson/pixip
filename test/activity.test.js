@@ -9,6 +9,7 @@ import {
 	applyLiveThought,
 	createLiveActivity,
 	groupEntries,
+	hasVisibleTranscriptEntries,
 	isVisibleTool,
 	liveToolEnd,
 	liveBash,
@@ -19,8 +20,15 @@ import {
 	hasElidedSearchFields,
 	parseActivityMode,
 	resolveActivityItem,
+	splitFinalTrailingOwner,
 } from "../src/client/activity.js";
-import { activityRowHtml, activityRowInnerHtml, activitySummaryText } from "../src/client/render.js";
+import {
+	activityRowHtml,
+	activityRowInnerHtml,
+	activitySummaryText,
+	activityTrailingHtml,
+	activityWrenchButtonHtml,
+} from "../src/client/render.js";
 
 function assistant(id, content, extra = {}) {
 	return { id, type: "message", message: { role: "assistant", content, ...extra } };
@@ -47,6 +55,71 @@ function toolResult(id, callId, toolName, content = "", extra = {}) {
 function bash(id, command, output = "") {
 	return { id, type: "message", message: { role: "bashExecution", command, output } };
 }
+
+describe("visible transcript window detection", () => {
+	it("ignores windows made only of elided thinking, tool and bash activity", () => {
+		assert.equal(
+			hasVisibleTranscriptEntries([
+				assistant("a1", [{ type: "thinking", thinking: "plan" }]),
+				assistant("a2", [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "x" } }]),
+				toolResult("r1", "c1", "read", "contents"),
+				bash("b1", "echo ok", "ok"),
+			]),
+			false,
+		);
+	});
+
+	it("notices visible answers, user prompts, errors, image cards and boundaries", () => {
+		assert.equal(hasVisibleTranscriptEntries([user("u1", "hello")]), true);
+		assert.equal(hasVisibleTranscriptEntries([assistant("a1", [{ type: "text", text: "answer" }])]), true);
+		assert.equal(
+			hasVisibleTranscriptEntries([assistant("a1", [], { stopReason: "error", errorMessage: "provider failed" })]),
+			true,
+		);
+		assert.equal(
+			hasVisibleTranscriptEntries([
+				assistant("a1", [{ type: "toolCall", id: "c1", name: "show_image_to_user", arguments: {} }]),
+				toolResult("r1", "c1", "show_image_to_user", "caption"),
+			]),
+			true,
+		);
+		assert.equal(hasVisibleTranscriptEntries([{ id: "c1", type: "compaction", summary: "snapshot" }]), true);
+	});
+});
+
+describe("snapshot live seeding split", () => {
+	it("detaches only the final trailing owner and routes its search hits to live", () => {
+		const model = groupEntries([
+			assistant("a1", [{ type: "text", text: "first" }]),
+			assistant("a2", [{ type: "thinking", thinking: "early trailing" }]),
+			user("u2", "next"),
+			assistant("a3", [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "x" } }]),
+		]);
+		assert.equal(model.owners.length, 3);
+		assert.equal(model.owners[1].trailing, true);
+		assert.equal(model.owners[2].trailing, true);
+		const split = splitFinalTrailingOwner(model);
+		assert.deepEqual(
+			split.model.owners.map((owner) => owner.key),
+			[model.owners[0].key, model.owners[1].key],
+		);
+		assert.deepEqual(
+			split.items.map((item) => item.id),
+			[model.owners[2].items[0].id],
+		);
+		assert.equal(split.model.ownerByKey.has(model.owners[2].key), false);
+		assert.equal(split.model.byEntry.get("a3")[0].ownerKey, LIVE_OWNER_KEY);
+		// Earlier trailing activity stays in the snapshot model untouched.
+		assert.equal(split.model.owners[1].items[0].text, "early trailing");
+	});
+
+	it("returns the model unchanged when the final owner is not trailing", () => {
+		const model = groupEntries([assistant("a1", [{ type: "text", text: "answer" }])]);
+		const split = splitFinalTrailingOwner(model);
+		assert.equal(split.model, model);
+		assert.equal(split.items, null);
+	});
+});
 
 describe("activity visible tool policy", () => {
 	it("keeps show_image_to_user visible and elides unknown/future tools by default", () => {
@@ -316,6 +389,47 @@ describe("live activity helpers", () => {
 		assert.equal(live.items[1].durationMs, 12);
 	});
 
+	it("keeps one seeded snapshot tool when a live start and end replay for its callId", () => {
+		let live = createLiveActivity();
+		live = {
+			...live,
+			items: [
+				{
+					id: "tool:c1",
+					kind: "tool",
+					entryId: "a1",
+					resultEntryId: null,
+					callId: "c1",
+					name: "read",
+					arguments: { path: "x" },
+					summary: "x",
+					output: "",
+					partialOutput: "",
+					resultMessage: null,
+					error: false,
+					durationMs: null,
+					running: false,
+					live: true,
+				},
+			],
+		};
+		live = liveToolStart(live, { toolCallId: "c1", toolName: "read", args: { path: "y" } });
+		assert.equal(live.items.length, 1);
+		assert.equal(live.items[0].id, "tool:c1");
+		assert.equal(live.items[0].running, true);
+		assert.equal(live.items[0].summary, "y");
+		live = liveToolEnd(live, {
+			toolCallId: "c1",
+			toolName: "read",
+			result: { content: [{ type: "text", text: "done" }] },
+			durationMs: 5,
+		});
+		assert.equal(live.items.length, 1);
+		assert.equal(live.items[0].id, "tool:c1");
+		assert.equal(live.items[0].output, "done");
+		assert.equal(live.items[0].running, false);
+	});
+
 	it("ignores visible tool starts, then resets live when the visible result lands", () => {
 		let live = createLiveActivity();
 		live = applyLiveThought(live, { text: "before", active: false, phase: 1 });
@@ -363,10 +477,12 @@ describe("activity affordance", () => {
 			{ id: "b1", kind: "bash", message: { command: "npm test", running: false, exitCode: 0 } },
 		];
 		assert.deepEqual(activityCounts(items), { thinking: 1, tool: 2, bash: 1 });
-		assert.deepEqual(activitySummaryParts(items), ["thinking", "2 tools", "bash"]);
-		assert.equal(activitySummaryText(items), "thinking · 2 tools · bash");
-		assert.equal(activitySummaryText(items, { live: true }), "agent is working · thinking · 2 tools · bash");
+		assert.deepEqual(activitySummaryParts(items), ["made with 2 tool calls", "bash"]);
+		assert.equal(activitySummaryText(items), "made with 2 tool calls");
+		assert.equal(activitySummaryText(items, { live: true }), "agent is working · made 2 tool calls · bash");
 		assert.equal(activitySummaryText([], { live: true }), "agent is working");
+		assert.equal(activitySummaryText([{ id: "t1", kind: "thinking", text: "plan" }]), "activity");
+		assert.equal(activitySummaryText([{ id: "c1", kind: "tool", name: "read" }]), "made with 1 tool call");
 	});
 
 	it("renders wrapping icon chips with labels, status and selected state", () => {
@@ -392,10 +508,24 @@ describe("activity affordance", () => {
 		const items = [{ id: "c1", kind: "tool", name: "read", running: true }];
 		const summary = activityRowInnerHtml("live", items, { mode: "summary", live: true });
 		assert.match(summary, /class="activity-summary"/);
-		assert.match(summary, />agent is working · 1 tool</);
+		assert.match(summary, />agent is working · made 1 tool call</);
 		assert.equal(activityRowInnerHtml("entry:e1", [], { mode: "icons" }), "");
 		assert.match(activityRowHtml("live", [], { mode: "icons", live: true }), /working…/);
 		assert.equal(activityRowHtml("entry:e1", [], { mode: "summary" }), "");
+	});
+
+	it("renders a wrench count button and trailing wrench affordance", () => {
+		const items = [
+			{ id: "t1", kind: "thinking", text: "plan" },
+			{ id: "c1", kind: "tool", name: "read" },
+			{ id: "c2", kind: "tool", name: "grep" },
+		];
+		const button = activityWrenchButtonHtml("entry:e1", items, { selected: true });
+		assert.match(button, /class="activity-wrench selected"/);
+		assert.match(button, /data-activity-owner="entry:e1"/);
+		assert.match(button, />🔧 2</);
+		assert.match(button, /aria-label="Activity: 2 tool calls"/);
+		assert.match(activityTrailingHtml("live-trailing:1", items), /class="activity-trailing"/);
 	});
 });
 

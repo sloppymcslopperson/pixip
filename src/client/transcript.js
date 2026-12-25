@@ -1,11 +1,12 @@
 // Client transcript module; shared state lives in kernel/state.js.
 import { resolveAgentSender } from "./agentMessage.js";
-import { groupEntries, isVisibleTool } from "./activity.js";
+import { groupEntries, hasVisibleTranscriptEntries, isVisibleTool, splitFinalTrailingOwner } from "./activity.js";
 import { appendBlock, hideThinkingIndicator, scheduleThinkingPaint, showThinkingIndicator } from "./transcriptView.js";
 import {
 	beginLiveAssistantMessage,
 	beginLiveTurn,
 	completeLiveAnswer,
+	flushLiveActivityBeforeUser,
 	flushLiveToVisibleTool,
 	liveBashUpdate,
 	liveToolEndEvent,
@@ -13,8 +14,11 @@ import {
 	liveToolUpdateEvent,
 	placeLiveRow,
 	configureActivityDrawerSeam,
+	decorateActivityWrenches,
 	notifyEntryUpdated,
+	resetLiveActivity,
 	renderLiveRow,
+	seedLiveActivity,
 	setActivityModel,
 	settleLiveTurn,
 } from "./activityView.js";
@@ -28,7 +32,7 @@ import { applyInfo, renderPeerNotice, setBusy } from "./sessionView.js";
 import { queueFromEvent } from "./queue.js";
 import { reconcilePendingEcho, reconcilePendingQueue } from "./pendingView.js";
 import {
-	activityRowHtml,
+	activityTrailingHtml,
 	assistantErrorBodyHtml,
 	assistantErrorHtml,
 	escapeHtml,
@@ -83,6 +87,12 @@ export { FIRST_PAINT_BYTES, FILL_CHUNK_BYTES, entryWeight, lastEntryId, oldestEn
 
 /** Requests already in flight, so a toggle + button tap fetches once. */
 const pendingFull = new Set();
+
+/** A raw-byte tail can fall well short of the expected 200-entry window. */
+const AUTO_EARLIER_LIMIT = 3;
+const WINDOW_ENTRY_TARGET = 200;
+let autoEarlierPending = false;
+let autoEarlierAttempts = 0;
 
 function requestFull(entryId) {
 	if (typeof entryId !== "string" || !entryId || pendingFull.has(entryId)) return;
@@ -250,16 +260,19 @@ export function htmlOf(entries, calls, model = null, options = {}) {
 	};
 	const grouping = model ?? groupEntries(entries, { sessionId: context.sessionId });
 	const anchors = rowsByAnchor(grouping);
-	const mode = options.mode ?? state.activityMode;
 	const selectedKey = options.selectedKey ?? state.activity?.selectedKey ?? null;
 	const blocks = [];
 	for (const entry of entries) {
+		let visible = false;
 		if (entry?.type === "message" && entry.message?.role === "assistant") {
 			const body = renderAssistantBody(entry.message.content ?? [], false);
 			const failure = assistantErrorHtml(entry.message);
 			const inner =
 				(body ? `<section class="block assistant"><div class="who">pi</div>${body}</section>` : "") + failure;
-			if (inner) blocks.push(tagAssistantEntry(inner, entry));
+			if (inner) {
+				blocks.push(tagAssistantEntry(inner, entry));
+				visible = true;
+			}
 		} else if (entry?.type === "message" && entry.message?.role === "toolResult") {
 			const call = calls.get(entry.message.toolCallId);
 			const name = entry.message.toolName ?? call?.name ?? "tool";
@@ -279,22 +292,27 @@ export function htmlOf(entries, calls, model = null, options = {}) {
 						entry,
 					),
 				);
+				visible = true;
 			}
 		} else if (entry?.type === "message" && entry.message?.role === "bashExecution") {
 			// Bash cards are elided from main chat; they live in the activity drawer.
 		} else {
 			const html = tagEntry(renderEntry(entry, context), entry);
-			if (html) blocks.push(html);
+			if (html) {
+				blocks.push(html);
+				visible = true;
+			}
 		}
-		for (const owner of anchors.get(entry?.id) ?? []) {
-			blocks.push(
-				activityRowHtml(owner.key, owner.items, {
-					mode,
-					selected: owner.key === selectedKey,
-					anchor: entry.id,
-					trailing: owner.trailing === true,
-				}),
-			);
+		// Trailing activity whose anchor entry paints no visible block gets a
+		// standalone wrench affordance in transcript order.
+		if (!visible) {
+			for (const owner of anchors.get(entry?.id) ?? []) {
+				blocks.push(
+					activityTrailingHtml(owner.key, owner.items, {
+						selected: owner.key === selectedKey,
+					}),
+				);
+			}
 		}
 	}
 	return blocks.join("");
@@ -353,7 +371,7 @@ ui.log.addEventListener(
 	true,
 );
 
-export function renderTranscript(distance = null) {
+export function renderTranscript(distance = null, options = {}) {
 	const restore = () => {
 		if (distance !== null) ui.log.scrollTop = restoreScrollTop(distance, ui.log.scrollHeight);
 	};
@@ -363,9 +381,19 @@ export function renderTranscript(distance = null) {
 
 	state.tools.clear();
 	const calls = callsFromEntries(state.entries);
-	const model = groupEntries(state.entries, { sessionId: state.info?.id });
+	let model = groupEntries(state.entries, { sessionId: state.info?.id });
+	let seededItems = null;
+	if (options?.seedLive === true) {
+		const split = splitFinalTrailingOwner(model);
+		model = split.model;
+		seededItems = split.items;
+	}
 	state.activity.completed.clear();
 	setActivityModel(model);
+	if (options?.seedLive === true) {
+		if (!seededItems || seededItems.length === 0) resetLiveActivity();
+		else seedLiveActivity(seededItems);
+	}
 
 	const entries = state.entries;
 	let { start } = planFirstPaint(entries, FIRST_PAINT_BYTES);
@@ -378,11 +406,12 @@ export function renderTranscript(distance = null) {
 	if (older) ui.log.prepend(older);
 	renderPeerNotice();
 	renderLiveRow();
-	restore();
 	trackTools();
 	trackTruncated();
 	decorateRefBlocks(ui.log);
+	decorateActivityWrenches(ui.log);
 	decorateAgentSenders(ui.log);
+	restore();
 
 	// Older entries of the same window fill in above, chunk by chunk. The
 	// distance from the bottom is held constant, so a pinned view stays pinned.
@@ -392,32 +421,55 @@ export function renderTranscript(distance = null) {
 		ui.log.insertAdjacentHTML("afterbegin", htmlOf(entries.slice(from, start), calls, model));
 		if (older) ui.log.prepend(older);
 		renderPeerNotice();
-		restore();
 		trackTools();
 		trackTruncated();
 		decorateRefBlocks(ui.log);
+		decorateActivityWrenches(ui.log);
 		decorateAgentSenders(ui.log);
+		restore();
 		start = from;
 		if (start > 0) fillTimer = setTimeout(fill, 0);
 	};
 	if (start > 0) fillTimer = setTimeout(fill, 0);
 }
 
-export function renderSnapshot(entries, more) {
+/**
+ * A busy turn can flush enough elided activity to shrink the raw-byte tail far
+ * below the normal 200-entry window. Top it up from the preceding history so a
+ * reload never shows only the live row or the current turn's latest prompt.
+ */
+export function autoLoadVisibleHistory(reset = false) {
+	if (reset) {
+		autoEarlierPending = false;
+		autoEarlierAttempts = 0;
+	}
+	if (autoEarlierPending || state.loadingEarlier || !state.more) return false;
+	if (state.entries.length >= WINDOW_ENTRY_TARGET && hasVisibleTranscriptEntries(state.entries)) return false;
+	if (autoEarlierAttempts >= AUTO_EARLIER_LIMIT) return false;
+	const before = oldestEntryId(state.entries);
+	if (!before) return false;
+	autoEarlierAttempts += 1;
+	autoEarlierPending = true;
+	state.loadingEarlier = true;
+	send({ t: "earlier", before });
+	return true;
+}
+
+export function renderSnapshot(entries, more, options = {}) {
 	// Pinned: stay at the bottom. Elsewhere: keep the same distance from the
 	// bottom, which is exactly the same content once new entries are painted.
 	const distance = readingDistance(state.stick, ui.log.clientHeight, ui.log.scrollHeight, ui.log.scrollTop);
 	if (state.stick) state.stick = true;
 	mergeTail(entries, more);
-	renderTranscript(distance);
+	renderTranscript(distance, options);
 }
 
-export function renderResume(entries) {
+export function renderResume(entries, options = {}) {
 	const fresh = unseenEntries(state.entries, entries);
 	if (fresh.length === 0) return;
 	const distance = readingDistance(state.stick, ui.log.clientHeight, ui.log.scrollHeight, ui.log.scrollTop);
 	state.entries = [...state.entries, ...fresh];
-	renderTranscript(distance);
+	renderTranscript(distance, options);
 }
 
 export function appendRestartNotice(interrupted) {
@@ -528,11 +580,14 @@ export function appendPauseTimeoutCard(text, actions) {
 
 export function prependHistory(entries, more) {
 	state.loadingEarlier = false;
+	const wasAuto = autoEarlierPending;
+	autoEarlierPending = false;
 	const distance = readingDistance(state.stick, ui.log.clientHeight, ui.log.scrollHeight, ui.log.scrollTop);
 	const result = prependWindow(state.entries, entries, more);
 	state.entries = result.entries;
 	state.more = result.more;
 	renderTranscript(distance);
+	if (wasAuto) autoLoadVisibleHistory();
 }
 
 export function handleEvent(event) {
@@ -557,6 +612,9 @@ export function handleEvent(event) {
 				// Pi echoed a real user message: retire the matching pending block,
 				// not every block (another tab's accepted send can still be in flight).
 				reconcilePendingEcho(textOf(message?.content));
+				// A steering message closes the activity span before it; keep that
+				// activity as a trailing owner ahead of the user block.
+				flushLiveActivityBeforeUser();
 				const content = renderUserContent(message, { sessions: state.sessions });
 				const section = appendBlock(content.className, content.html, true);
 				stampRef(section, tagForLiveMessage(message));
@@ -593,8 +651,8 @@ export function handleEvent(event) {
 				const body = renderAssistantBody(message.content ?? [], false);
 				const section = state.streaming;
 				state.streaming = null;
+				let answer = null;
 				if (body) {
-					let answer;
 					if (section) {
 						section.innerHTML = `<div class="who">pi</div>${body}`;
 						answer = section;
@@ -606,9 +664,9 @@ export function handleEvent(event) {
 					section.remove();
 				}
 				const failure = assistantErrorBodyHtml(message);
-				if (failure) appendBlock("assistant error", failure, true);
+				const failureBlock = failure ? appendBlock("assistant error", failure, true) : null;
 				placeLiveRow();
-				if (body || failure) completeLiveAnswer(message);
+				if (body || failure) completeLiveAnswer(message, failureBlock ?? answer ?? null);
 				state.liveThought = { text: "", active: false, expanded };
 			}
 			if (message.role === "assistant" && Array.isArray(message.content)) {

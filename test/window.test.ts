@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { after, describe, it } from "node:test";
 
-import { ENTRY_TEXT_LIMIT, WINDOW_ENTRIES, parseEntries, truncateEntries } from "../src/hub.ts";
+import {
+	ENTRY_TEXT_LIMIT,
+	WINDOW_ENTRIES,
+	hasVisibleTranscriptEntries,
+	parseEntries,
+	truncateEntries,
+} from "../src/hub.ts";
+import { hasVisibleTranscriptEntries as clientHasVisibleTranscriptEntries } from "../src/client/activity.js";
 import { cleanupRoots, fixtureRoot, hubFor, sessionFile } from "./helpers/harness.ts";
 
 async function fixture(lines: string[]) {
@@ -86,6 +93,119 @@ describe("jsonl windows", () => {
 		assert.equal((snapshot?.entries[0] as { id: string }).id, "m600");
 		assert.equal(snapshot?.more, true);
 		assert.equal((snapshot?.entries.at(-1) as { id: string }).id, "m799");
+	});
+
+	it("grows past an elided busy tail until the window holds 200 entries with visible content", async () => {
+		const lines = Array.from({ length: 260 }, (_, index) => message(index));
+		const huge = "z".repeat(24_000);
+		for (let index = 0; index < 20; index += 1) {
+			lines.push(
+				JSON.stringify({
+					type: "message",
+					id: `busy-${index}`,
+					parentId: index === 0 ? "m259" : `busy-${index - 1}`,
+					timestamp: "2026-11-21T00:00:02.000Z",
+					message: {
+						role: "assistant",
+						content: [{ type: "thinking", thinking: `${index}:${huge}` }],
+					},
+				}),
+			);
+		}
+		const { id, paths } = await fixture(lines);
+		const hub = hubFor(paths);
+		const snapshot = await hub.provisional(id);
+		assert.equal(snapshot?.entries.length, WINDOW_ENTRIES);
+		assert.equal(hasVisibleTranscriptEntries(snapshot?.entries ?? []), true);
+		assert.equal((snapshot?.entries[0] as { id: string }).id, "m80");
+		assert.equal(snapshot?.more, true);
+	});
+
+	it("keeps the hub and client visible-transcript predicates in parity", () => {
+		const cases: Array<[string, unknown[]]> = [
+			["empty", []],
+			["user", JSON.parse(`[${message(1)}]`)],
+			[
+				"assistant answer",
+				[{ id: "a1", type: "message", message: { role: "assistant", content: [{ type: "text", text: "hi" }] } }],
+			],
+			[
+				"assistant thinking only",
+				[
+					{
+						id: "a1",
+						type: "message",
+						message: { role: "assistant", content: [{ type: "thinking", thinking: "plan" }] },
+					},
+				],
+			],
+			[
+				"assistant error",
+				[
+					{
+						id: "a1",
+						type: "message",
+						message: { role: "assistant", content: [], stopReason: "error", errorMessage: "boom" },
+					},
+				],
+			],
+			[
+				"elided tool",
+				[
+					{
+						id: "a1",
+						type: "message",
+						message: {
+							role: "assistant",
+							content: [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "x" } }],
+						},
+					},
+					{
+						id: "r1",
+						type: "message",
+						message: { role: "toolResult", toolCallId: "c1", toolName: "read", content: [] },
+					},
+				],
+			],
+			[
+				"visible image tool",
+				[
+					{
+						id: "a1",
+						type: "message",
+						message: {
+							role: "assistant",
+							content: [{ type: "toolCall", id: "c1", name: "show_image_to_user", arguments: {} }],
+						},
+					},
+					{
+						id: "r1",
+						type: "message",
+						message: { role: "toolResult", toolCallId: "c1", content: [] },
+					},
+				],
+			],
+			[
+				"bash",
+				[
+					{
+						id: "b1",
+						type: "message",
+						message: { role: "bashExecution", command: "ls", output: "file" },
+					},
+				],
+			],
+			["compaction", [{ id: "c1", type: "compaction", summary: "summary" }]],
+			["branch summary", [{ id: "br1", type: "branchSummary", summary: "branch" }]],
+			["custom", [{ id: "cu1", type: "message", message: { role: "custom", customType: "note", content: "x" } }]],
+		];
+		for (const [label, entries] of cases) {
+			assert.equal(
+				hasVisibleTranscriptEntries(entries),
+				clientHasVisibleTranscriptEntries(entries),
+				`visible predicate parity: ${label}`,
+			);
+		}
 	});
 
 	it("serves the window before an anchor and reports whether more remain", async () => {

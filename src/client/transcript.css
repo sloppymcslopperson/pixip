@@ -20,6 +20,26 @@
 	color: var(--fg-faint);
 	margin-bottom: 2px;
 }
+/* The action buttons sit inline with the speaker byline, never covering prose. */
+.block-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-width: 0;
+	margin-bottom: 2px;
+}
+.block-head .who {
+	min-width: 0;
+	margin-bottom: 0;
+	overflow-wrap: anywhere;
+}
+.block-head > .reftag-actions,
+.tool-head > .reftag-actions {
+	flex: none;
+	margin-top: 0;
+	margin-left: auto;
+}
 .block .text {
 	overflow-wrap: anywhere;
 }
@@ -166,6 +186,14 @@ button.agent-sender:focus-visible {
 .reftag-actions button:hover {
 	color: var(--accent);
 	border-color: var(--accent);
+}
+.reftag-actions .activity-wrench {
+	white-space: nowrap;
+}
+.reftag-actions .activity-wrench.selected {
+	border-color: var(--accent);
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg-soft));
 }
 .reftag-menu {
 	position: fixed;
@@ -622,6 +650,39 @@ details.tool.error > summary .tool-name {
 .tool-out a {
 	color: var(--accent);
 }
+.tool-body {
+	display: flex;
+	flex-direction: column;
+}
+.tool-section {
+	border-top: 1px solid var(--line);
+}
+.tool-section-label {
+	padding: 6px 9px 0;
+	font-size: 0.72em;
+	font-weight: 700;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--fg-faint);
+}
+.tool-body > .tool-section > .tool-out,
+.tool-in {
+	margin: 0;
+	padding: 5px 9px 9px;
+	border-top: 0;
+	font-size: 0.833em;
+	line-height: 1.4;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	overflow: auto;
+	color: #cfc9e0;
+}
+.tool-body > .tool-section > .tool-out {
+	max-height: 60dvh;
+}
+.tool-in {
+	max-height: 30dvh;
+}
 details.tool.empty > summary {
 	color: var(--fg-faint);
 }
@@ -787,15 +848,42 @@ details.tool.empty > summary {
 	padding: 2px 4px;
 }
 
-/* Per-message activity affordance: elided thinking/tools/bash live behind
-   compact chips or one summary button, above the drawer content. */
+/* Trailing activity without an owning message gets a standalone wrench. */
+.activity-trailing {
+	display: flex;
+	margin-left: 12px;
+}
+.activity-trailing .activity-wrench {
+	padding: 2px 9px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--bg-soft);
+	color: var(--fg-dim);
+	font: inherit;
+	font-size: 0.77em;
+	line-height: 1.45;
+	cursor: pointer;
+}
+.activity-trailing .activity-wrench.selected {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+
+/* Live temporary activity row: compact chips or one summary button while an
+   agent is actively working; completed messages use the wrench button instead. */
 .activity-row {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 5px;
-	margin: 0 0 0 12px;
+	margin: 6px 0 0;
 	min-width: 0;
+}
+#log > .activity-row {
+	margin: 0 0 0 12px;
+}
+.tool-host > .activity-row {
+	margin-left: 0;
 }
 .activity-chip,
 .activity-summary {
@@ -856,7 +944,9 @@ details.tool.empty > summary {
 }
 
 /* Shared activity drawer: north of the composer, content-sized with its own
-   capped internal scroll (a deliberate second scroll container). */
+   capped internal scroll (a deliberate second scroll container). The cap
+   leaves only a thin sliver of transcript visible so long activity logs use
+   almost the whole session height. */
 #activity-drawer {
 	flex: none;
 	display: flex;
@@ -864,7 +954,7 @@ details.tool.empty > summary {
 	width: 100%;
 	max-width: 104ch;
 	min-height: 0;
-	max-height: 46%;
+	max-height: calc(100% - var(--surface-history-sliver, 2.5rem));
 	margin-inline: auto;
 	background: var(--bg-soft);
 	border-top: 1px solid var(--line);

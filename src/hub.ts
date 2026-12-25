@@ -1258,6 +1258,7 @@ export {
 	truncateEntries,
 	uniquePath,
 	coverageKeys,
+	hasVisibleTranscriptEntries,
 } from "./jsonl.ts";
 export type {
 	NameSource,

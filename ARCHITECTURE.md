@@ -193,20 +193,27 @@ branch summary and custom blocks remain inline without creating or splitting an
 owner. Every boundary message owns the activity since the previous boundary;
 tool-only/thinking-only assistant messages paint no empty bubble and their
 activity attaches to the next boundary, while trailing unowned activity gets a
-trailing owner row. Entry-id lookups map search hits to the owning owner/item.
+standalone wrench affordance. Entry-id lookups map search hits to the owning
+owner/item.
 
-Main chat renders only visible blocks plus a per-owner activity affordance at
-the bottom of the owning block. The affordance has two modes, toggled in the
-overflow menu and persisted at `pixip.activityAffordance` (default `icons`):
-a wrapping row of compact chips (thinking/tool/bash, with accessible
-name/status/duration labels) or one summary button (`thinking · 2 tools · bash`,
-and `agent is working` while live). Both are keyboard-accessible buttons with
-selected state; clicking selects the owner and opens the drawer. While a turn is
-live a temporary row at the bottom of `#log` represents unowned live activity;
-at a visible tool result boundary the visible card owns preceding activity and
-the temp row resets to activity since the boundary; at the final human message
-the temp row becomes that owner's completed row, or remains a trailing row when
-the turn settles without a human message.
+Main chat renders only visible blocks, with the message action buttons inline
+with the speaker byline. Each owner with elided activity gets a keyboard-
+accessible wrench button showing its tool-call count in that action-button row,
+selected state, and click-to-open-drawer behavior; visible tool cards carry the
+same wrench in their summary. While a turn is live a temporary activity row at
+the bottom of `#log` represents unowned live activity; the overflow menu toggles
+its display, persisted at `pixip.activityAffordance` (default `icons`): a
+wrapping row of compact chips (thinking/tool/bash, with accessible
+name/status/duration labels) or one summary button (`agent is working · made 2
+tool calls`). At a visible tool result boundary the visible card owns preceding
+activity and the temp row resets to activity since the boundary; a steering user
+message freezes the temp row into a trailing owner before the user block and
+starts a fresh row after it; at the final
+human message the temp row is replaced by that message's wrench, or remains a
+trailing wrench when the turn settles without a human message. When a busy
+snapshot arrives, its final trailing owner seeds the live row instead of staying
+as a second transcript affordance; replayed tool starts dedupe by `callId`, and
+same-tab reconnects preserve live drawer selection, expansion and follow state.
 
 `#activity-drawer` is one shared slot between `#log` and the extension display/
 blocking surfaces, inside `#session` and north of `#dock`. It is hidden until an
@@ -520,15 +527,20 @@ refused. Tools are never replayed. Archive/delete remove the marker; an
 intentional stop keeps it, so reopening can still continue after a user attach.
 
 Opening a session is a two-step paint. The hub reads the JSONL tail **before**
-spawning (`src/hub.ts` `window()`): up to the last 200 entries, reading backwards
-until ~256 KB of raw line bytes, whichever bound comes first, with each entry's
-text truncated to 8 KB and marked `truncated: true`. That snapshot goes out with
-`state: "stopped"` mapped to `starting`, so the transcript is readable while the
-child boots; a live green/yellow session keeps its real `idle`/`busy` state, so
-the composer is usable immediately. When the child answers, the hub asks Pi only
-for `get_entries since=<JSONL leaf>` and sends that delta as a `resume` snapshot.
-Pi's full history is never requested: on an 11 MB session that call took 4.6 s and
-an 8.4 MB frame, while the bounded window is tens of milliseconds.
+spawning (`src/hub.ts` `window()`): up to the last 200 entries, starting with
+~256 KB of raw line bytes and growing the read like `earlier` (bounded at 4 MB)
+until the window holds 200 entries with visible main-chat content or reaches the
+file start. Each entry's text is truncated to 8 KB and marked `truncated: true`.
+That snapshot goes out with `state: "stopped"` mapped to `starting`, so the
+transcript is readable while the child boots; a live green/yellow session keeps
+its real `idle`/`busy` state, so the composer is usable immediately. When the
+child answers, the hub asks Pi only for `get_entries since=<JSONL leaf>` and
+sends that delta as a `resume` snapshot. Pi's full history is never requested:
+on an 11 MB session that call took 4.6 s and an 8.4 MB frame, while the bounded
+window is tens of milliseconds. If a capped window still lacks visible content
+(or an older daemon returned a short raw-byte tail), the client fallback
+requests up to three preceding `earlier` windows, so a reload never shows only
+the live row or the current turn's latest prompt.
 
 A reconnect that carries a durable cursor skips the JSONL window entirely and
 requests only the delta. Resume deltas are capped and marked the same way. Older
@@ -1366,7 +1378,7 @@ still the only way to make the child itself fast, and is deliberately not done
 - snapshot only on connect/reconnect: one `innerHTML` for the newest slice, then
   older chunks prepended in tasks (24 KB first paint, 32 KB per chunk);
 - collapsed `<details>` for visible cards and drawer entries (thinking/tool
-  output stays elided behind activity rows until the drawer is opened; incoming
+  output stays elided behind the per-message wrench until the drawer is opened; incoming
   tool output is still ANSI-converted once on end);
 - `#log` is the only scroll container; sticky composer; `dvh` units; safe-area insets;
 - optimistic user block on send, replaced by Pi's own echo when it arrives;
@@ -1423,7 +1435,7 @@ protocol path is still one obvious place to start:
 | `src/client/sessionPlan.js`                                                 | pure frame-effect plans used by `session.js` and `sessionEffects.js`                                                                            |
 | `src/client/transcript.js`                                                  | snapshot/windows, live events, footer, thinking/activity state                                                                                  |
 | `src/client/activity.js`                                                    | pure activity grouping/visibility model, visible-tool policy, live helpers and search-hit resolution                                            |
-| `src/client/activityView.js`                                                | activity row DOM, mode preference, selected-owner state and live-temp-row transitions                                                           |
+| `src/client/activityView.js`                                                | activity wrench buttons, live temp-row DOM, mode preference, selected-owner state and live-temp-row transitions                                    |
 | `src/client/activityDrawer.js` / `activityDrawerModel.js`                   | shared activity drawer DOM (follow, message-sent, full-entry updates) and its pure state transitions                                            |
 | `src/client/sheets.js`                                                      | app-owned modal sheets (settings/model/tree/export/directory/notices) and `notify` routing                                                      |
 | `src/client/surface.js`                                                     | inline blocking-request surface: queue, collapse, Replace banner, answer/cancel                                                                 |

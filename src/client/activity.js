@@ -252,6 +252,35 @@ export function createLiveActivity() {
 	return { key: LIVE_OWNER_KEY, kind: "live", entryId: null, items: [] };
 }
 
+/**
+ * Remove the snapshot's final trailing owner so a busy session can seed it into
+ * the live row without duplicating its historical wrench. Earlier trailing
+ * owners stay in the model; search hits for the detached items route to live.
+ */
+export function splitFinalTrailingOwner(model) {
+	const owners = Array.isArray(model?.owners) ? model.owners : [];
+	const last = owners.at(-1);
+	if (!last || last.trailing !== true || !Array.isArray(last.items) || last.items.length === 0) {
+		return { model, items: null };
+	}
+	const remaining = owners.slice(0, -1);
+	const ownerByKey = new Map(model.ownerByKey ?? []);
+	ownerByKey.delete(last.key);
+	const byEntry = new Map();
+	for (const [entryId, refs] of model.byEntry ?? []) {
+		byEntry.set(
+			entryId,
+			(Array.isArray(refs) ? refs : []).map((ref) =>
+				ref?.ownerKey === last.key ? { ...ref, ownerKey: LIVE_OWNER_KEY } : ref,
+			),
+		);
+	}
+	return {
+		model: { owners: remaining, ownerByKey, byEntry },
+		items: last.items,
+	};
+}
+
 function replaceItem(items, next) {
 	const index = items.findIndex((item) => item.id === next.id);
 	if (index < 0) return [...items, next];
@@ -277,7 +306,9 @@ export function liveToolStart(activity, { toolCallId = "", toolName = "tool", ar
 	// Visible tools render their own card in main chat; they are not elided items.
 	if (isVisibleTool(toolName)) return live;
 	const id = `live:tool:${toolCallId || live.items.length}`;
-	const existing = live.items.find((item) => item.id === id);
+	const existing = live.items.find(
+		(item) => item.kind === "tool" && (item.id === id || (toolCallId !== "" && item.callId === toolCallId)),
+	);
 	if (existing) {
 		return {
 			...live,
@@ -426,10 +457,9 @@ export function activityCounts(items) {
 }
 
 export function activitySummaryParts(items) {
-	const { thinking, tool, bash } = activityCounts(items);
+	const { tool, bash } = activityCounts(items);
 	const parts = [];
-	if (thinking > 0) parts.push("thinking");
-	if (tool > 0) parts.push(tool === 1 ? "1 tool" : `${tool} tools`);
+	if (tool > 0) parts.push(tool === 1 ? "made with 1 tool call" : `made with ${tool} tool calls`);
 	if (bash > 0) parts.push(bash === 1 ? "bash" : `${bash} bash`);
 	return parts;
 }
@@ -549,4 +579,32 @@ export function resolveActivityItem(model, result) {
 		return matched ?? candidates[0];
 	}
 	return null;
+}
+
+/**
+ * Whether a snapshot window paints anything in main chat besides elided
+ * activity. Used to detect a tail window swallowed by a long active turn.
+ */
+export function hasVisibleTranscriptEntries(entries) {
+	const list = Array.isArray(entries) ? entries : [];
+	const calls = callsFromEntries(list);
+	for (const entry of list) {
+		if (!entry || typeof entry !== "object") continue;
+		if (entry.type === "compaction" || entry.type === "branchSummary") return true;
+		if (entry.type !== "message") continue;
+		const message = entry.message;
+		if (!message || typeof message !== "object") continue;
+		if (message.role === "assistant") {
+			if (renderAssistantBody(message.content ?? [], false) || assistantErrorText(message) !== "") return true;
+			continue;
+		}
+		if (message.role === "toolResult") {
+			const known = message.toolCallId ? calls.get(message.toolCallId) : null;
+			if (isVisibleTool(message.toolName ?? known?.call?.name ?? "tool")) return true;
+			continue;
+		}
+		if (message.role === "bashExecution") continue;
+		if (message.role === "user" || message.role === "custom") return true;
+	}
+	return false;
 }

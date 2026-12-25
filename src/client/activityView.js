@@ -14,7 +14,8 @@ import {
 	liveToolUpdate,
 	parseActivityMode,
 } from "./activity.js";
-import { activityRowHtml, activityRowInnerHtml } from "./render.js";
+import { activityRowHtml, activityRowInnerHtml, activityTrailingHtml, activityWrenchButtonHtml } from "./render.js";
+import { ensureBlockActions } from "./reftagActions.js";
 import { scheduleScroll } from "./scroll.js";
 import { state } from "./kernel/state.js";
 import { ui } from "./kernel/ui.js";
@@ -131,6 +132,66 @@ function findLiveRow() {
 	return ui.log.querySelector('.activity-row[data-activity-live="1"]');
 }
 
+function liveRowHost() {
+	const streaming = state.streaming;
+	if (!streaming || !streaming.isConnected) return null;
+	if (ui.log.lastElementChild !== streaming) return null;
+	return streaming;
+}
+
+function placeRow(row) {
+	if (!row) return;
+	const host = liveRowHost();
+	if (host) {
+		if (row.parentElement !== host) host.append(row);
+	} else if (ui.log.lastElementChild !== row) {
+		ui.log.append(row);
+	}
+}
+
+export function resetLiveActivity() {
+	findLiveRow()?.remove();
+	state.activity.live = createLiveActivity();
+	state.activity.liveActive = false;
+	state.activity.liveWorking = false;
+	if (state.activity.selectedKey === LIVE_OWNER_KEY) {
+		state.activity.selectedKey = null;
+		handlers.close?.();
+	}
+}
+
+/**
+ * Replace the live owner's items in place. When `preserveSelection` is set and
+ * the live owner is selected, the open drawer stays open on it with its
+ * expansion and follow/pause state intact.
+ */
+export function replaceLiveActivity(items, { active = false, working = false, preserveSelection = false } = {}) {
+	findLiveRow()?.remove();
+	const list = Array.isArray(items) ? items.map((item) => ({ ...item, live: true })) : [];
+	state.activity.live = { ...createLiveActivity(), items: list };
+	state.activity.liveActive = active === true;
+	state.activity.liveWorking = working === true;
+	if (preserveSelection && state.activity.selectedKey === LIVE_OWNER_KEY) {
+		handlers.update?.(LIVE_OWNER_KEY, currentOwner(LIVE_OWNER_KEY));
+		return;
+	}
+	if (state.activity.selectedKey === LIVE_OWNER_KEY) {
+		state.activity.selectedKey = null;
+		handlers.close?.();
+	}
+}
+
+/** Seed persisted current-turn activity into the live row after a busy snapshot. */
+export function seedLiveActivity(items) {
+	if (!Array.isArray(items) || items.length === 0) return false;
+	replaceLiveActivity(items, { active: true, working: true, preserveSelection: true });
+	return true;
+}
+
+export function hideLiveRow() {
+	findLiveRow()?.remove();
+}
+
 export function renderLiveRow() {
 	let row = findLiveRow();
 	const working = state.activity.liveWorking || state.activity.liveActive;
@@ -150,10 +211,10 @@ export function renderLiveRow() {
 		});
 		row = holder.firstElementChild;
 		if (!row) return null;
-		ui.log.append(row);
+		placeRow(row);
 	} else {
 		paintRow(row, LIVE_OWNER_KEY, { items }, { live: true, working });
-		if (ui.log.lastElementChild !== row) ui.log.append(row);
+		placeRow(row);
 	}
 	scheduleScroll();
 	return row;
@@ -161,8 +222,83 @@ export function renderLiveRow() {
 
 /** Keep the live row after the newest transcript block without repainting it. */
 export function placeLiveRow() {
-	const row = findLiveRow();
-	if (row && ui.log.lastElementChild !== row) ui.log.append(row);
+	placeRow(findLiveRow());
+}
+
+export function syncActivityWrenchSelection(root = ui.log) {
+	if (!root || typeof root.querySelectorAll !== "function") return;
+	for (const button of root.querySelectorAll(".activity-wrench")) {
+		const selected = button.dataset.activityOwner === state.activity.selectedKey;
+		button.classList.toggle("selected", selected);
+		button.setAttribute("aria-pressed", selected ? "true" : "false");
+	}
+}
+
+export function attachActivityWrench(block, owner) {
+	if (!block || !owner || (owner.items?.length ?? 0) === 0) return null;
+	const actions = ensureBlockActions(block);
+	if (!actions) return null;
+	const selected = state.activity.selectedKey === owner.key;
+	const html = activityWrenchButtonHtml(owner.key, owner.items, { selected });
+	const existing = actions.querySelector(".activity-wrench");
+	if (existing) {
+		existing.outerHTML = html;
+	} else {
+		const more = actions.querySelector(":scope > .reftag-more");
+		if (more) more.insertAdjacentHTML("beforebegin", html);
+		else actions.insertAdjacentHTML("beforeend", html);
+	}
+	return actions.querySelector(".activity-wrench");
+}
+
+function previousMessageBlock(node) {
+	let prev = node?.previousElementSibling ?? null;
+	while (
+		prev &&
+		(prev.classList.contains("activity-trailing") ||
+			prev.classList.contains("activity-row") ||
+			prev.classList.contains("earlier") ||
+			prev.classList.contains("peer-notice"))
+	) {
+		prev = prev.previousElementSibling;
+	}
+	return prev;
+}
+
+function lastMessageBlock() {
+	const blocks = [
+		...ui.log.querySelectorAll(
+			".entry, .block.user, .block.assistant, .block.bash, details.tool, .tool.image-card, .compact-boundary",
+		),
+	].filter((node) => !node.closest(".activity-row, .activity-trailing"));
+	return blocks.at(-1) ?? null;
+}
+
+export function decorateActivityWrenches(root = ui.log) {
+	if (!root || typeof root.querySelectorAll !== "function") return;
+	const model = state.activity.model;
+	for (const block of root.querySelectorAll("section[data-entry], details[data-entry]")) {
+		const entryId = block.dataset.entry;
+		if (!entryId) continue;
+		for (const owner of model?.owners ?? []) {
+			if (owner.entryId !== entryId || !owner.items?.length) continue;
+			attachActivityWrench(block, owner);
+		}
+	}
+	for (const trailing of [...root.querySelectorAll(".activity-trailing")]) {
+		const ownerKey = trailing.dataset.activityOwner;
+		const owner = model?.ownerByKey?.get(ownerKey);
+		if (!owner?.items?.length) {
+			trailing.remove();
+			continue;
+		}
+		const target = previousMessageBlock(trailing);
+		if (target) {
+			attachActivityWrench(target, owner);
+			trailing.remove();
+		}
+	}
+	syncActivityWrenchSelection(root);
 }
 
 export function refreshActivityRows() {
@@ -186,6 +322,7 @@ export function refreshActivityRows() {
 		});
 	}
 	if (!findLiveRow()) renderLiveRow();
+	syncActivityWrenchSelection();
 }
 
 export function syncActivitySelection() {
@@ -220,7 +357,10 @@ function notifySelected(key, owner) {
 
 export function beginLiveTurn() {
 	state.activity.turnSeq += 1;
-	state.activity.live = createLiveActivity();
+	// A steering/retry continuation emits a fresh agent_start before the next
+	// user boundary; keep the activity already collected for this turn until
+	// that boundary settles it instead of wiping it here.
+	if ((state.activity.live.items?.length ?? 0) === 0) state.activity.live = createLiveActivity();
 	state.activity.livePhase = 0;
 	state.activity.liveActive = true;
 	state.activity.liveWorking = true;
@@ -343,25 +483,19 @@ export function liveBashFinish(frame) {
 	notifySelected(LIVE_OWNER_KEY, currentOwner(LIVE_OWNER_KEY));
 }
 
-function completeLiveRow(owner, { live = false } = {}) {
-	const row = findLiveRow();
+function completeTrailingOwner(owner) {
 	state.activity.completed.set(owner.key, owner);
-	if (row) {
-		if ((owner.items?.length ?? 0) > 0) {
-			paintRow(row, owner.key, owner, { trailing: owner.trailing === true, completed: !live });
-			if (ui.log.lastElementChild !== row) ui.log.append(row);
-		} else {
-			row.remove();
+	if ((owner.items?.length ?? 0) > 0) {
+		const target = lastMessageBlock();
+		if (target) attachActivityWrench(target, owner);
+		else {
+			const html = activityTrailingHtml(owner.key, owner.items, {
+				selected: state.activity.selectedKey === owner.key,
+			});
+			if (html) ui.log.insertAdjacentHTML("beforeend", html);
 		}
-	} else if ((owner.items?.length ?? 0) > 0) {
-		const html = activityRowHtml(owner.key, owner.items, {
-			mode: state.activityMode,
-			selected: state.activity.selectedKey === owner.key,
-			trailing: owner.trailing === true,
-			completed: !live,
-		});
-		if (html) ui.log.insertAdjacentHTML("beforeend", html);
 	}
+	findLiveRow()?.remove();
 	scheduleScroll();
 }
 
@@ -372,7 +506,7 @@ function moveSelectionFromLive(newKey, owner) {
 	handlers.rekey?.(LIVE_OWNER_KEY, newKey, owner);
 }
 
-export function completeLiveAnswer(message = {}) {
+export function completeLiveAnswer(message = {}, target = null) {
 	const stamp =
 		typeof message.timestamp === "number"
 			? String(message.timestamp)
@@ -382,7 +516,12 @@ export function completeLiveAnswer(message = {}) {
 		kind: "assistant",
 		timestamp: message.timestamp,
 	});
-	completeLiveRow(owner);
+	state.activity.completed.set(owner.key, owner);
+	findLiveRow()?.remove();
+	if ((owner.items?.length ?? 0) > 0) {
+		if (target) attachActivityWrench(target, owner);
+		else completeTrailingOwner(owner);
+	}
 	state.activity.live = createLiveActivity();
 	state.activity.liveActive = false;
 	state.activity.liveWorking = false;
@@ -390,19 +529,46 @@ export function completeLiveAnswer(message = {}) {
 	return owner;
 }
 
+/**
+ * A steering user message closes the preceding activity span. Freeze what the
+ * live row holds into a completed trailing owner placed before the new user
+ * block, then start a fresh working row for activity after it.
+ */
+export function flushLiveActivityBeforeUser() {
+	const items = state.activity.live.items;
+	if (items.length === 0) return null;
+	const owner = liveOwnerFrom(state.activity.live, {
+		key: `live-trailing:${state.activity.turnSeq}:${state.activity.livePhase}:${items.at(-1)?.id ?? "end"}`,
+		kind: "trailing",
+		trailing: true,
+	});
+	state.activity.completed.set(owner.key, owner);
+	const html = activityTrailingHtml(owner.key, owner.items, {
+		selected: state.activity.selectedKey === owner.key,
+	});
+	if (html) ui.log.insertAdjacentHTML("beforeend", html);
+	moveSelectionFromLive(owner.key, owner);
+	state.activity.live = createLiveActivity();
+	state.activity.liveActive = state.info?.state === "busy";
+	state.activity.liveWorking = state.activity.liveActive;
+	findLiveRow()?.remove();
+	if (state.activity.liveActive) renderLiveRow();
+	scheduleScroll();
+	return owner;
+}
+
 export function settleLiveTurn() {
 	const items = state.activity.live.items;
-	const row = findLiveRow();
-	if (items.length > 0 && row) {
+	if (items.length > 0) {
 		const owner = liveOwnerFrom(state.activity.live, {
 			key: `live-trailing:${state.activity.turnSeq}:${items.at(-1)?.id ?? "end"}`,
 			kind: "trailing",
 			trailing: true,
 		});
-		completeLiveRow(owner);
+		completeTrailingOwner(owner);
 		moveSelectionFromLive(owner.key, owner);
 	} else {
-		row?.remove();
+		findLiveRow()?.remove();
 		if (state.activity.selectedKey === LIVE_OWNER_KEY) {
 			state.activity.selectedKey = null;
 			handlers.close?.();
@@ -429,18 +595,8 @@ export function flushLiveToVisibleTool(toolCallId, card) {
 	state.activity.liveWorking = true;
 	if (items.length > 0) {
 		state.activity.completed.set(owner.key, owner);
-		const existing = card
-			? ui.log.querySelector(`.activity-row[data-activity-card="${CSS.escape(toolCallId ?? "")}"]`)
-			: null;
-		existing?.remove();
-		const html = activityRowHtml(owner.key, owner.items, {
-			mode: state.activityMode,
-			selected: state.activity.selectedKey === owner.key,
-			card: toolCallId,
-			completed: true,
-		});
-		if (html && card) card.insertAdjacentHTML("afterend", html);
-		else if (html) ui.log.insertAdjacentHTML("beforeend", html);
+		if (card) attachActivityWrench(card, owner);
+		else completeTrailingOwner(owner);
 	}
 	renderLiveRow();
 	if (state.activity.selectedKey === LIVE_OWNER_KEY) {
@@ -479,7 +635,7 @@ export function installActivityAffordance() {
 		toggleActivityMode();
 	});
 	ui.log.addEventListener("click", (event) => {
-		const control = event.target.closest?.(".activity-chip, .activity-summary");
+		const control = event.target.closest?.(".activity-chip, .activity-summary, .activity-wrench");
 		if (!control) return;
 		const row = control.closest(".activity-row");
 		const key = control.dataset.activityOwner || row?.dataset.activityOwner;
