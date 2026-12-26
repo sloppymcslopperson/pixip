@@ -24,6 +24,7 @@ import { type CommandLayer } from "./commands.ts";
 import { clearPendingReasks, pendingUiKey, readPendingReasks, recoverablePendingReasks } from "./pendingReask.ts";
 import { removeStoredQueue } from "./queueStore.ts";
 import { detectRepo, realCwd } from "./worktree.ts";
+import { isStaleSession } from "./client/staleArchive.js";
 import type { CommandPolicy, SessionInfo } from "./wire.ts";
 
 const run = promisify(execFile);
@@ -285,7 +286,13 @@ export async function deleteSession(
 export async function archiveInactive(
 	this: any,
 	ids?: string[],
+	olderThanMs?: number,
 ): Promise<{ archived: SessionInfo[]; failed: Array<{ id: string; error: string }> }> {
+	const threshold = olderThanMs === undefined || olderThanMs === null ? undefined : olderThanMs;
+	if (threshold !== undefined && (typeof threshold !== "number" || !Number.isFinite(threshold) || threshold < 0)) {
+		throw new Error("olderThanMs must be a non-negative finite number");
+	}
+	const now = Date.now();
 	const sessions = await this.list();
 	const selected = Array.isArray(ids) ? new Set(ids) : undefined;
 	const archived: SessionInfo[] = [];
@@ -294,6 +301,7 @@ export async function archiveInactive(
 		if (session.state !== "stopped") continue;
 		if (session.protected) continue;
 		if (selected && !selected.has(session.id) && !selected.has(session.logicalId)) continue;
+		if (!isStaleSession(session, threshold, now)) continue;
 		try {
 			archived.push((await this.storeSession(session.id, this.archiveRoot)).info);
 		} catch (error) {
@@ -610,7 +618,7 @@ export async function resolveTarget(this: any, id: string): Promise<SessionTarge
 			sessionFile: info.sessionFile,
 			repo: info.repo,
 			...(info.worktree ? { worktree: info.worktree } : {}),
-			...(record.protected ? { protected: true } : {}),
+			...(info.protected ? { protected: true } : {}),
 			createdAt: new Date(info.lastActivity || Date.now()).toISOString(),
 		};
 	}

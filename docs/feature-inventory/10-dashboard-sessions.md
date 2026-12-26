@@ -30,7 +30,7 @@ window widens.
 - On a phone, find the right session fast, because groups follow repositories.
 - With many sessions, still see active and newest work when groups are collapsed.
 - Start work at a typed path, a browsed directory or a fresh worktree.
-- Archive one session or all inactive ones, undo a delete, restore from archive or
+- Archive one session or stale sessions by age, undo a delete, restore from archive or
   trash.
 - Come back later and still see stopped sessions by name.
 
@@ -188,18 +188,28 @@ go to trash and stay undoable for a moment. A toast carries `undo` for ten
 seconds, restoring the session and repainting the list. Both actions drop the
 browser's cached transcript so a reopened id cannot show stale content.
 
-### Bulk archive of inactive sessions
+### Bulk archive of stale sessions
 
-When at least one stopped, unprotected session can be archived, a quiet `archive
-inactive (3)` button appears under the form. The count is the number of rows the
-action would hide: a group with no active session keeps its newest stopped row, so
-cleanup never makes a repository group disappear, while a group with a live
-session can lose every stopped row.
+When at least one stopped, unprotected session exists, a quiet `archive stale`
+dropdown sits under the form. Its menu offers `1 day`, `5 days`, `14 days`,
+`1 month` (30 days) and `all`, each showing how many rows that option would hide
+and disabled at zero. The count is not simply the number of stopped rows: a
+group with no active session keeps its newest stopped row so cleanup never makes
+a repository group disappear, while a group with a live session can lose every
+stopped row. Protected and active/running sessions are never targets. Choosing an
+option opens the same in-app confirmation sheet naming the chosen range and
+target count; the result toast reports `archived N · range <label>` (plus any
+failed count) and the list repaints from the hub's list. `all` keeps the old
+archive-inactive selection semantics. There is no checkbox multi-select; "bulk"
+means exactly the inactive set the hub and the client agree on.
 
-The button is self-starting and confirms first, restating the keep-one rule. The
-result reads `archived 4` or `archived 3 · 1 failed`, and the list repaints from
-the hub's list. There is no checkbox multi-select; "bulk" means exactly the
-inactive set the hub and the client agree on.
+Staleness is measured from `SessionInfo.lastActivity` against the request/render
+clock in epoch milliseconds, with an inclusive boundary (`age >= threshold`). A
+missing, zero or non-finite `lastActivity` counts as stale for every finite
+range; a valid future timestamp stays fresh. The hub filters by the additive
+`olderThanMs` body field on `POST /api/sessions/archive-inactive`; omitting it
+(or sending no body) preserves the old `all` behavior, while invalid `ids` or
+`olderThanMs` values return 400 before archiving anything.
 
 ### Renaming
 
@@ -255,7 +265,7 @@ recovered from the delete toast. Both repaint after a restore or purge.
   <rect x="294" y="54" width="52" height="30" rx="6" fill="none" stroke="currentColor"/>
   <text x="308" y="74" font-size="11" fill="currentColor">new</text>
   <text x="14" y="104" font-size="10" fill="#777">new with worktree</text>
-  <text x="14" y="127" font-size="10" fill="#777">archive inactive (3)</text>
+  <text x="14" y="127" font-size="10" fill="#777">archive stale ▾</text>
   <rect x="14" y="140" width="332" height="26" rx="5" fill="none" stroke="#888"/>
   <text x="22" y="157" font-size="11" fill="currentColor">▸ ~/dev/sin/pixip</text>
   <text x="176" y="157" font-size="10" fill="#777">master</text>
@@ -537,7 +547,7 @@ stops or disappears.
 
 List and mutations are HTTP: `GET`/`POST /api/sessions`,
 `POST /api/sessions/:id/{stop,protect,archive}`, `DELETE /api/sessions/:id`
-(returning the undo token and expiry), `POST /api/sessions/archive-inactive`,
+(returning the undo token and expiry), `POST /api/sessions/archive-inactive` (optional JSON `ids` and `olderThanMs`),
 `GET /api/archived`, `GET /api/trash`, and the archive/trash restore and purge
 pairs. Directory discovery is `GET`/`POST /api/dirs`; worktree listing and removal
 are `GET`/`DELETE /api/worktrees`; `GET /api/info` supplies default cwd and home

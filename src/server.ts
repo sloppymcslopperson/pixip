@@ -823,11 +823,34 @@ async function handleHttp(
 		}
 		if (req.method === "POST" && url.pathname === "/api/sessions/archive-inactive") {
 			const body = await readBody(req);
-			const parsed = JSON.parse(body || "{}") as { ids?: unknown };
-			const ids = Array.isArray(parsed.ids)
-				? parsed.ids.filter((id): id is string => typeof id === "string")
-				: undefined;
-			const result = await hub.archiveInactive(ids);
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(body || "{}");
+			} catch {
+				send(400, JSON.stringify({ error: "request body must be JSON" }));
+				return;
+			}
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+				send(400, JSON.stringify({ error: "request body must be a JSON object" }));
+				return;
+			}
+			const request = parsed as { ids?: unknown; olderThanMs?: unknown };
+			if (request.ids !== undefined) {
+				if (!Array.isArray(request.ids) || request.ids.some((id) => typeof id !== "string")) {
+					send(400, JSON.stringify({ error: "ids must be an array of strings" }));
+					return;
+				}
+			}
+			if (
+				request.olderThanMs !== undefined &&
+				(typeof request.olderThanMs !== "number" || !Number.isFinite(request.olderThanMs) || request.olderThanMs < 0)
+			) {
+				send(400, JSON.stringify({ error: "olderThanMs must be a non-negative finite number" }));
+				return;
+			}
+			const ids = request.ids;
+			const olderThanMs = request.olderThanMs;
+			const result = await hub.archiveInactive(ids, olderThanMs);
 			send(
 				200,
 				JSON.stringify({

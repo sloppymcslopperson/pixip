@@ -5,7 +5,14 @@ import { installDeps } from "./configure.js";
 import { listSessions } from "./dashboardApi.js";
 import { openDirectorySheet } from "./dashboardPicker.js";
 import { openNewWorktreeSheet, openWorktreeSheet } from "./dashboardWorktree.js";
-import { bulkArchiveTargets, draftInputValue, findProject, groupDisplay, projectSummary } from "./dashboardModel.js";
+import {
+	inactiveSessions,
+	draftInputValue,
+	findProject,
+	groupDisplay,
+	projectSummary,
+	staleArchiveOptions,
+} from "./dashboardModel.js";
 import { beginNewSession } from "./navigation.js";
 import { escapeHtml, relativeTime } from "./render.js";
 import { displayState } from "./sessionInfo.js";
@@ -37,6 +44,7 @@ export async function refreshDashboard() {
 export function renderList(sessions, defaultCwd = state.defaultCwd, home = state.home) {
 	const draft = ui.list.querySelector("#new-row input")?.value;
 	closeGroupMenu();
+	closeStaleMenu();
 	state.sessions = Array.isArray(sessions) ? sessions : [];
 	if (typeof defaultCwd === "string") state.defaultCwd = defaultCwd;
 	if (typeof home === "string") state.home = home;
@@ -71,15 +79,8 @@ export function renderList(sessions, defaultCwd = state.defaultCwd, home = state
 	});
 	ui.list.append(form);
 
-	const targets = bulkArchiveTargets(state.sessions);
-	if (targets.length > 0) {
-		const bulk = document.createElement("button");
-		bulk.type = "button";
-		bulk.className = "bulk-archive";
-		bulk.textContent = `archive inactive (${targets.length})`;
-		bulk.title = "Archive stopped sessions, keeping the newest in a group with no active sessions";
-		bulk.addEventListener("click", () => void deps.archiveInactive(targets));
-		ui.list.append(bulk);
+	if (inactiveSessions(state.sessions).length > 0) {
+		ui.list.append(renderStaleArchiveControl(staleArchiveOptions(state.sessions)));
 	}
 
 	const groups = groupSessionTree(state.sessions);
@@ -184,6 +185,92 @@ function makeGroupAdd(group, head) {
 		});
 	}
 	return add;
+}
+
+let staleMenu = null;
+
+function closeStaleMenu() {
+	if (!staleMenu) return;
+	const current = staleMenu;
+	staleMenu = null;
+	current.menu.hidden = true;
+	current.trigger.setAttribute("aria-expanded", "false");
+	document.removeEventListener("click", onStaleDocumentClick, true);
+	document.removeEventListener("keydown", onStaleDocumentKey, true);
+}
+
+function onStaleDocumentClick(event) {
+	if (staleMenu?.wrap.contains(event.target)) return;
+	closeStaleMenu();
+}
+
+function onStaleDocumentKey(event) {
+	if (event.key !== "Escape" || !staleMenu) return;
+	event.preventDefault();
+	event.stopPropagation();
+	const trigger = staleMenu.trigger;
+	closeStaleMenu();
+	trigger.focus();
+}
+
+function openStaleMenu(wrap, trigger, menu) {
+	closeStaleMenu();
+	menu.hidden = false;
+	trigger.setAttribute("aria-expanded", "true");
+	staleMenu = { wrap, trigger, menu };
+	// Capture so a tap anywhere outside dismisses before its target handles it.
+	document.addEventListener("click", onStaleDocumentClick, true);
+	document.addEventListener("keydown", onStaleDocumentKey, true);
+}
+
+function renderStaleArchiveControl(options) {
+	const wrap = document.createElement("div");
+	wrap.className = "bulk-archive-wrap";
+	const trigger = document.createElement("button");
+	trigger.type = "button";
+	trigger.className = "bulk-archive stale-trigger";
+	trigger.textContent = "archive stale";
+	trigger.title = "Archive stopped sessions by age, keeping the newest in a group with no active sessions";
+	trigger.setAttribute("aria-haspopup", "menu");
+	trigger.setAttribute("aria-expanded", "false");
+	trigger.setAttribute("aria-label", "Archive stale sessions");
+	const menu = document.createElement("div");
+	menu.className = "stale-menu";
+	menu.setAttribute("role", "menu");
+	menu.setAttribute("aria-label", "Archive stale by age");
+	menu.hidden = true;
+	for (const option of options) {
+		const item = document.createElement("button");
+		item.type = "button";
+		item.className = "stale-option";
+		item.dataset.range = option.key;
+		item.setAttribute("role", "menuitem");
+		item.disabled = option.count === 0;
+		item.setAttribute("aria-disabled", String(option.count === 0));
+		const label = document.createElement("span");
+		label.className = "stale-option-label";
+		label.textContent = option.label;
+		const count = document.createElement("span");
+		count.className = "stale-option-count";
+		count.textContent = String(option.count);
+		count.setAttribute("aria-label", `${option.count} target${option.count === 1 ? "" : "s"}`);
+		item.append(label, count);
+		if (option.count > 0) {
+			item.addEventListener("click", (event) => {
+				event.stopPropagation();
+				closeStaleMenu();
+				deps.archiveInactive(option);
+			});
+		}
+		menu.append(item);
+	}
+	trigger.addEventListener("click", (event) => {
+		event.stopPropagation();
+		if (staleMenu?.wrap === wrap) closeStaleMenu();
+		else openStaleMenu(wrap, trigger, menu);
+	});
+	wrap.append(trigger, menu);
+	return wrap;
 }
 
 function makeGroupControl(group, collapsed, canToggle, hidden) {

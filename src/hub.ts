@@ -519,9 +519,10 @@ export class Hub {
 		return await hubStore.deleteSession.apply(this, arguments as any);
 	}
 
-	/** Archive the requested stopped sessions (all of them when `ids` is omitted), skipping failures so one bad file cannot block the batch. Sessions with `protected` set are never included. */
+	/** Archive the requested stopped sessions (all of them when `ids` is omitted), skipping failures so one bad file cannot block the batch. Sessions with `protected` set are never included. An optional `olderThanMs` keeps only sessions whose `lastActivity` is at least that old (inclusive; missing last activity counts as stale); omitted means every inactive session. */
 	async archiveInactive(
 		ids?: string[],
+		olderThanMs?: number,
 	): Promise<{ archived: SessionInfo[]; failed: Array<{ id: string; error: string }> }> {
 		return await hubStore.archiveInactive.apply(this, arguments as any);
 	}
