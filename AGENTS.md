@@ -35,6 +35,11 @@ case warnings are appropriate.
 In the case of ambiguity, ask the human unless they've said that you should work
 autonomously. 
 
+**No work without explicit approval.** Do not start implementing, dispatching
+other sessions, or otherwise acting on a task until the human has explicitly
+approved that work. Stating a plan or intent (yours or the human's) is not
+approval to act. When in doubt, ask and wait.
+
 ## Layout
 
 - `cmd/pixip/` — daemon entry point.
