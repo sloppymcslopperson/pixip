@@ -7,6 +7,7 @@
 // open, server muted) so returning reuses the warm socket instead of paying a
 // WebSocket handshake.
 import { state } from "./kernel/state.js";
+import { csrfToken } from "./csrf.js";
 
 const DASHBOARD = "";
 const OPEN = 1;
@@ -15,6 +16,7 @@ export const PARKED_LIMIT = 2;
 
 let onFrame = () => {};
 let onClose = () => {};
+let onGap = () => {};
 
 /** key -> { key, sessionId, ws, parked } */
 const connections = new Map();
@@ -41,7 +43,9 @@ function removeParked(key) {
 }
 
 function sendOn(conn, frame) {
-	if (conn.ws.readyState === OPEN) conn.ws.send(JSON.stringify(frame));
+	const payload = JSON.stringify(frame);
+	if (conn.ws.readyState === OPEN) conn.ws.send(payload);
+	else if (conn.ws.readyState === 0) conn.outbox.push(payload);
 }
 
 function closeConnection(conn) {
@@ -50,6 +54,7 @@ function closeConnection(conn) {
 	removeParked(conn.key);
 	if (activeKey === conn.key) setActive(null);
 	// Intentional closes never run the reconnect/backoff path.
+	conn.outbox.length = 0;
 	conn.ws.onopen = null;
 	conn.ws.onmessage = null;
 	conn.ws.onclose = null;
@@ -69,6 +74,9 @@ function evictParked() {
 			parked.shift();
 			continue;
 		}
+		// An evicted parked socket loses its event stream: the client's background
+		// store is now cold and activation must resume from the durable cursor.
+		onGap(conn.sessionId);
 		closeConnection(conn);
 	}
 }
@@ -76,11 +84,14 @@ function evictParked() {
 export function configureTransport(handlers) {
 	onFrame = typeof handlers?.onFrame === "function" ? handlers.onFrame : () => {};
 	onClose = typeof handlers?.onClose === "function" ? handlers.onClose : () => {};
+	onGap = typeof handlers?.onGap === "function" ? handlers.onGap : () => {};
 }
 
 export function socketUrl(sessionId, cursor = null) {
 	const scheme = location.protocol === "https:" ? "wss" : "ws";
 	const params = new URLSearchParams();
+	const token = csrfToken();
+	if (token) params.set("csrf", token);
 	if (sessionId) params.set("session", sessionId);
 	// Reconnect with the durable entry cursor when this page already holds the
 	// transcript: the hub then sends only the delta instead of the full window.
@@ -104,12 +115,14 @@ export function connect(sessionId, cursor = null) {
 	if (existing) closeConnection(existing);
 
 	const ws = new WebSocket(socketUrl(sessionId, cursor));
-	const conn = { key, sessionId: sessionOf(key), ws, parked: false };
+	const conn = { key, sessionId: sessionOf(key), ws, parked: false, outbox: [] };
 	connections.set(key, conn);
 	setActive(key);
 	ws.onopen = () => {
 		if (connections.get(key) !== conn) return;
 		if (activeKey === key) state.retries = 0;
+		const pending = conn.outbox.splice(0);
+		for (const frame of pending) ws.send(frame);
 	};
 	ws.onmessage = (event) => {
 		let frame;
@@ -121,12 +134,16 @@ export function connect(sessionId, cursor = null) {
 		onFrame(conn.sessionId, frame);
 	};
 	ws.onclose = () => {
+		conn.outbox.length = 0;
 		if (connections.get(key) !== conn) return;
 		connections.delete(key);
 		removeParked(key);
 		// A parked socket that dies is evicted silently; only the active socket
-		// owns the reconnect/backoff path.
-		if (conn.parked || activeKey !== key) return;
+		// owns the reconnect/backoff path. Its background store must go cold.
+		if (conn.parked || activeKey !== key) {
+			onGap(conn.sessionId);
+			return;
+		}
 		setActive(null);
 		// A dropped socket does not kill the child, but this page no longer tracks
 		// the card or the one-at-a-time guard; the snapshot restores the transcript.

@@ -5,6 +5,11 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<meta name="color-scheme" content="dark" />
 		<meta name="theme-color" content="#16141f" />
+		<meta name="apple-mobile-web-app-capable" content="yes" />
+		<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+		<meta name="apple-mobile-web-app-title" content="pixip" />
+		<link rel="manifest" href="/manifest.webmanifest" />
+		<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
 		<title>pixip</title>
 		<link rel="stylesheet" href="/base.css" />
 		<link rel="stylesheet" href="/transcript.css" />
@@ -12,8 +17,9 @@
 		<link rel="stylesheet" href="/status.css" />
 		<link rel="stylesheet" href="/composer.css" />
 		<link rel="stylesheet" href="/sheets.css" />
+		<link rel="stylesheet" href="/search.css" />
 		<link rel="stylesheet" href="/surface.css" />
-		<link rel="icon" href="data:," />
+		<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
 	</head>
 	<body>
 		<header id="bar">
@@ -36,6 +42,25 @@
 							A+
 						</button>
 					</div>
+					<button
+						id="activity-mode"
+						class="ghost activity-mode"
+						type="button"
+						aria-label="Activity affordance mode"
+						aria-controls="log"
+					>
+						activity: icons → summary
+					</button>
+					<button
+						id="search-toggle"
+						class="ghost search-toggle"
+						type="button"
+						aria-label="Search conversation"
+						title="Search (Ctrl/Cmd+F)"
+						hidden
+					>
+						find
+					</button>
 					<button id="reload" class="ghost" aria-label="Reload assets and config">reload</button>
 				</div>
 				<button
@@ -53,8 +78,87 @@
 		</header>
 
 		<main id="list" hidden></main>
+		<main id="inbox-page" hidden aria-label="Inbox"></main>
 		<main id="session" hidden>
+			<section id="search-panel" hidden aria-label="Search conversation">
+				<div class="search-head">
+					<input
+						id="search-input"
+						type="search"
+						placeholder="search this conversation…"
+						autocomplete="off"
+						spellcheck="false"
+						aria-label="Search query"
+					/>
+					<button
+						id="search-options-toggle"
+						type="button"
+						class="ghost"
+						aria-expanded="false"
+						aria-controls="search-options"
+					>
+						options
+					</button>
+					<button id="search-close" type="button" class="ghost" aria-label="Close search">×</button>
+				</div>
+				<div id="search-options" class="search-options" hidden>
+					<label class="search-field">
+						<span>mode</span>
+						<select id="search-mode">
+							<option value="smart">smart (all terms)</option>
+							<option value="exact">exact phrase</option>
+							<option value="regex">regex</option>
+						</select>
+					</label>
+					<label class="search-field">
+						<span>from</span>
+						<select id="search-role">
+							<option value="all">everyone</option>
+							<option value="human">you</option>
+							<option value="assistant">pi</option>
+							<option value="agent">agent messages</option>
+						</select>
+					</label>
+					<label class="search-field">
+						<span>sort</span>
+						<select id="search-sort">
+							<option value="relevance">relevance</option>
+							<option value="newest">newest</option>
+						</select>
+					</label>
+					<label class="search-check">
+						<input id="search-case" type="checkbox" />
+						case sensitive
+					</label>
+					<label class="search-check">
+						<input id="search-word" type="checkbox" />
+						whole word
+					</label>
+					<label class="search-check">
+						<input id="search-thinking" type="checkbox" />
+						thinking
+					</label>
+					<label class="search-check">
+						<input id="search-tools" type="checkbox" />
+						tool calls &amp; output
+					</label>
+				</div>
+				<div id="search-status" class="search-status" aria-live="polite"></div>
+				<div id="search-results" class="search-results"></div>
+				<div id="search-preview" class="search-preview" hidden></div>
+			</section>
 			<div id="log"></div>
+			<section id="activity-drawer" hidden aria-label="Activity log">
+				<div class="activity-drawer-head">
+					<div class="activity-drawer-title">activity</div>
+					<div class="activity-drawer-status" aria-live="polite"></div>
+					<button id="activity-drawer-close" class="activity-drawer-close" type="button" aria-label="Close activity">
+						×
+					</button>
+				</div>
+				<div class="activity-drawer-log" tabindex="0"></div>
+			</section>
+			<section id="display-surface" hidden aria-label="Display surface"></section>
 			<section id="surface" hidden aria-label="Extension request"></section>
 			<button id="jump" class="jump" type="button" aria-label="Jump to newest" hidden>↓ jump to newest</button>
 		</main>
@@ -79,14 +183,17 @@
 					>
 						+
 					</button>
-					<textarea
+					<div
 						id="input"
-						rows="1"
-						placeholder="message pi…"
-						autocomplete="off"
+						class="composer-input is-empty"
+						contenteditable="true"
+						role="textbox"
+						aria-multiline="true"
+						aria-label="message pi"
+						data-placeholder="message pi…"
 						autocapitalize="sentences"
 						spellcheck="false"
-					></textarea>
+					></div>
 					<button id="send" type="submit" aria-label="Send">↑</button>
 				</div>
 				<input id="image-input" type="file" accept="image/*" hidden />
@@ -100,6 +207,15 @@
 				<div class="fline stats"><span class="left"></span><span class="right"></span></div>
 			</footer>
 		</div>
+
+		<button id="inbox-bar" class="inbox-bar" type="button" hidden aria-label="Open inbox">
+			<span class="inbox-bar-icon" aria-hidden="true">✉</span>
+			<span class="inbox-bar-text">
+				<span id="inbox-bar-subject" class="inbox-bar-subject">inbox</span>
+				<span id="inbox-bar-preview" class="inbox-bar-preview">no messages yet</span>
+			</span>
+			<span id="inbox-badge" class="inbox-badge" hidden></span>
+		</button>
 
 		<div id="sheet" hidden role="dialog" aria-modal="true"></div>
 		<div id="toast" hidden></div>

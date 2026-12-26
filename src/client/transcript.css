@@ -1,4 +1,14 @@
 /* ---- transcript blocks ---- */
+/* Assistant entries can carry a finalized thought box and an answer block as
+   siblings; the container keeps the log's block rhythm inside the wrapper. */
+.entry {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.entry > * {
+	flex: 0 0 auto;
+}
 .block {
 	border-left: 2px solid transparent;
 	padding-left: 10px;
@@ -10,11 +20,77 @@
 	color: var(--fg-faint);
 	margin-bottom: 2px;
 }
+/* The action buttons sit inline with the speaker byline, never covering prose. */
+.block-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-width: 0;
+	margin-bottom: 2px;
+}
+.block-head .who {
+	flex: 1 1 auto;
+	min-width: 0;
+	margin-bottom: 0;
+	overflow-wrap: anywhere;
+}
+.block .who.has-time {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+}
+.block .who.has-time > .who-text {
+	min-width: 0;
+}
+.msg-time {
+	flex: none;
+	margin-left: auto;
+	color: var(--fg-faint);
+	font-size: 0.92em;
+	font-variant-numeric: tabular-nums;
+	letter-spacing: normal;
+	text-transform: none;
+	white-space: nowrap;
+}
+.block-head > .reftag-actions,
+.tool-head > .reftag-actions {
+	flex: none;
+	margin-top: 0;
+	margin-left: auto;
+}
 .block .text {
 	overflow-wrap: anywhere;
 }
 .block.user .text {
 	white-space: pre-wrap;
+}
+/* Ref tags inside a sent user message: the composer chip language, inline and
+   display-only. Composer chips navigate; these stay inert. */
+.reftag-inline {
+	display: inline-flex;
+	align-items: center;
+	max-width: 100%;
+	margin: 0 1px;
+	padding: 1px 7px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--bg-soft);
+	color: var(--fg-dim);
+	font-size: 0.85em;
+	line-height: 1.5;
+	white-space: normal;
+	vertical-align: baseline;
+}
+.reftag-inline-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.reftag-inline.inbox {
+	border-style: dashed;
 }
 /* Streaming deltas are raw markdown in one text node: keep their newlines. */
 .block .text.live-text {
@@ -30,6 +106,50 @@
 }
 .block.user .who {
 	color: var(--user);
+}
+/* Inbound inter-agent message: the marker is gone, the sender is the link. */
+.block.user.agent-message {
+	border-left-color: var(--accent);
+	padding: 7px 10px;
+	border-radius: 0 9px 9px 0;
+	background: color-mix(in srgb, var(--accent) 7%, var(--bg-soft));
+}
+.block.user.agent-message .who {
+	display: block;
+	color: var(--fg-dim);
+	text-transform: none;
+	letter-spacing: normal;
+	font-size: 0.78em;
+	overflow-wrap: anywhere;
+}
+.block.user.agent-message .who.has-time {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+}
+.block.user.agent-message .agent-sender {
+	color: var(--accent);
+	font-weight: 700;
+}
+button.agent-sender {
+	padding: 0;
+	border: 0;
+	background: none;
+	font: inherit;
+	cursor: pointer;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	overflow-wrap: anywhere;
+}
+button.agent-sender:hover,
+button.agent-sender:focus-visible {
+	color: var(--fg);
+}
+.block.user.agent-message .text.agent-empty:empty::after {
+	content: "This message has no content. This is a bug.";
+	color: var(--fg-faint);
+	font-style: italic;
 }
 /* Recorded user-message images: tap to enlarge. */
 .msg-images {
@@ -63,28 +183,106 @@
 	margin: 0 auto;
 	border-radius: 10px;
 }
-/* Small fork affordance on snapshot user blocks (08); live-painted blocks gain
-   it on the next snapshot, when their entry id is known. */
-.fork-action {
-	margin-left: auto;
+/* Per-message reftag actions: `#` inserts the tag, `…` opens fork and the
+   tag-plus-excerpt escape hatch. In flow at the block's bottom-right corner so
+   they never cover text at phone widths. */
+.reftag-actions {
+	display: flex;
+	justify-content: flex-end;
+	align-items: center;
+	gap: 4px;
+	margin-top: 2px;
+	opacity: 0.55;
+}
+.reftag-actions:hover,
+.reftag-actions:focus-within {
+	opacity: 1;
+}
+.reftag-actions button {
 	background: none;
 	border: 1px solid var(--line);
 	border-radius: 6px;
-	padding: 0 5px;
-	font-size: 0.85em;
-	letter-spacing: 0;
-	text-transform: none;
+	padding: 0 6px;
+	font: inherit;
+	font-size: 0.8em;
+	line-height: 1.5;
 	color: var(--fg-faint);
+	cursor: pointer;
 }
-.fork-action:hover {
+.reftag-actions button:hover {
 	color: var(--accent);
 	border-color: var(--accent);
+}
+.reftag-actions .activity-wrench {
+	white-space: nowrap;
+}
+.reftag-actions .activity-wrench.selected {
+	border-color: var(--accent);
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg-soft));
+}
+.reftag-menu {
+	position: fixed;
+	z-index: 60;
+	display: flex;
+	flex-direction: column;
+	min-width: 9rem;
+	padding: 4px;
+	background: var(--bg-raised);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	box-shadow: 0 6px 18px rgb(0 0 0 / 35%);
+}
+.reftag-menu button {
+	text-align: left;
+	border: 0;
+	border-radius: 5px;
+	padding: 5px 8px;
+	font: inherit;
+	color: var(--fg-dim);
+	background: none;
+	cursor: pointer;
+}
+.reftag-menu button:hover {
+	background: var(--bg-soft);
+	color: var(--accent);
+}
+@keyframes reftag-flash {
+	0%,
+	35% {
+		outline: 2px solid var(--accent);
+		outline-offset: 3px;
+	}
+	100% {
+		outline: 2px solid transparent;
+		outline-offset: 3px;
+	}
+}
+.block.reftag-flash {
+	animation: reftag-flash 1.5s ease-out;
+}
+@media (pointer: coarse) {
+	.reftag-actions {
+		opacity: 0.8;
+	}
 }
 .block.assistant {
 	border-left-color: var(--accent);
 }
 .block.assistant .who {
 	color: var(--accent);
+}
+/* A failed turn: Pi sends an assistant message with no content and an
+   errorMessage. Show it as a red block instead of nothing at all. */
+.block.assistant.error {
+	border-left-color: var(--err);
+}
+.block.assistant.error .who {
+	color: var(--err);
+}
+.block.assistant.error .text {
+	white-space: pre-wrap;
+	color: color-mix(in srgb, var(--err) 80%, var(--fg));
 }
 .block.meta {
 	border-left-color: var(--line);
@@ -97,12 +295,26 @@
 	font-style: italic;
 }
 /* Transient placeholder shown from agent_start until the real thinking box or
-   text arrives; removed by the client, never part of a persisted entry. */
+   text arrives; removed by the client, never part of a persisted entry. When
+   thinking text exists it becomes a disclosure with the live thought inside. */
 .block.thinking-indicator {
 	border-left-color: var(--accent);
 	color: var(--fg-faint);
 	font-style: italic;
+}
+.block.thinking-indicator > summary {
+	cursor: pointer;
+}
+.block.thinking-indicator.active > summary {
 	animation: think-pulse 1.4s ease-in-out infinite;
+}
+.block.thinking-indicator .think-live {
+	margin: 6px 0 0;
+	color: var(--fg-dim);
+	font-size: 0.87em;
+	font-style: normal;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
 }
 @keyframes think-pulse {
 	50% {
@@ -111,6 +323,121 @@
 }
 .block.restart {
 	border-left-color: var(--accent);
+	color: var(--fg-dim);
+}
+.block.reload {
+	border-left-color: var(--accent);
+	color: var(--fg-dim);
+}
+.restart-confirm {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.restart-confirm .restart-pause {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font: inherit;
+	color: var(--fg-dim);
+	cursor: pointer;
+}
+.restart-confirm .restart-force {
+	margin-left: auto;
+	padding: 4px 10px;
+	border: 1px solid var(--accent);
+	border-radius: 6px;
+	background: transparent;
+	color: var(--accent);
+	font: inherit;
+	cursor: pointer;
+}
+.restart-confirm .restart-force + .restart-force {
+	margin-left: 0;
+}
+/* Several follow-up actions (wait/cancel) stack as full-width rows. */
+.restart-confirm.restart-actions {
+	flex-direction: column;
+	align-items: stretch;
+}
+.restart-confirm.restart-actions .restart-force {
+	margin-left: 0;
+	text-align: left;
+}
+.restart-confirm .restart-force:active {
+	background: var(--accent);
+	color: var(--bg);
+}
+/* Compaction is a long-running operation: keep a visible row, not a toast. */
+.block.compaction-indicator {
+	border-left-color: var(--warn);
+	color: var(--fg-dim);
+	font-variant-numeric: tabular-nums;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 10px;
+}
+.compaction-status {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.compaction-control {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 8px;
+}
+.compaction-control button {
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--bg-soft);
+	color: var(--fg-dim);
+	font-size: 0.8em;
+	line-height: 1.5;
+	padding: 2px 10px;
+	cursor: pointer;
+}
+.compaction-control button:hover,
+.compaction-control button:focus-visible {
+	border-color: var(--accent);
+	color: var(--fg);
+}
+.compaction-control .compaction-cancel-confirm {
+	border-color: var(--warn);
+	color: var(--warn);
+}
+.compaction-confirm {
+	color: var(--warn);
+}
+/* Full history is kept; the boundary is a collapsed marker in the timeline. */
+details.compact-boundary {
+	background: var(--bg-soft);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	padding: 0;
+}
+details.compact-boundary > summary {
+	cursor: pointer;
+	padding: 7px 9px;
+	font-size: 0.83em;
+	color: var(--fg-dim);
+	list-style: none;
+}
+details.compact-boundary > summary::-webkit-details-marker {
+	display: none;
+}
+details.compact-boundary > summary::before {
+	content: "▸";
+	color: var(--fg-faint);
+	margin-right: 6px;
+}
+details.compact-boundary[open] > summary::before {
+	content: "▾";
+}
+details.compact-boundary > .meta-body {
+	padding: 0 9px 9px;
 	color: var(--fg-dim);
 }
 /* "load earlier": a full-width affordance above the oldest painted entry. */
@@ -149,7 +476,7 @@
 .load-full:disabled {
 	opacity: 0.6;
 }
-details.tool > .load-full {
+.tool > .load-full {
 	margin: 0 9px 9px;
 }
 .meta-head {
@@ -291,17 +618,6 @@ details.tool > .load-full {
 	border-bottom: 0;
 }
 
-details.think {
-	margin: 6px 0;
-	color: var(--fg-dim);
-	font-size: 0.87em;
-}
-details.think summary {
-	cursor: pointer;
-	color: var(--fg-faint);
-	font-size: 0.92em;
-}
-
 details.tool {
 	margin: 6px 0;
 	background: var(--bg-soft);
@@ -357,8 +673,92 @@ details.tool.error > summary .tool-name {
 	overflow: auto;
 	color: #cfc9e0;
 }
+.tool-out a {
+	color: var(--accent);
+}
+.tool-body {
+	display: flex;
+	flex-direction: column;
+}
+.tool-section {
+	border-top: 1px solid var(--line);
+}
+.tool-section-label {
+	padding: 6px 9px 0;
+	font-size: 0.72em;
+	font-weight: 700;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--fg-faint);
+}
+.tool-body > .tool-section > .tool-out,
+.tool-in {
+	margin: 0;
+	padding: 5px 9px 9px;
+	border-top: 0;
+	font-size: 0.833em;
+	line-height: 1.4;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	overflow: auto;
+	color: #cfc9e0;
+}
+.tool-body > .tool-section > .tool-out {
+	max-height: 60dvh;
+}
+.tool-in {
+	max-height: 30dvh;
+}
 details.tool.empty > summary {
 	color: var(--fg-faint);
+}
+
+/* show_image_to_user: the image is the result, so it stays visible while the
+   text output stays folded. */
+.tool.image-card {
+	margin: 6px 0;
+	background: var(--bg-soft);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	overflow: hidden;
+}
+.tool.image-card > .tool-head {
+	padding: 7px 9px;
+	font-size: 0.833em;
+	display: flex;
+	gap: 6px;
+	align-items: baseline;
+}
+.tool.image-card > .tool-images {
+	padding: 0 9px 9px;
+}
+.tool.image-card > .tool-text {
+	border-top: 1px solid var(--line);
+}
+.tool.image-card > .tool-text > summary {
+	cursor: pointer;
+	padding: 7px 9px;
+	font-size: 0.833em;
+	list-style: none;
+	display: flex;
+	gap: 6px;
+	align-items: baseline;
+}
+.tool.image-card > .tool-text > summary::-webkit-details-marker {
+	display: none;
+}
+.tool.image-card > .tool-text > summary::before {
+	content: "▸";
+	color: var(--fg-faint);
+}
+.tool.image-card > .tool-text[open] > summary::before {
+	content: "▾";
+}
+.tool.image-card > .tool-text > .tool-out {
+	border-top: 0;
+}
+.tool.image-card.error > .tool-head .tool-name {
+	color: var(--err);
 }
 
 /* ---- bash cards (!cmd / !!cmd) ---- */
@@ -400,6 +800,27 @@ details.tool.empty > summary {
 	color: var(--warn);
 	border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
 }
+.block.bash .bash-abort {
+	flex: none;
+	align-self: center;
+	padding: 2px 8px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--bg-raised);
+	color: var(--fg-dim);
+	font-size: 0.83em;
+	line-height: 1.4;
+	cursor: pointer;
+}
+.block.bash .bash-abort:hover,
+.block.bash .bash-abort:focus-visible {
+	color: var(--err);
+	border-color: var(--err);
+}
+.block.bash .bash-abort:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
 .block.bash .bash-out {
 	margin: 0;
 	padding: 9px;
@@ -433,4 +854,263 @@ details.tool.empty > summary {
 }
 .block.bash.error .bash-meta {
 	color: var(--err);
+}
+
+/* Peer notice (07): live-directory sharing, not history. Dismissed per open. */
+.block.peer-notice {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	border-left-color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 9%, transparent);
+	border-radius: 8px;
+	padding: 8px 10px;
+	font-size: 0.82em;
+	color: var(--fg-dim);
+}
+.peer-notice .peer-label {
+	flex: 1 1 100%;
+	color: var(--fg-faint);
+	font-size: 0.9em;
+}
+.peer-notice .peer-open {
+	background: var(--bg-soft);
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	padding: 2px 9px;
+	color: var(--accent);
+	font-size: 0.92em;
+}
+.peer-notice .peer-open:hover {
+	border-color: var(--accent);
+}
+.peer-notice .peer-dismiss {
+	margin-left: auto;
+	background: none;
+	border: 0;
+	color: var(--fg-faint);
+	font-size: 1.1em;
+	line-height: 1;
+	padding: 2px 4px;
+}
+
+/* Trailing activity without an owning message gets a standalone wrench. */
+.activity-trailing {
+	display: flex;
+	margin-left: 12px;
+}
+.activity-trailing .activity-wrench {
+	padding: 2px 9px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--bg-soft);
+	color: var(--fg-dim);
+	font: inherit;
+	font-size: 0.77em;
+	line-height: 1.45;
+	cursor: pointer;
+}
+.activity-trailing .activity-wrench.selected {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+
+/* Live temporary activity row: compact chips or one summary button while an
+   agent is actively working; completed messages use the wrench button instead. */
+.activity-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 5px;
+	margin: 6px 0 0;
+	min-width: 0;
+}
+#log > .activity-row {
+	margin: 0 0 0 12px;
+}
+.tool-host > .activity-row {
+	margin-left: 0;
+}
+.activity-chip,
+.activity-summary {
+	max-width: 100%;
+	min-width: 0;
+	padding: 2px 9px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--bg-soft);
+	color: var(--fg-dim);
+	font: inherit;
+	font-size: 0.77em;
+	line-height: 1.45;
+	cursor: pointer;
+	overflow-wrap: anywhere;
+}
+.activity-chip {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.activity-chip.thinking {
+	color: var(--fg-faint);
+}
+.activity-chip.tool {
+	color: var(--warn);
+}
+.activity-chip.bash {
+	color: var(--ok);
+}
+.activity-chip.active {
+	border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+	color: var(--accent);
+}
+.activity-chip.error {
+	border-color: color-mix(in srgb, var(--err) 55%, var(--line));
+	color: var(--err);
+}
+.activity-summary {
+	text-align: left;
+	white-space: normal;
+}
+.activity-chip:hover,
+.activity-chip:focus-visible,
+.activity-summary:hover,
+.activity-summary:focus-visible {
+	border-color: var(--accent);
+	color: var(--fg);
+}
+.activity-row.selected .activity-chip,
+.activity-row.selected .activity-summary {
+	border-color: var(--accent);
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg-soft));
+}
+.activity-row.live-temp .activity-chip.active {
+	animation: think-pulse 1.4s ease-in-out infinite;
+}
+
+/* Shared activity drawer: north of the composer, content-sized with its own
+   capped internal scroll (a deliberate second scroll container). The cap
+   leaves only a thin sliver of transcript visible so long activity logs use
+   almost the whole session height. */
+#activity-drawer {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	max-width: 104ch;
+	min-height: 0;
+	max-height: calc(100% - var(--surface-history-sliver, 2.5rem));
+	margin-inline: auto;
+	background: var(--bg-soft);
+	border-top: 1px solid var(--line);
+}
+#activity-drawer[hidden] {
+	display: none;
+}
+#session:has(#surface:not([hidden])) #activity-drawer,
+#session:has(#display-surface:not([hidden])) #activity-drawer {
+	max-height: 30%;
+}
+.activity-drawer-head {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px var(--pad) 5px;
+}
+.activity-drawer-title {
+	font-size: 10.5px;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--fg-faint);
+	white-space: nowrap;
+}
+.activity-drawer-status {
+	flex: 1;
+	min-width: 0;
+	font-size: 11.5px;
+	color: var(--fg-dim);
+	overflow-wrap: anywhere;
+}
+.activity-drawer-status[data-state="sent"] {
+	color: var(--ok);
+}
+.activity-drawer-status[data-state="live"] {
+	color: var(--accent);
+}
+.activity-drawer-close {
+	flex: none;
+	width: 30px;
+	height: 30px;
+	padding: 0;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--bg-raised);
+	color: var(--fg-dim);
+	font-size: 18px;
+	line-height: 1;
+	cursor: pointer;
+}
+.activity-drawer-close:hover,
+.activity-drawer-close:focus-visible {
+	color: var(--fg);
+	border-color: var(--accent);
+}
+.activity-drawer-log {
+	flex: 0 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	padding: 2px var(--pad) 10px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.activity-drawer-empty {
+	font-size: 12px;
+	color: var(--fg-dim);
+	padding: 4px 2px;
+}
+.activity-entry {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+}
+.activity-entry .thinking-indicator,
+.activity-entry details.tool {
+	margin: 0;
+}
+.activity-entry .load-full {
+	margin: 4px 0 0;
+}
+.bash-disclosure {
+	background: var(--bg-soft);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	overflow: hidden;
+}
+.bash-disclosure > summary {
+	cursor: pointer;
+	padding: 6px 9px;
+	font-size: 0.8em;
+	color: var(--fg-dim);
+	list-style: none;
+}
+.bash-disclosure > summary::-webkit-details-marker {
+	display: none;
+}
+.bash-disclosure > summary::before {
+	content: "▸ ";
+	color: var(--fg-faint);
+}
+.bash-disclosure[open] > summary::before {
+	content: "▾ ";
+}
+.bash-disclosure > .block.bash {
+	border-left: 0;
+	border-top: 1px solid var(--line);
+	border-radius: 0;
+	padding-left: 0;
 }

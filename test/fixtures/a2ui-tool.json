@@ -1,0 +1,117 @@
+{
+	"title": "A2UI tool fixture",
+	"mode": "a2ui",
+	"surfaceId": "a2ui-tool",
+	"messages": [
+		{
+			"version": "1.0",
+			"createSurface": {
+				"surfaceId": "a2ui-tool",
+				"catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+				"sendDataModel": false,
+				"dataModel": {
+					"user": "Ada",
+					"choice": ["a"],
+					"note": ""
+				},
+				"components": [
+					{
+						"id": "root",
+						"component": "Column",
+						"children": ["c1", "c2", "c3", "c4", "c5"]
+					},
+					{
+						"id": "c1",
+						"component": "Text",
+						"text": "Review request for",
+						"variant": "caption"
+					},
+					{
+						"id": "c2",
+						"component": "Text",
+						"text": {
+							"@path": "/user"
+						},
+						"variant": "body"
+					},
+					{
+						"id": "c3",
+						"component": "ChoicePicker",
+						"label": "Pick one",
+						"variant": "mutuallyExclusive",
+						"options": [
+							{
+								"label": "Alpha",
+								"value": "a"
+							},
+							{
+								"label": "Beta",
+								"value": "b"
+							}
+						],
+						"value": {
+							"@path": "/choice"
+						}
+					},
+					{
+						"id": "c4",
+						"component": "TextField",
+						"label": "Note",
+						"value": {
+							"@path": "/note"
+						},
+						"placeholder": "Optional note"
+					},
+					{
+						"id": "c5",
+						"component": "Row",
+						"children": ["c6", "c8"]
+					},
+					{
+						"id": "c6",
+						"component": "Button",
+						"child": "c7",
+						"variant": "borderless",
+						"action": {
+							"event": {
+								"name": "cancel"
+							}
+						}
+					},
+					{
+						"id": "c7",
+						"component": "Text",
+						"text": "Cancel"
+					},
+					{
+						"id": "c8",
+						"component": "Button",
+						"child": "c9",
+						"variant": "primary",
+						"action": {
+							"event": {
+								"name": "approve",
+								"context": {
+									"user": {
+										"@path": "/user"
+									},
+									"choice": {
+										"@path": "/choice"
+									},
+									"note": {
+										"@path": "/note"
+									}
+								}
+							}
+						}
+					},
+					{
+						"id": "c9",
+						"component": "Text",
+						"text": "Approve"
+					}
+				]
+			}
+		}
+	]
+}

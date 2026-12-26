@@ -277,9 +277,11 @@ async function browserRun(base, id, createBusy) {
 		await page.goto(`${base}#s=${id}`, { waitUntil: "domcontentloaded", timeout: 30_000 });
 		await page.waitForFunction(() => document.querySelector("#log .block"), { timeout: 30_000 });
 		await page.goto(`${base}`, { waitUntil: "networkidle2", timeout: 30_000 });
-		await page.waitForSelector(".group-rows .row-open", { timeout: 30_000 });
+		await page.waitForSelector("#list .project-card .project-open", { timeout: 30_000 });
+		await page.click("#list .project-card .project-open");
+		await page.waitForSelector("#list .project-page .row-open", { timeout: 30_000 });
 		const started = await page.evaluate(() => performance.now());
-		await page.click(".group-rows .row-open");
+		await page.click("#list .project-page .row-open");
 		await page.waitForFunction(() => !document.querySelector("#session").hidden, { timeout: 30_000 });
 		await page.waitForFunction(() => document.querySelector("#log .block"), { timeout: 30_000 });
 		await paint();
@@ -297,9 +299,11 @@ async function browserRun(base, id, createBusy) {
 		await page.goto(`${base}#s=${id}`, { waitUntil: "domcontentloaded", timeout: 30_000 });
 		await page.waitForFunction(() => document.querySelector("#log .block"), { timeout: 30_000 });
 		await page.click("#back");
-		await page.waitForSelector(".group-rows .row-open", { timeout: 30_000 });
+		await page.waitForSelector("#list .project-card .project-open", { timeout: 30_000 });
+		await page.click("#list .project-card .project-open");
+		await page.waitForSelector("#list .project-page .row-open", { timeout: 30_000 });
 		const started = await page.evaluate(() => performance.now());
-		await page.click(".group-rows .row-open");
+		await page.click("#list .project-page .row-open");
 		await page.waitForFunction(() => !document.querySelector("#session").hidden, { timeout: 30_000 });
 		await page.waitForFunction(() => document.querySelector("#log .block"), { timeout: 30_000 });
 		await paint();
@@ -308,9 +312,11 @@ async function browserRun(base, id, createBusy) {
 	let createRun = null;
 	if (createBusy) {
 		await page.goto(`${base}`, { waitUntil: "networkidle2", timeout: 30_000 });
-		await page.waitForSelector(".group-new", { timeout: 30_000 });
+		await page.waitForSelector("#list .project-card .project-open", { timeout: 30_000 });
+		await page.click("#list .project-card .project-open");
+		await page.waitForSelector("#list .project-page .group-new", { timeout: 30_000 });
 		const started = await page.evaluate(() => performance.now());
-		await page.click(".group-new");
+		await page.click("#list .project-page .group-new");
 		await page.waitForFunction(() => !document.querySelector("#session").hidden, { timeout: 60_000 });
 		await page.waitForFunction(() => !document.querySelector("#input").disabled, { timeout: 60_000 });
 		await paint();

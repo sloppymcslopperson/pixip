@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 import type { RpcChild } from "./rpc.ts";
-import { type PiBackend } from "./backend.ts";
+import type { BackendInfo, PiBackend } from "./backend.ts";
 import { MAX_UPLOAD_BYTES, normalizeImageAttachments, safeUploadName } from "./attachments.ts";
 import { type NameSource } from "./sessionIndex.ts";
 import {
@@ -19,12 +19,16 @@ import {
 	readFromEnd,
 	transcriptEntries,
 	truncateEntries,
-	SYMBOL_PENDING,
+	isPendingKey,
 	coverageKeys,
+	hasVisibleTranscriptEntries,
 } from "./jsonl.ts";
 import { resolveSessionPolicy, type CommandLayer } from "./commands.ts";
+import type { ReloadBlocker, ReloadChildResult } from "./reload.ts";
 import { isSlashPrompt } from "./titles.ts";
-import { framePolicy } from "./wire.ts";
+import { queueKey, removeStoredQueue } from "./queueStore.ts";
+import { searchSessionFile, type SearchResponse } from "./search.ts";
+import { framePolicy, frameQueueState } from "./wire.ts";
 import type { BashResult, CommandPolicy, SessionInfo } from "./wire.ts";
 
 const run = promisify(execFile);
@@ -43,8 +47,6 @@ const run = promisify(execFile);
 
 export interface HubOptions {
 	piBin: string;
-	/** `pixip-pi-host` bin; when set, new and reattached sessions spawn it instead of `pi`. */
-	piHostBin?: string;
 	sessionsDir: string;
 	/** `<data-dir>`: where `pixip.json`, the pid/log and the index live. */
 	dataDir?: string;
@@ -67,8 +69,14 @@ export interface HubOptions {
 	pendingUiGraceMs?: number;
 	/** Extra environment for every child; `process.env` is inherited first. */
 	env?: Record<string, string | undefined>;
-	/** Spawn seam for the RPC host; defaults to the real `pi --mode rpc` child. */
+	/** Spawn seam for the Pi RPC child. */
 	backend?: PiBackend;
+	/** Version probe seam; defaults to `<command> --version`. */
+	versionProbe?: import("./backend.ts").VersionProbe;
+	/** Version probe timeout in ms. */
+	versionProbeTimeoutMs?: number;
+	/** Optional pin/replacement monitor for a configured system Pi binary. */
+	piPin?: { beforeSpawn(command: string): Promise<void> };
 	/** How long deleted sessions stay restorable in the trash. Default 60 s. */
 	trashGraceMs?: number;
 	/** Model for automatic session labels (`provider/id`); defaults to the session's model. */
@@ -90,6 +98,8 @@ interface PendingUiRequest {
 	request: Record<string, unknown>;
 	raw: string;
 	startedAt: number;
+	arrivedAt: string;
+	draft?: unknown;
 	timer?: NodeJS.Timeout;
 }
 
@@ -99,10 +109,14 @@ interface LiveSession {
 	subs: Set<Subscriber>;
 	/** Latest setStatus/setWidget records, replayed to a late subscriber. */
 	addonUi?: AddonUiCache;
-	/** Unanswered select/confirm/input/editor/panel requests, replayed on reattach. */
+	/** Unanswered Pi dialogs and direct panels, replayed on reattach. */
 	pendingUi?: Map<string, PendingUiRequest>;
-	/** Consumed `hello` from `pixip-pi-host`; never forwarded as a transcript event. */
-	host?: { protocol?: number; piVersion?: string; capabilities?: string[] };
+	/** Effective backend descriptor for this child. */
+	backend?: BackendInfo;
+	/** Whether a missing print-titles capability has already been logged. */
+	titleCapabilityWarned?: boolean;
+	/** Latest complete `queue_update`, replayed to a late subscriber and on resume. */
+	queue?: import("./wire.ts").QueueState;
 	idleTimer?: NodeJS.Timeout;
 	branch?: string;
 	footerTimer?: NodeJS.Timeout;
@@ -123,7 +137,7 @@ interface LiveSession {
 	nameSource?: NameSource;
 }
 
-type Subscriber = (frame: string, key?: string) => void;
+type Subscriber = (frame: string, key?: string, seq?: number) => void;
 
 const SESSION_FILE = /\.jsonl$/;
 
@@ -151,15 +165,25 @@ interface DiskWindow {
  */
 async function readDiskWindow(path: string, limit: number, maxBytes: number): Promise<DiskWindow> {
 	try {
-		const tail = await readFromEnd(path, maxBytes);
-		const parsed = transcriptEntries(parseEntries(tail.text, { dropFirst: tail.offset > 0 }));
-		const windowed = parsed.slice(-limit);
-		const leaf = windowed.at(-1) as { id?: unknown } | undefined;
-		return {
-			entries: truncateEntries(windowed, ENTRY_TEXT_LIMIT),
-			leafId: typeof leaf?.id === "string" ? leaf.id : null,
-			more: tail.offset > 0 || parsed.length > windowed.length,
-		};
+		const ceiling = Math.max(maxBytes, EARLIER_BYTES_CAP);
+		let budget = Math.max(1, maxBytes);
+		for (;;) {
+			const read = Math.min(budget, ceiling);
+			const tail = await readFromEnd(path, read);
+			const parsed = transcriptEntries(parseEntries(tail.text, { dropFirst: tail.offset > 0 }));
+			const windowed = parsed.slice(-limit);
+			const done =
+				tail.offset === 0 || read >= ceiling || (windowed.length >= limit && hasVisibleTranscriptEntries(windowed));
+			if (done) {
+				const leaf = windowed.at(-1) as { id?: unknown } | undefined;
+				return {
+					entries: truncateEntries(windowed, ENTRY_TEXT_LIMIT),
+					leafId: typeof leaf?.id === "string" ? leaf.id : null,
+					more: tail.offset > 0 || parsed.length > windowed.length,
+				};
+			}
+			budget *= 4;
+		}
 	} catch {
 		// Missing or unreadable file: an empty window is the honest paint.
 		return { entries: [], leafId: null, more: false };
@@ -219,6 +243,7 @@ export async function window(
 				name: found.header.name,
 				state: "stopped",
 				sessionFile: found.path,
+				...(record?.repo ? { repo: record.repo } : {}),
 				...(record?.worktree ? { worktree: record.worktree } : {}),
 				lastActivity: Date.parse(found.header.timestamp) || 0,
 			};
@@ -233,6 +258,7 @@ export async function window(
 				name: record.name,
 				state: "stopped",
 				sessionFile: record.sessionFile,
+				...(record.repo ? { repo: record.repo } : {}),
 				...(record.worktree ? { worktree: record.worktree } : {}),
 				lastActivity: Date.parse(record.createdAt) || 0,
 			};
@@ -299,6 +325,7 @@ export async function provisional(
 			name: record.name,
 			state: "starting",
 			sessionFile: record.sessionFile,
+			...(record.repo ? { repo: record.repo } : {}),
 			...(record.worktree ? { worktree: record.worktree } : {}),
 			lastActivity: Date.parse(record.createdAt) || 0,
 		};
@@ -314,6 +341,7 @@ export async function provisional(
 		name: found.header.name,
 		state: "starting",
 		sessionFile: found.path,
+		...(record?.repo ? { repo: record.repo } : {}),
 		...(record?.worktree ? { worktree: record.worktree } : {}),
 		lastActivity: Date.parse(found.header.timestamp) || 0,
 	};
@@ -362,15 +390,32 @@ export async function sessionPath(this: any, id: string): Promise<string | undef
 	return found?.path;
 }
 
+/**
+ * Full-history search over the session JSONL. The hub streams the file once per
+ * request and returns snippets only, so no transcript entries are loaded into
+ * hub memory or rendered by the client for searching.
+ */
+export async function search(this: any, id: string, options: unknown): Promise<SearchResponse> {
+	const path = await this.sessionPath(id);
+	if (!path) {
+		return await searchSessionFile("", options);
+	}
+	return await searchSessionFile(path, options);
+}
+
 export async function prompt(
 	this: any,
 	id: string,
 	text: string,
 	streamingBehavior?: "steer" | "followUp",
 	images?: unknown,
+	requestId?: string,
 ): Promise<void> {
 	const attachments = normalizeImageAttachments(images);
 	const live = this.require(id);
+	// Any accepted prompt means the interrupted turn is settled: clear the live
+	// flag and the persisted marker before the queue/echo bookkeeping.
+	this.clearInterrupted(id);
 	this.touch(live);
 	// The title call runs beside the real prompt; never wait for it here.
 	if (!live.titleAttempted && !live.info.name && (live.info.messageCount ?? 0) === 0 && text.trim()) {
@@ -385,6 +430,11 @@ export async function prompt(
 			void this.autoLabel(live, text);
 		}
 	}
+	// Register and broadcast before awaiting Pi: another tab must paint the
+	// in-flight send in the same frame, even if the prompt takes a while to ack.
+	if (typeof requestId === "string" && requestId) {
+		this.acceptPendingInput(id, { id: requestId, text, kind: streamingBehavior === "steer" ? "steer" : "prompt" });
+	}
 	try {
 		await live.proc.command(
 			{
@@ -396,6 +446,8 @@ export async function prompt(
 			{ timeoutMs: this.options.promptTimeoutMs ?? 0 },
 		);
 	} catch (error) {
+		// A rejected prompt must disappear from every tab, not just the sender.
+		if (typeof requestId === "string" && requestId) this.dropPendingInput(id, requestId);
 		// Advisory: a late/failed prompt response must not become an error toast
 		// (extension handlers legitimately outlive any timeout), so log it and
 		// let the event stream be the source of truth.
@@ -407,8 +459,8 @@ export async function prompt(
 	}
 }
 
-export async function steer(this: any, id: string, text: string, images?: unknown): Promise<void> {
-	await this.prompt(id, text, "steer", images);
+export async function steer(this: any, id: string, text: string, images?: unknown, requestId?: string): Promise<void> {
+	await this.prompt(id, text, "steer", images, requestId);
 }
 
 export async function uploadFile(
@@ -429,13 +481,31 @@ export async function uploadFile(
 
 export async function clearQueue(this: any, id: string): Promise<{ steering: string[]; followUp: string[] }> {
 	const live = this.require(id);
+	// Capture before the RPC: Pi emits its own empty `queue_update` alongside the
+	// answer, and that event already clears the live cache by the time we resume.
+	const queued = live.queue ?? { steering: [], followUp: [] };
 	const data = (await live.proc.command({ type: "clear_queue" })) as {
 		steering?: unknown;
 		followUp?: unknown;
 	} | null;
 	const texts = (value: unknown): string[] =>
 		Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
-	return { steering: texts(data?.steering), followUp: texts(data?.followUp) };
+	// Pi is the authority for what it removed, but the hub cache must converge on
+	// the same empty state even if the child skipped its own queue_update. The
+	// persisted record goes with it: a cleared queue must not come back on attach.
+	live.queue = { steering: [], followUp: [] };
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	await removeStoredQueue(this.pendingWrites, dataDir, queueKey(live.info));
+	this.broadcast(live, frameQueueState(live.queue));
+	const steering = texts(data?.steering);
+	const followUp = texts(data?.followUp);
+	// After a respawn the restored texts never reached Pi, so Pi answers empty
+	// while the hub cache still holds them. Returning the cache keeps the
+	// existing non-empty clear path (restore to composer, never auto-send).
+	if (steering.length === 0 && followUp.length === 0) {
+		return { steering: [...queued.steering], followUp: [...queued.followUp] };
+	}
+	return { steering, followUp };
 }
 
 export async function bash(
@@ -483,7 +553,7 @@ export async function reload(this: any): Promise<{ sessions: number; policy: num
 	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
 	const updates: Array<{ live: LiveSession; policy: CommandPolicy }> = [];
 	for (const [id, live] of this.live) {
-		if (id === SYMBOL_PENDING) continue;
+		if (isPendingKey(id)) continue;
 		const policy = await resolveSessionPolicy({
 			dataDir,
 			cwd: live.info.cwd,
@@ -507,7 +577,82 @@ export async function reload(this: any): Promise<{ sessions: number; policy: num
 	return { sessions: sessions.length, policy: updates.length };
 }
 
+/** Every live session that makes a daemon-wide `/reload` unsafe. */
+export function reloadBlockers(this: any): ReloadBlocker[] {
+	const blockers: ReloadBlocker[] = [];
+	for (const live of this.live.values()) {
+		const reasons: string[] = [];
+		if (live.info.id === "") reasons.push("starting");
+		else if (live.info.state !== "idle" && live.info.state !== "stopped" && live.info.state !== "error") {
+			reasons.push(live.info.state);
+		}
+		if (live.pendingUi && live.pendingUi.size > 0) reasons.push("pending UI request");
+		if (live.bashId) reasons.push("running bash");
+		if (live.thinking?.active) reasons.push("turn not settled");
+		if (reasons.length === 0) continue;
+		blockers.push({
+			id: live.info.id || live.info.logicalId || "starting",
+			...(live.info.name ? { name: live.info.name } : {}),
+			reason: reasons.join(", "),
+		});
+	}
+	return blockers;
+}
+
+/**
+ * Sessions that make a daemon restart visibly disruptive. A restart is allowed
+ * to interrupt an unsettled turn (that is what force is for), but a pending UI
+ * request or a running bash command is a concrete thing the user chose to do.
+ */
+export function restartBlockers(this: any): ReloadBlocker[] {
+	const blockers: ReloadBlocker[] = [];
+	for (const live of this.live.values()) {
+		const reasons: string[] = [];
+		if (live.info.id === "") reasons.push("starting");
+		else if (live.info.state !== "idle" && live.info.state !== "stopped" && live.info.state !== "error") {
+			reasons.push(live.info.state);
+		}
+		if (live.pendingUi && live.pendingUi.size > 0) reasons.push("pending UI request");
+		if (live.bashId) reasons.push("running bash");
+		if (reasons.length === 0) continue;
+		blockers.push({
+			id: live.info.id || live.info.logicalId || "starting",
+			...(live.info.name ? { name: live.info.name } : {}),
+			reason: reasons.join(", "),
+		});
+	}
+	return blockers;
+}
+
+/**
+ * Reload every live child after the assets/policy have been swapped by
+ * respawning it from JSONL. Failures are per-child and do not stop the
+ * remaining sessions.
+ */
+export async function reloadChildren(this: any): Promise<ReloadChildResult[]> {
+	const results: ReloadChildResult[] = [];
+	for (const live of [...this.live.values()]) {
+		if (live.info.id === "") continue;
+		const id = live.info.id as string;
+		const name = live.info.name as string | undefined;
+		try {
+			await this.respawnSession(id);
+			results.push({ id, ...(name ? { name } : {}), ok: true });
+		} catch (error) {
+			results.push({ id, ...(name ? { name } : {}), ok: false, error: (error as Error).message });
+		}
+	}
+	return results;
+}
+
 export async function abort(this: any, id: string): Promise<void> {
 	const live = this.require(id);
 	await live.proc.command({ type: "abort" });
+}
+
+/** Cancel only the running `!`/`!!` bash command (Pi RPC `abort_bash`). */
+export async function abortBash(this: any, id: string): Promise<void> {
+	const live = this.require(id);
+	if (!live.bashId) return;
+	await live.proc.command({ type: "abort_bash" });
 }

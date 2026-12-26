@@ -13,38 +13,54 @@ export const REASK_REPLY_MS = 60_000;
 /** Marks the follow-up prompt so tests and logs can identify it. */
 export const REASK_PROMPT_MARKER = "[pixip pending-ui timeout]";
 
+/**
+ * `live` is written the moment a blocking request arrives; `timedOut` replaces it
+ * once the timeout path takes over. Records written before this field existed
+ * have no `state` and are treated as `timedOut`.
+ */
+export type PendingUiState = "live" | "timedOut";
+/** Where the blocking request came from. Legacy records without this field are Pi RPC requests. */
+export type PendingUiOrigin = "pi" | "direct";
+
 export interface PendingUiRecord {
 	/** The original `extension_ui_request` id. */
 	id: string;
 	method: string;
-	/** Pi session id at timeout time. */
+	state?: PendingUiState;
+	/** Direct HTTP requests cannot be replayed after a daemon restart. */
+	origin?: PendingUiOrigin;
+	/** Pi session id when the record was written. */
 	sessionId: string;
 	/** Stable logical session id, used for the data-dir filename. */
 	logicalId?: string;
 	cwd: string;
 	/** The extension request as Pi sent it, still re-issuable by the agent. */
 	request: Record<string, unknown>;
-	/** Unsent A2UI draft captured when the user shelved the request. */
+	/** Unsent draft captured from the browser or when the user shelved the request. */
 	draft?: unknown;
 	/** The original line, preserved verbatim. */
 	raw: string;
-	timedOutAt: string;
-	timeoutMs: number;
-	attached: boolean;
+	/** ISO time the request arrived; set on live records and kept on timeout. */
+	startedAt?: string;
+	timedOutAt?: string;
+	timeoutMs?: number;
+	attached?: boolean;
 }
 
 /** Shape sent to the browser; `raw` stays in the data dir. */
 export interface ReaskRequest {
 	id: string;
 	method: string;
+	state: PendingUiState;
 	request: Record<string, unknown>;
 	draft?: unknown;
-	timedOutAt: string;
-	timeoutMs: number;
-	attached: boolean;
+	startedAt?: string;
+	timedOutAt?: string;
+	timeoutMs?: number;
+	attached?: boolean;
 }
 
-const writes = new Map<string, Promise<void>>();
+export type PendingWrites = Map<string, Promise<void>>;
 
 function safeKey(value: string): string {
 	const clean = value.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120);
@@ -63,15 +79,21 @@ export function pendingUiFile(dataDir: string, key: string): string {
 	return join(pendingUiDir(dataDir), `${safeKey(key)}.json`);
 }
 
+export function recordState(record: PendingUiRecord): PendingUiState {
+	return record.state === "live" ? "live" : "timedOut";
+}
+
 export function publicReask(record: PendingUiRecord): ReaskRequest {
 	return {
 		id: record.id,
 		method: record.method,
+		state: recordState(record),
 		request: record.request,
 		...(record.draft !== undefined ? { draft: record.draft } : {}),
-		timedOutAt: record.timedOutAt,
-		timeoutMs: record.timeoutMs,
-		attached: record.attached,
+		...(record.startedAt !== undefined ? { startedAt: record.startedAt } : {}),
+		...(record.timedOutAt !== undefined ? { timedOutAt: record.timedOutAt } : {}),
+		...(record.timeoutMs !== undefined ? { timeoutMs: record.timeoutMs } : {}),
+		...(record.attached !== undefined ? { attached: record.attached } : {}),
 	};
 }
 
@@ -91,17 +113,58 @@ export async function readPendingReasks(dataDir: string, key: string): Promise<P
 	}
 }
 
-export function addPendingReask(dataDir: string, key: string, record: PendingUiRecord): Promise<void> {
-	return serialized(dataDir, key, async () => {
+/**
+ * Records a browser may be offered after a daemon restart or on attach. A direct
+ * request's `live` record belongs to an in-flight HTTP handler that no longer
+ * exists after a restart, so it is ignored; a timed-out direct record is only a
+ * re-ask prompt the agent can answer by re-running the extension.
+ */
+export function recoverablePendingReasks(records: PendingUiRecord[]): PendingUiRecord[] {
+	return records.filter((record) => !(record.origin === "direct" && recordState(record) === "live"));
+}
+
+export function addPendingReask(
+	writes: PendingWrites,
+	dataDir: string,
+	key: string,
+	record: PendingUiRecord,
+): Promise<void> {
+	return serialized(writes, dataDir, key, async () => {
 		const records = await readPendingReasks(dataDir, key);
-		const next = records.filter((entry) => entry.id !== record.id);
-		next.push(record);
+		// Replace in place: several pending requests keep their arrival order.
+		const at = records.findIndex((entry) => entry.id === record.id);
+		const next = records.slice();
+		if (at === -1) next.push(record);
+		else next[at] = record;
 		await writeRecords(dataDir, key, next);
 	});
 }
 
-export function removePendingReask(dataDir: string, key: string, id: string): Promise<void> {
-	return serialized(dataDir, key, async () => {
+/**
+ * Attach a draft to an existing record without changing its state. A draft that
+ * arrives for a record already removed (answered or dismissed) is dropped, so
+ * it can never resurrect the request.
+ */
+export function setPendingReaskDraft(
+	writes: PendingWrites,
+	dataDir: string,
+	key: string,
+	id: string,
+	draft: unknown,
+): Promise<void> {
+	return serialized(writes, dataDir, key, async () => {
+		const records = await readPendingReasks(dataDir, key);
+		const at = records.findIndex((entry) => entry.id === id);
+		const existing = at === -1 ? undefined : records[at];
+		if (!existing) return;
+		const next = records.slice();
+		next[at] = { ...existing, draft };
+		await writeRecords(dataDir, key, next);
+	});
+}
+
+export function removePendingReask(writes: PendingWrites, dataDir: string, key: string, id: string): Promise<void> {
+	return serialized(writes, dataDir, key, async () => {
 		const records = await readPendingReasks(dataDir, key);
 		const next = records.filter((entry) => entry.id !== id);
 		if (next.length === records.length) return;
@@ -109,8 +172,8 @@ export function removePendingReask(dataDir: string, key: string, id: string): Pr
 	});
 }
 
-export async function clearPendingReasks(dataDir: string, key: string): Promise<void> {
-	await serialized(dataDir, key, async () => {
+export async function clearPendingReasks(writes: PendingWrites, dataDir: string, key: string): Promise<void> {
+	await serialized(writes, dataDir, key, async () => {
 		await rm(pendingUiFile(dataDir, key), { force: true });
 	});
 }
@@ -127,7 +190,7 @@ async function writeRecords(dataDir: string, key: string, records: PendingUiReco
 	await rename(temp, target);
 }
 
-function serialized(dataDir: string, key: string, task: () => Promise<void>): Promise<void> {
+function serialized(writes: PendingWrites, dataDir: string, key: string, task: () => Promise<void>): Promise<void> {
 	const id = `${dataDir}\u0000${key}`;
 	const previous = writes.get(id) ?? Promise.resolve();
 	const next = previous.catch(() => {}).then(task);
@@ -141,13 +204,18 @@ function serialized(dataDir: string, key: string, task: () => Promise<void>): Pr
 function isRecord(value: unknown): value is PendingUiRecord {
 	if (!value || typeof value !== "object") return false;
 	const record = value as Partial<PendingUiRecord>;
-	return (
+	const base =
 		typeof record.id === "string" &&
 		typeof record.method === "string" &&
 		typeof record.sessionId === "string" &&
 		typeof record.raw === "string" &&
 		!!record.request &&
-		typeof record.request === "object" &&
+		typeof record.request === "object";
+	if (!base) return false;
+	if (record.origin !== undefined && record.origin !== "pi" && record.origin !== "direct") return false;
+	if (record.state === "live") return typeof record.startedAt === "string";
+	return (
+		(record.state === undefined || record.state === "timedOut") &&
 		typeof record.timedOutAt === "string" &&
 		typeof record.timeoutMs === "number" &&
 		typeof record.attached === "boolean"
@@ -176,7 +244,7 @@ export function describeRequest(request: Record<string, unknown>): string {
 /** The prompt sent at timeout: ask whether this should be offered on resume. */
 export function timeoutQuestionPrompt(record: PendingUiRecord): string {
 	return `${REASK_PROMPT_MARKER}
-A blocking user input request timed out after ${formatDuration(record.timeoutMs)}.
+A blocking user input request timed out after ${formatDuration(record.timeoutMs ?? 0)}.
 It was ${describeRequest(record.request)}.
 Should it be offered again when the session resumes? Reply YES or NO only.`;
 }
@@ -188,7 +256,7 @@ export function reaskPrompt(record: PendingUiRecord): string {
 			? `${record.raw.slice(0, 16_000)}\n[raw request truncated; full record is in the data dir]`
 			: record.raw;
 	return `${REASK_PROMPT_MARKER}
-The user asked to retry a blocking request that timed out after ${formatDuration(record.timeoutMs)}.
+The user asked to retry a blocking request that timed out after ${formatDuration(record.timeoutMs ?? 0)}.
 Original request:
 ${raw}
 Re-issue this same call now, with the same arguments, so the user can answer it.`;

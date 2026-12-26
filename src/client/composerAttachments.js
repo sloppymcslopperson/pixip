@@ -1,5 +1,6 @@
 // Attachment surface: choose/render/prepare/upload lifecycle. Encoding math and
 // validation live in the pure attachments.js engine.
+import { withCsrf } from "./csrf.js";
 import {
 	IMAGE_ENCODE_ATTEMPTS,
 	fitImage,
@@ -180,7 +181,7 @@ export async function uploadAttachment(file, seq) {
 		const url = `/api/sessions/${encodeURIComponent(state.sessionId)}/uploads?name=${encodeURIComponent(file.name || "file")}`;
 		const response = await fetch(url, {
 			method: "POST",
-			headers: { "content-type": file.type || "application/octet-stream" },
+			headers: withCsrf({ "content-type": file.type || "application/octet-stream" }),
 			body: file,
 		});
 		const data = await response.json().catch(() => ({}));

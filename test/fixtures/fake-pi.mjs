@@ -15,6 +15,21 @@ const option = (name) => {
 	return at >= 0 ? argv[at + 1] : undefined;
 };
 
+// Cheap version probe (`pi --version`): tests can set, fail or delay it.
+if (argv[0] === "--version") {
+	if (env.FAKE_PI_LOG) {
+		appendFileSync(env.FAKE_PI_LOG, `${JSON.stringify({ type: "version_probe", args: argv })}\n`);
+	}
+	const delay = Number(env.FAKE_PI_VERSION_DELAY_MS ?? 0);
+	if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+	if (env.FAKE_PI_VERSION_FAIL === "1") {
+		process.stderr.write("version unavailable\n");
+		process.exit(1);
+	}
+	process.stdout.write(`${env.FAKE_PI_VERSION ?? "1.11.0"}\n`);
+	process.exit(0);
+}
+
 // One-shot print mode: the title summarizer calls `pi --print` and must not
 // touch the session store. Tests can set the reply, fail it, or delay it.
 if (argv.includes("--print") || argv.includes("-p")) {
@@ -91,6 +106,13 @@ if (env.FAKE_PI_LOG) {
 			args: argv,
 			sessionId,
 			pixipSessionId: env.PIXIP_SESSION_ID ?? null,
+			pixipSessionToken: env.PIXIP_SESSION_TOKEN ?? null,
+			pixipDaemonUrl: env.PIXIP_DAEMON_URL ?? null,
+			pixipPublicUrl: env.PIXIP_PUBLIC_URL ?? null,
+			pixipInboxToken: env.PIXIP_INBOX_TOKEN ?? null,
+			piSessionId: env.PI_SESSION_ID ?? null,
+			piSessionFile: env.PI_SESSION_FILE ?? null,
+			piboltNoAutoUpdate: env.PIBOLT_NO_AUTO_UPDATE ?? null,
 		})}\n`,
 	);
 }
@@ -104,7 +126,33 @@ const send = (record) => process.stdout.write(`${JSON.stringify(record)}\n`);
 const ok = (id, command, data) => send({ type: "response", id, command, success: true, data });
 const fail = (id, command, error) => send({ type: "response", id, command, success: false, error });
 
+// Crash/recovery knob, kept in its own block. FAKE_PI_CRASH=ready exits shortly
+// after the RPC loop starts; FAKE_PI_CRASH=prompt exits mid-turn after a prompt
+// (agent_start is emitted first so the hub sees an unsettled turn).
+// FAKE_PI_CRASH_ONCE names a marker file so only the first child crashes.
+const crashMode = env.FAKE_PI_CRASH;
+const crashOnce = env.FAKE_PI_CRASH_ONCE;
+const crashDelay = Number(env.FAKE_PI_CRASH_DELAY_MS ?? 40);
+const shouldCrash = () => {
+	if (!crashMode) return false;
+	if (crashOnce) {
+		if (existsSync(crashOnce)) return false;
+		writeFileSync(crashOnce, "1");
+	}
+	return true;
+};
+const crashSoon = () => {
+	logRecord({ type: "crash", mode: crashMode, pid: process.pid });
+	setTimeout(() => process.exit(1), crashDelay);
+};
+
 let duringSent = false;
+// A delayed compaction keeps its command id so `abort` can cancel it and answer
+// the still-pending `compact` the way Pi does (an error response, no boundary).
+let pendingCompaction = null;
+// A delayed bash keeps its respond closure so `abort_bash` can settle it as
+// cancelled (the RPC contract real Pi provides) instead of firing later.
+let pendingBash = null;
 
 function handle(line) {
 	let command;
@@ -249,21 +297,62 @@ function handle(line) {
 				type: "compact",
 				customInstructions: command.customInstructions ?? null,
 			});
-			if (env.FAKE_PI_COMPACTION !== "0") {
-				send({ type: "compaction_start", reason: "manual" });
-				send({
-					type: "compaction_end",
-					reason: "manual",
-					aborted: false,
-					result: { summary: "compacted", tokensBefore: 100 },
-				});
+			const delayMs = Number(env.FAKE_PI_COMPACTION_DELAY_MS ?? 0);
+			const durationMs = Number(env.FAKE_PI_COMPACTION_DURATION_MS ?? 0);
+			const compaction = () => {
+				const id = `cmp-${randomUUID()}`;
+				const firstKeptEntryId = entries.at(-1)?.id ?? id;
+				const finish = () => {
+					if (env.FAKE_PI_COMPACTION !== "0") {
+						entries.push({
+							type: "compaction",
+							id,
+							parentId: leafId,
+							timestamp: new Date().toISOString(),
+							summary: "compacted",
+							firstKeptEntryId,
+							tokensBefore: 100,
+						});
+						leafId = id;
+						send({
+							type: "compaction_end",
+							reason: "manual",
+							aborted: false,
+							result: { summary: "compacted", tokensBefore: 100, estimatedTokensAfter: 10 },
+						});
+					}
+					return ok(command.id, "compact", {
+						summary: "compacted",
+						firstKeptEntryId,
+						tokensBefore: 100,
+						estimatedTokensAfter: 10,
+					});
+				};
+				if (env.FAKE_PI_COMPACTION !== "0") {
+					send({ type: "compaction_start", reason: "manual" });
+					if (durationMs > 0) {
+						pendingCompaction = { id: command.id, timer: setTimeout(finish, durationMs) };
+						return;
+					}
+				}
+				return finish();
+			};
+			if (delayMs > 0) {
+				setTimeout(compaction, delayMs);
+				return;
 			}
-			return ok(command.id, "compact", {
-				summary: "compacted",
-				firstKeptEntryId: null,
-				tokensBefore: 100,
-				estimatedTokensAfter: 10,
-			});
+			return compaction();
+		}
+		case "abort": {
+			logRecord({ type: "abort" });
+			if (pendingCompaction) {
+				clearTimeout(pendingCompaction.timer);
+				const { id } = pendingCompaction;
+				pendingCompaction = null;
+				send({ type: "compaction_end", reason: "manual", aborted: true, result: undefined });
+				return fail(id, "compact", "Compaction cancelled");
+			}
+			return ok(command.id, "abort", {});
 		}
 		case "prompt": {
 			logRecord({
@@ -273,6 +362,10 @@ function handle(line) {
 				images: command.images ?? null,
 				streamingBehavior: command.streamingBehavior ?? null,
 			});
+			if (crashMode === "prompt" && shouldCrash()) {
+				send({ type: "agent_start" });
+				crashSoon();
+			}
 			const timeoutPrompt = String(command.message ?? "").includes("Should it be offered again");
 			// Fire-and-forget records a test wants to arrive while a subscriber is live.
 			// The hub's timeout follow-up is separate so it can answer YES/NO without
@@ -300,7 +393,11 @@ function handle(line) {
 			}
 			// A slow handler stands in for an extension command blocked on a dialog.
 			const promptDelay = Number(env.FAKE_PI_PROMPT_DELAY_MS ?? 0);
-			const prompt = () => ok(command.id, "prompt", { disposition: "started" });
+			const promptFail = env.FAKE_PI_PROMPT_RESPONSE_FAIL === "1";
+			const prompt = () =>
+				promptFail
+					? fail(command.id, "prompt", "prompt rejected by test fixture")
+					: ok(command.id, "prompt", { disposition: "started" });
 			if (promptDelay > 0) return void setTimeout(prompt, promptDelay);
 			return prompt();
 		}
@@ -334,17 +431,36 @@ function handle(line) {
 			});
 			const chunks = env.FAKE_PI_BASH_DELTA ? [env.FAKE_PI_BASH_DELTA] : ["out-1\n", "out-2\n"];
 			for (const delta of chunks) send({ type: "bash_execution_update", id: command.id, delta });
-			const respond = () =>
+			const respond = (aborted = false) => {
+				const cancelled = aborted || env.FAKE_PI_BASH_CANCELLED === "1";
 				ok(command.id, "bash", {
 					output: env.FAKE_PI_BASH_OUTPUT ?? chunks.join(""),
-					exitCode: Number(env.FAKE_PI_BASH_EXIT ?? 0),
-					cancelled: env.FAKE_PI_BASH_CANCELLED === "1",
+					...(cancelled ? {} : { exitCode: Number(env.FAKE_PI_BASH_EXIT ?? 0) }),
+					cancelled,
 					truncated: env.FAKE_PI_BASH_TRUNCATED === "1",
 					...(env.FAKE_PI_BASH_FULL_OUTPUT ? { fullOutputPath: env.FAKE_PI_BASH_FULL_OUTPUT } : {}),
 				});
+			};
 			const bashDelay = Number(env.FAKE_PI_BASH_DELAY_MS ?? 0);
-			if (bashDelay > 0) return void setTimeout(respond, bashDelay);
-			return respond();
+			if (bashDelay > 0) {
+				const timer = setTimeout(() => {
+					pendingBash = null;
+					respond(false);
+				}, bashDelay);
+				pendingBash = { id: command.id, timer, respond };
+				return;
+			}
+			return respond(false);
+		}
+		case "abort_bash": {
+			logRecord({ type: "abort_bash", id: command.id });
+			if (pendingBash) {
+				clearTimeout(pendingBash.timer);
+				const { respond } = pendingBash;
+				pendingBash = null;
+				respond(true);
+			}
+			return ok(command.id, "abort_bash", {});
 		}
 		default:
 			return ok(command.id, command.type, {});
@@ -364,3 +480,7 @@ process.stdin.on("data", (chunk) => {
 	}
 });
 process.stdin.on("end", () => process.exit(0));
+
+// A ready child exits after the RPC loop is live, so attach/recovery sees a
+// normal spawn followed by an unexpected exit (never a startup failure).
+if (crashMode === "ready" && shouldCrash()) crashSoon();

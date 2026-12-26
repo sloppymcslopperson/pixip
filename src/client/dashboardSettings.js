@@ -19,10 +19,39 @@ export function configureDashboardSettings(next) {
 
 export function openSessionActions(session) {
 	const label = session.name ?? session.id.slice(0, 8);
-	deps.sheet(`session · ${label}`, [
-		["archive", () => confirmSessionAction("archive", session)],
-		["delete", () => confirmSessionAction("delete", session)],
-	]);
+	const actions = [];
+	const live = ["starting", "idle", "busy"].includes(session.state);
+	if (live) actions.push(["stop", () => void stopSession(session)]);
+	actions.push([session.protected ? "unprotect" : "protect", () => void toggleProtected(session)]);
+	actions.push(["archive", () => confirmSessionAction("archive", session)]);
+	actions.push(["delete", () => confirmSessionAction("delete", session)]);
+	deps.sheet(`session · ${label}`, actions);
+}
+
+async function stopSession(session) {
+	try {
+		await apiJson(`/api/sessions/${encodeURIComponent(session.id)}/stop`, { method: "POST" });
+		await refreshDashboard();
+		toast("stopped");
+	} catch (error) {
+		toast(`stop failed: ${error.message}`);
+	}
+}
+
+/** Toggle the purple bulk-archive protection flag (also settable by `pixip protect`). */
+async function toggleProtected(session) {
+	const next = !session.protected;
+	try {
+		await apiJson(`/api/sessions/${encodeURIComponent(session.id)}/protect`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ protected: next }),
+		});
+		await refreshDashboard();
+		toast(next ? "protected from bulk archive" : "protection removed");
+	} catch (error) {
+		toast(`protect failed: ${error.message}`);
+	}
 }
 
 export function confirmSessionAction(kind, session) {
@@ -99,27 +128,33 @@ export async function deleteSession(session) {
 	}
 }
 
-export function archiveInactive(targets) {
-	const sessions = Array.isArray(targets) ? targets.filter((session) => session?.id) : [];
+export function archiveInactive(option) {
+	const targets = Array.isArray(option?.targets) ? option.targets : [];
+	const sessions = targets.filter((session) => session?.id);
 	if (sessions.length === 0) return;
-	const message = `Archive ${sessions.length} inactive session${sessions.length === 1 ? "" : "s"}? Groups with no active sessions keep their newest session.`;
-	confirmSheet("archive", message, "archive", () => {
+	const rangeLabel = option?.label ?? "all";
+	const olderThanMs = typeof option?.olderThanMs === "number" ? option.olderThanMs : undefined;
+	const message = `Archive ${sessions.length} session${sessions.length === 1 ? "" : "s"} (range: ${rangeLabel})? Groups with no active sessions keep their newest session.`;
+	confirmSheet("archive stale", message, "archive", () => {
 		closeSheet();
-		void archiveInactiveConfirmed(sessions);
+		void archiveInactiveConfirmed(sessions, rangeLabel, olderThanMs);
 	});
 }
 
-async function archiveInactiveConfirmed(sessions) {
+async function archiveInactiveConfirmed(sessions, rangeLabel, olderThanMs) {
 	try {
 		const result = await apiJson("/api/sessions/archive-inactive", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ ids: sessions.map((session) => session.id) }),
+			body: JSON.stringify({
+				ids: sessions.map((session) => session.id),
+				...(olderThanMs !== undefined ? { olderThanMs } : {}),
+			}),
 		});
 		if (Array.isArray(result.archived)) for (const session of result.archived) forgetCachedSession(session);
 		await refreshDashboard();
 		const failed = Array.isArray(result.failed) ? result.failed.length : 0;
-		toast(`archived ${result.archived ?? 0}${failed ? ` · ${failed} failed` : ""}`);
+		toast(`archived ${result.archived ?? 0} · range ${rangeLabel}${failed ? ` · ${failed} failed` : ""}`);
 	} catch (error) {
 		toast(`archive failed: ${error.message}`);
 	}
@@ -155,11 +190,11 @@ export async function openSettingsSheet() {
 	});
 	const text = document.createElement("span");
 	text.className = "settings-text";
-	text.textContent = "Keep hot/warm and newest sessions visible when collapsed";
+	text.textContent = "Keep hot/warm and newest sessions visible when a worktree is collapsed";
 	label.append(checkbox, text);
 	const hint = document.createElement("div");
 	hint.className = "settings-hint";
-	hint.textContent = "Hot = busy or starting · warm = idle. Off hides every row when a group is collapsed.";
+	hint.textContent = "Hot = busy or starting · warm = idle. Off hides every row when a worktree group is collapsed.";
 	const actions = document.createElement("div");
 	actions.className = "sheet-actions";
 	const archivedButton = document.createElement("button");

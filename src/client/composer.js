@@ -1,13 +1,16 @@
 // Client composer module; shared state lives in kernel/state.js.
-import { optimisticContent, slashPayload, textPayload } from "./attachments.js";
+import { optimisticContent, outgoingText, slashPayload, textPayload } from "./attachments.js";
 import { clearPendingAttachment } from "./composerAttachments.js";
 import { submitBash } from "./composerBash.js";
 import { classifyInput, isAllowed } from "./commands.js";
+import { sendReload } from "./reload.js";
+import { sendRestart } from "./restart.js";
 import { installDeps } from "./configure.js";
 import { clearInput } from "./composerInput.js";
+import { rememberComposerText, resetComposerHistoryCursor } from "./composerHistoryStore.js";
 import { scrollToEnd } from "./scroll.js";
-import { appendBlock } from "./transcriptView.js";
-import { renderUserBody } from "./render.js";
+import { createRequestId } from "./pendingInput.js";
+import { addPendingInput } from "./pendingView.js";
 import { formatSession } from "./sessionInfo.js";
 import { notice, textSheet, toast } from "./toast.js";
 import { send } from "./transport.js";
@@ -75,6 +78,12 @@ export const builtinHandlers = {
 	clone() {
 		send({ t: "clone" });
 	},
+	reload() {
+		sendReload();
+	},
+	"pixup-restart"(args) {
+		sendRestart(args.trim().toLowerCase() === "force");
+	},
 	import(args) {
 		if (!args) {
 			toast("usage: /import <path>");
@@ -131,6 +140,7 @@ export function submit() {
 				`/${action.name} is a Pi TUI-only command${action.command?.ticket ? ` (planned in ${action.command.ticket})` : ""} — use a terminal`,
 			);
 			clearInput();
+			resetComposerHistoryCursor();
 			return;
 		case "builtin": {
 			if (attachmentBlocksCommand("using a builtin command")) return;
@@ -139,8 +149,10 @@ export function submit() {
 			if (!handler) {
 				notice(`/${action.name} is not wired yet`);
 				clearInput();
+				resetComposerHistoryCursor();
 				return;
 			}
+			rememberComposerText(action.text);
 			handler(action.args);
 			clearInput();
 			return;
@@ -172,6 +184,7 @@ export function allowed(action) {
 	if (isAllowed(action.name, state.policy)) return true;
 	notice(`/${action.name} is blocked by the command policy`);
 	clearInput();
+	resetComposerHistoryCursor();
 	return false;
 }
 
@@ -192,18 +205,25 @@ export function submitSlash(text, attachment) {
 	send(slashPayload(text, attachment, busy));
 	// No optimistic user echo: an extension command may consume the prompt, and
 	// Pi's own message_start paints templates/skills when they produce a message.
+	rememberComposerText(text);
 	clearInput();
 	clearPendingAttachment();
 }
 
 export function submitText(text, attachment) {
 	const busy = state.info?.state === "busy";
-	send(textPayload(text, attachment, busy));
-	state.pendingUser = appendBlock(
-		"user",
-		`<div class="who">you</div>${renderUserBody({ content: optimisticContent(text, attachment) })}`,
-		true,
-	);
+	// The request id is the convergence key: the hub broadcasts it back with the
+	// accepted text, this tab dedupes its own block, and other tabs add one.
+	const requestId = createRequestId();
+	send(textPayload(text, attachment, busy, requestId));
+	addPendingInput({
+		id: requestId,
+		text: outgoingText(text, attachment),
+		kind: busy ? "steer" : "prompt",
+		at: Date.now(),
+		content: optimisticContent(text, attachment),
+	});
+	rememberComposerText(text);
 	clearInput();
 	clearPendingAttachment();
 	scrollToEnd(true);

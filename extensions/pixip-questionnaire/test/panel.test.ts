@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import type { PanelChannel } from "pixip-panel";
+
 import { askWithDialogs, askWithPanel, moreInfoText } from "../src/index.ts";
 import { validateQuestions, type Question } from "../src/questions.ts";
 
@@ -30,30 +32,85 @@ function queueUi(selects: Array<string | undefined>, inputs: Array<string | unde
 describe("askWithPanel", () => {
 	const list = questions({ id: "color", prompt: "Color", options: [{ value: "red", label: "Red" }] });
 
-	it("sends the surface without a panel timeout and normalizes the action", async () => {
-		let received: unknown;
-		const result = await askWithPanel(
-			{
-				panel: async (payload: unknown, opts: unknown) => {
-					received = opts;
-					assert.equal((payload as { mode?: string }).mode, "a2ui");
-					return JSON.stringify({
-						name: "submit",
-						context: { answers: { color: { selected: ["red"] } } },
-					});
-				},
-			} as never,
-			list,
-			undefined,
-		);
-		assert.deepEqual(received, {});
+	function channelReturning(value: unknown): PanelChannel {
+		return { request: async () => value };
+	}
+
+	function askWithChannel(list: Question[], value: unknown) {
+		return askWithPanel({}, list, undefined, { env: {}, channel: channelReturning(value) });
+	}
+
+	it("sends the surface through the shared channel without a panel timeout and normalizes the action", async () => {
+		let receivedPayload: unknown;
+		let receivedOpts: unknown;
+		const channel: PanelChannel = {
+			async request(payload, opts) {
+				receivedPayload = payload;
+				receivedOpts = opts;
+				return JSON.stringify({
+					name: "submit",
+					context: { answers: { color: { selected: ["red"] } } },
+				});
+			},
+		};
+		const result = await askWithPanel({}, list, undefined, { env: {}, channel });
+		assert.equal((receivedPayload as { mode?: string }).mode, "a2ui");
+		assert.deepEqual(receivedOpts, {});
 		assert.equal(result.kind, "answered");
 		if (result.kind === "answered") assert.equal(result.answers[0]?.selected[0], "red");
 	});
 
+	it("forwards the cancellation signal to the shared channel", async () => {
+		const controller = new AbortController();
+		let seen: AbortSignal | undefined;
+		const result = await askWithPanel({}, list, controller.signal, {
+			env: {},
+			channel: {
+				async request() {
+					return undefined;
+				},
+			},
+		});
+		const channel: PanelChannel = {
+			async request(_payload, opts) {
+				seen = opts.signal;
+				return { name: "cancel" };
+			},
+		};
+		const cancelled = await askWithPanel({}, list, controller.signal, { env: {}, channel });
+		assert.equal(seen, controller.signal);
+		assert.deepEqual(result, {
+			kind: "lost",
+			error: "The questionnaire panel closed without an answer. Ask the question in plain text instead.",
+		});
+		assert.deepEqual(cancelled, { kind: "cancelled", answers: [] });
+	});
+
 	it("treats an explicit cancel action as a dismissal", async () => {
-		const result = await askWithPanel({ panel: async () => ({ name: "cancel" }) } as never, list, undefined);
+		const result = await askWithChannel(list, { name: "cancel" });
 		assert.deepEqual(result, { kind: "cancelled", answers: [] });
+	});
+
+	it("reports a closed panel with no message and a failed transport as lost", async () => {
+		const closed = await askWithChannel(list, undefined);
+		assert.equal(closed.kind, "lost");
+		if (closed.kind === "lost") assert.match(closed.error, /closed without an answer/);
+
+		const failed = await askWithPanel({}, list, undefined, {
+			env: {},
+			channel: {
+				async request() {
+					throw new Error("boom");
+				},
+			},
+		});
+		assert.equal(failed.kind, "lost");
+		if (failed.kind === "lost") assert.match(failed.error, /panel channel failed: boom/);
+	});
+
+	it("reports a malformed or unsupported action as lost", async () => {
+		const result = await askWithChannel(list, { name: "unexpected" });
+		assert.equal(result.kind, "lost");
 	});
 
 	it("decodes more_info and carries only the other collected answers", async () => {
@@ -61,22 +118,18 @@ describe("askWithPanel", () => {
 			{ id: "color", prompt: "Pick a color", label: "Color", options: [{ value: "red", label: "Red" }] },
 			{ id: "note", prompt: "Anything else?", label: "Notes", widget: "text" },
 		);
-		const result = await askWithPanel(
-			{
-				panel: async () =>
-					JSON.stringify({
-						name: "more_info",
-						context: {
-							questionId: "color",
-							answers: {
-								color: { selected: ["red"] },
-								note: { custom: "hello" },
-							},
-						},
-					}),
-			} as never,
+		const result = await askWithChannel(
 			list,
-			undefined,
+			JSON.stringify({
+				name: "more_info",
+				context: {
+					questionId: "color",
+					answers: {
+						color: { selected: ["red"] },
+						note: { custom: "hello" },
+					},
+				},
+			}),
 		);
 		assert.equal(result.kind, "more_info");
 		if (result.kind === "more_info") {
@@ -97,24 +150,8 @@ describe("askWithPanel", () => {
 	});
 
 	it("rejects more_info for an unknown question", async () => {
-		const result = await askWithPanel(
-			{ panel: async () => ({ name: "more_info", context: { questionId: "nope" } }) } as never,
-			list,
-			undefined,
-		);
+		const result = await askWithChannel(list, { name: "more_info", context: { questionId: "nope" } });
 		assert.equal(result.kind, "lost");
-	});
-
-	it("reports a missing message, undefined result or thrown panel as an error", async () => {
-		for (const panel of [
-			async () => undefined,
-			async () => {
-				throw new Error("boom");
-			},
-		]) {
-			const result = await askWithPanel({ panel } as never, list, undefined);
-			assert.equal(result.kind, "lost");
-		}
 	});
 
 	it("accepts a partial submit and leaves untouched questions unanswered", async () => {
@@ -122,16 +159,12 @@ describe("askWithPanel", () => {
 			{ id: "color", prompt: "Color", options: [{ value: "red", label: "Red" }] },
 			{ id: "note", prompt: "Note", widget: "text" },
 		);
-		const result = await askWithPanel(
-			{
-				panel: async () =>
-					JSON.stringify({
-						name: "submit",
-						context: { answers: { color: { selected: ["red"], custom: "" } } },
-					}),
-			} as never,
+		const result = await askWithChannel(
 			list,
-			undefined,
+			JSON.stringify({
+				name: "submit",
+				context: { answers: { color: { selected: ["red"], custom: "" } } },
+			}),
 		);
 		assert.equal(result.kind, "answered");
 		if (result.kind === "answered") {
@@ -145,21 +178,17 @@ describe("askWithPanel", () => {
 			{ id: "color", prompt: "Color", options: [{ value: "red", label: "Red" }] },
 			{ id: "note", prompt: "Note", widget: "text" },
 		);
-		const result = await askWithPanel(
-			{
-				panel: async () =>
-					JSON.stringify({
-						name: "submit",
-						context: {
-							answers: {
-								color: { selected: ["red"], custom: "", moreInfo: false },
-								note: { selected: [], custom: "", moreInfo: true },
-							},
-						},
-					}),
-			} as never,
+		const result = await askWithChannel(
 			list,
-			undefined,
+			JSON.stringify({
+				name: "submit",
+				context: {
+					answers: {
+						color: { selected: ["red"], custom: "", moreInfo: false },
+						note: { selected: [], custom: "", moreInfo: true },
+					},
+				},
+			}),
 		);
 		assert.equal(result.kind, "answered");
 		if (result.kind === "answered") {
@@ -168,9 +197,49 @@ describe("askWithPanel", () => {
 		}
 	});
 
-	it("reports a host without a panel as unavailable", async () => {
-		const result = await askWithPanel({} as never, list, undefined);
+	it("reports a host without any panel transport as unavailable", async () => {
+		const result = await askWithPanel({}, list, undefined, {
+			env: {},
+			fetch: () => {
+				throw new Error("fetch must not run");
+			},
+		});
 		assert.equal(result.kind, "unavailable");
+	});
+
+	it("uses the direct pixip channel from env with bearer auth and decodes its value", async () => {
+		const calls: Array<{ url: URL; init: RequestInit }> = [];
+		const fetchImpl: typeof fetch = async (input, init = {}) => {
+			const url = input instanceof URL ? input : new URL(typeof input === "string" ? input : input.url);
+			calls.push({ url, init: init ?? {} });
+			return new Response(
+				JSON.stringify({
+					value: JSON.stringify({
+						name: "submit",
+						context: { answers: { color: { selected: ["red"] } } },
+					}),
+				}),
+				{ status: 200, headers: { "content-type": "application/json" } },
+			);
+		};
+		const result = await askWithPanel({}, list, undefined, {
+			env: {
+				PIXIP_DAEMON_URL: "http://127.0.0.1:8137/",
+				PIXIP_SESSION_TOKEN: "test-token",
+			},
+			fetch: fetchImpl,
+		});
+		assert.equal(result.kind, "answered");
+		if (result.kind === "answered") assert.equal(result.answers[0]?.selected[0], "red");
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]?.url.href, "http://127.0.0.1:8137/api/extension/ui");
+		assert.equal(calls[0]?.init.method, "POST");
+		const headers = calls[0]?.init.headers as Record<string, string>;
+		assert.equal(headers.authorization, "Bearer test-token");
+		assert.equal(headers["content-type"], "application/json");
+		const body = JSON.parse(String(calls[0]?.init.body)) as { method: string; payload: { mode?: string } };
+		assert.equal(body.method, "panel");
+		assert.equal(body.payload.mode, "a2ui");
 	});
 });
 

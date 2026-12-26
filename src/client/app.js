@@ -1,10 +1,26 @@
 import { looksLikeImage } from "./attachments.js";
 import { configureComposer, submit } from "./composer.js";
 import { chooseAttachment, clearPendingAttachment, setAttachMenu } from "./composerAttachments.js";
+import {
+	installComposerEditor,
+	insertComposerText,
+	normalizeComposerInput,
+	composerCaretOffset,
+} from "./composerEditor.js";
+import {
+	isComposerHistoryBrowsing,
+	leaveComposerHistory,
+	recallComposerHistory,
+	resetComposerHistoryCursor,
+} from "./composerHistoryStore.js";
 import { resize } from "./composerInput.js";
 import { bindScaleButton, readScale, setBarMenu, setScale, softRefresh } from "./controls.js";
-import { configureDashboard, showList } from "./dashboard.js";
-import { configureDashboardList } from "./dashboardList.js";
+import { installActivityAffordance } from "./activityView.js";
+import { installActivityDrawer } from "./activityDrawer.js";
+import { configureDashboard, showList, showProject } from "./dashboard.js";
+import { configureDashboardList, refreshDashboard } from "./dashboardList.js";
+import { configureDashboardWorktree } from "./dashboardWorktree.js";
+import { initialInbox, renderInboxBar, showInboxPage } from "./inbox.js";
 import {
 	archiveInactive,
 	configureDashboardSettings,
@@ -29,21 +45,21 @@ import {
 	openSession,
 	parkCurrentSession,
 } from "./session.js";
+import { installSearch, resetSearch } from "./search.js";
 import { dismissSheet } from "./sheetShell.js";
 import { configureSheets, handleUiRequest, openSessionSheet, sheet } from "./sheets.js";
+import { appendRestartResult } from "./restart.js";
+import { resetDisplaySurface } from "./displaySurface.js";
 import { cancelSurface, openFixturePanel, openSurfaceRequest, resetSurface, surfaceOpen } from "./surface.js";
 import { openImageSheet } from "./toast.js";
+import { handleRefTagAction } from "./reftagActions.js";
+import { updateComposerRefTags } from "./reftagResolve.js";
 import { DEFAULT_PERCENT, nextPercent, previousPercent } from "./transcriptScale.js";
-import {
-	appendRestartNotice,
-	configureTranscript,
-	lastEntryId,
-	renderResume,
-	renderSnapshot,
-	renderTranscript,
-} from "./transcript.js";
+import { configureTranscript, lastEntryId, renderResume, renderSnapshot, renderTranscript } from "./transcript.js";
 import { distanceFromBottom, shouldStick } from "./transcriptScroll.js";
 import { configureTransport, send } from "./transport.js";
+import { configureBackgroundStore, markSessionCold } from "./backgroundStore.js";
+import { registerServiceWorker } from "./pwa.js";
 
 // ------------------------------------------------------------------ transport
 
@@ -151,11 +167,20 @@ ui.fileInput.addEventListener("change", () => {
 	ui.fileInput.value = "";
 	if (file) void chooseAttachment(file, false);
 });
+installComposerEditor();
+
 ui.composer.addEventListener("paste", (event) => {
 	const file = event.clipboardData?.files?.[0];
-	if (!file) return;
+	if (file) {
+		event.preventDefault();
+		void chooseAttachment(file, looksLikeImage(file));
+		return;
+	}
+	// Keep pasted text plain: the editor owns the DOM so a pasted tag can
+	// become an inline chip instead of arbitrary clipboard HTML.
 	event.preventDefault();
-	void chooseAttachment(file, looksLikeImage(file));
+	const text = event.clipboardData?.getData("text/plain") ?? "";
+	if (text) insertComposerText(text);
 });
 
 /** Replacement snapshot: a compaction or a `/new` invalidates loaded windows. */
@@ -176,6 +201,7 @@ ui.composer.addEventListener("submit", (event) => {
 });
 
 ui.input.addEventListener("keydown", (event) => {
+	if (event.defaultPrevented || event.isComposing) return;
 	if (!ui.menu.hidden) {
 		if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 			event.preventDefault();
@@ -193,18 +219,60 @@ ui.input.addEventListener("keydown", (event) => {
 			return;
 		}
 	}
-	if (event.key === "Enter" && !event.shiftKey && !state.coarse) {
+	if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+		if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+		if (ui.input.disabled || ui.composer.hidden || surfaceOpen() || !ui.attachMenu.hidden) return;
+		const direction = event.key === "ArrowUp" ? "up" : "down";
+		if (!isComposerHistoryBrowsing()) {
+			if (direction === "down") return;
+			const selection = window.getSelection();
+			const offset = composerCaretOffset(ui.input);
+			if (!selection?.isCollapsed || offset === null) return;
+			if (ui.input.value.slice(0, offset).includes("\n")) return;
+		}
+		const result = recallComposerHistory(direction, ui.input.value);
+		if (!result.handled) return;
 		event.preventDefault();
-		submit();
+		ui.input.value = result.text;
+		resize();
+		refreshSendState();
+		void updateComposerRefTags();
+		ui.input.focus();
+		ui.input.setSelectionRange(result.text.length, result.text.length);
+		return;
+	}
+	if (event.key === "Enter") {
+		event.preventDefault();
+		if (!event.shiftKey && !state.coarse) submit();
+		else insertComposerText("\n");
 	}
 });
 ui.input.addEventListener("input", () => {
+	resetComposerHistoryCursor();
+	normalizeComposerInput();
 	resize();
 	renderMenu();
 	refreshSendState();
+	void updateComposerRefTags();
 });
 ui.input.addEventListener("focus", renderMenu);
-ui.input.addEventListener("blur", () => closeMenu());
+let historyDraftForSend = false;
+ui.send.addEventListener("pointerdown", () => {
+	historyDraftForSend = true;
+	setTimeout(() => {
+		historyDraftForSend = false;
+	}, 0);
+});
+ui.input.addEventListener("blur", (event) => {
+	closeMenu();
+	if (historyDraftForSend || (event.relatedTarget && ui.composer.contains(event.relatedTarget))) return;
+	const left = leaveComposerHistory();
+	if (!left) return;
+	ui.input.value = left.text;
+	resize();
+	refreshSendState();
+	void updateComposerRefTags();
+});
 
 // ------------------------------------------------------------- command menu
 
@@ -286,7 +354,8 @@ window.addEventListener("keydown", (event) => {
 });
 
 ui.back.addEventListener("click", () => {
-	location.hash = "";
+	const returnProject = state.sessionId && state.projectKey;
+	location.hash = returnProject ? `p=${encodeURIComponent(state.projectKey)}` : "";
 });
 ui.stop.addEventListener("click", () => {
 	send({ t: "stop" });
@@ -301,6 +370,9 @@ ui.stop.addEventListener("click", () => {
 
 ui.reload.addEventListener("click", () => void softRefresh());
 ui.settings.addEventListener("click", openSettingsSheet);
+ui.inboxBar.addEventListener("click", () => {
+	location.hash = "inbox";
+});
 
 /** Far-right `…` popover: text size and reload live here so the session name
  *  keeps the header width. Closed by an outside click or Escape. */
@@ -346,18 +418,23 @@ ui.jump.addEventListener("click", () => {
 	ui.log.scrollTo({ top: ui.log.scrollHeight, behavior: "smooth" });
 });
 
-/** The small "fork" affordance on user blocks (08) is delegated: the transcript
- *  is repainted in chunks, so per-button listeners would be lost. */
+/** Message actions (insert reftag, fork, copy ref, copy with text) are delegated: the
+ *  transcript is repainted in chunks, so per-button listeners would be lost. */
 ui.log.addEventListener("click", (event) => {
 	const image = event.target.closest(".msg-image img");
 	if (image) {
 		openImageSheet(image.src);
 		return;
 	}
-	const button = event.target.closest("[data-fork]");
-	if (!button) return;
-	const entryId = button.dataset.fork;
-	if (entryId) send({ t: "fork", entryId });
+	const sender = event.target.closest(".agent-sender[data-route]");
+	if (sender) {
+		event.preventDefault();
+		const routeId = sender.dataset.route;
+		location.hash = `s=${encodeURIComponent(routeId)}`;
+		openSession(routeId);
+		return;
+	}
+	handleRefTagAction(event);
 });
 
 /** Toast with one action (delete undo); stays up long enough to be reachable. */
@@ -366,16 +443,17 @@ ui.log.addEventListener("click", (event) => {
  *  notices get a dismissible sheet instead. */
 
 configureComposer({ surfaceOpen });
-configureDashboard({ cacheCurrentSession, clearPendingAttachment, parkCurrentSession, resetSurface });
+configureDashboard({ cacheCurrentSession, clearPendingAttachment, parkCurrentSession, renderInboxBar, resetSurface });
 configureDashboardList({ archiveInactive, openSessionActions });
+configureDashboardWorktree({ refresh: refreshDashboard, openSessionActions });
 configureDashboardSettings({ sheet });
 configureMenu({ submit });
-configureSession({ clearPendingAttachment, resetSurface, renderTranscript });
+configureSession({ clearPendingAttachment, resetSearch, resetSurface, renderTranscript });
 configureSessionEffects({
 	clearPendingAttachment,
 	failPendingSession,
 	openSession,
-	appendRestartNotice,
+	appendRestartNotice: appendRestartResult,
 	lastEntryId,
 	renderResume,
 	renderSnapshot,
@@ -383,14 +461,35 @@ configureSessionEffects({
 });
 configureSheets({ openSurfaceRequest });
 configureTranscript({ handleUiRequest });
-configureTransport({ onFrame: handleFrame, onClose: handleTransportClose });
+configureTransport({
+	onFrame: handleFrame,
+	onClose: handleTransportClose,
+	// A background socket that dies or is evicted loses its event stream: the
+	// store goes cold so activation resumes from the durable cursor instead.
+	onGap: (id) => markSessionCold(state.sessionCache, id),
+});
+// Activation replays a green park's buffered frames through the one frame path.
+configureBackgroundStore({ dispatch: (id, frame) => handleFrame(id, frame) });
 configureNavigation({
 	openSession,
 	showList,
+	showProject,
+	showInbox: () => {
+		cacheCurrentSession();
+		parkCurrentSession();
+		state.sessionId = null;
+		resetDisplaySurface();
+		return showInboxPage();
+	},
 	beginNewSession,
 	cacheCurrentSession,
 	forgetCachedSession,
 	hasPendingCreate: () => Boolean(state.pendingCreate),
 });
+initialInbox();
+installSearch();
+installActivityAffordance();
+installActivityDrawer();
 route();
 void openFixturePanel();
+registerServiceWorker();

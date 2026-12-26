@@ -43,7 +43,7 @@ is either already done or deliberately deferred.
 | `/tree`                   | navigate the session tree in place      | done (`08-session-commands`: read-only sheet with labels, current branch, per-user-message fork/copy; **in-place leaf navigation is TUI-only** because RPC `get_tree` has no navigate command) |
 | `/fork`                   | pick a user message, fork a new session | done (`08-session-commands`: tap the fork affordance on a user block, or `/fork <entryId>` / the tree sheet; re-key + resnapshot)                                                              |
 | `/clone`                  | duplicate the current branch            | done (`08-session-commands`: re-key + resnapshot, cancellation is a toast)                                                                                                                     |
-| `/compact [instructions]` | compact context                         | done (`02-builtin-commands`: plus a transcript resnapshot)                                                                                                                                     |
+| `/compact [instructions]` | compact context                         | done (`02-builtin-commands`: progress + composer lock; full history with a collapsed summary boundary and tokens/duration)                                                                     |
 | `/import <path>`          | import a JSONL                          | done (`08-session-commands`: copies into `<data-dir>/sessions/`, indexes it, switches to it)                                                                                                   |
 | `/copy`                   | copy last assistant message             | done (`02-builtin-commands`: clipboard, sheet fallback)                                                                                                                                        |
 | `/export [path]`          | export HTML/JSONL                       | done (`08-session-commands`: `export_html` under `<data-dir>/exports/` plus the JSONL, both as HTTP attachments)                                                                               |
@@ -67,21 +67,22 @@ is either already done or deliberately deferred.
 | `!cmd`, `!!cmd` (bash, excluded from context)     | done (`00-prefix-commands`: streamed card, `!!` badge)                                                                                                                                                                                                       |
 | Command menu on `/`                               | done (`06-command-menu`: filtered static + `get_commands` rows, prefix-first, TUI-only dimmed, footer below the composer)                                                                                                                                    |
 | Steering/follow-up queue visible, clear + restore | done (`07-queue-display`: chips from `queue_update`, X clears and restores both lists into the composer)                                                                                                                                                     |
-| Abort a running bash                              | deferred (gap; TUI-only for now)                                                                                                                                                                                                                             |
-| Input history (up/down)                           | deferred                                                                                                                                                                                                                                                     |
+| Abort a running bash                              | done (`13-abort-running-bash`: in-card abort uses Pi RPC `abort_bash`, cancels only that bash; session and transcript stay live)                                                                                                                               |
+| Input history (up/down)                           | done (`08-composer-input-history`: `↑`/`↓` recall sent prompts per logical session, draft preserved, menu arrows win, device-local storage) |
 | `@file` completion                                | deferred                                                                                                                                                                                                                                                     |
 | Image paste/attachments                           | done (`00-web-image-upload`: `+` menu for photo/camera or arbitrary file, clipboard paste, one removable preview; images travel as Pi `ImageContent`, other files upload to `<data-dir>/uploads/<logical-session>/` and the prompt gets their absolute path) |
+| Agent shows an image                              | done (`00-agent-show-image`: `show_image_to_user` extension, thumbnail on the tool card, text folded below, tap to enlarge; over 1 MB downscaled, over 20 MB link only)                                                                                      |
 | Esc to abort/clear                                | abort via the stop button; queue clear via the X on the chips (`07-queue-display`)                                                                                                                                                                           |
 | Long `notify` text readable (extension commands)  | done (`00-prefix-commands`: dismissible sheet, not a 3.2 s toast)                                                                                                                                                                                            |
 | Transcript text size (50–150 %, header `A−`/`A+`) | done (`03-add-font-size-control`: seven steps, device-local, transcript-only, long-press reset)                                                                                                                                                              |
-| Working / compacting status                       | done (footer + toasts)                                                                                                                                                                                                                                       |
+| Working / compacting status                       | done (footer + persistent transcript row with elapsed time; composer locked, draft kept)                                                                                                                                                                     |
 | Markdown rendering                                | done (`00-render-markdown`)                                                                                                                                                                                                                                  |
 | Diff/syntax colouring and TUI theme values        | `85-theme-tokens`                                                                                                                                                                                                                                            |
 | TUI status line                                   | done (`16-tui-status-line`)                                                                                                                                                                                                                                  |
 | Full transcript (not just windows)                | `10-expand-full-transcript`                                                                                                                                                                                                                                  |
 | Desktop multi-session surface                     | `25-desktop-surface`                                                                                                                                                                                                                                         |
 | Responsive layout contract                        | `20-responsive-layout`                                                                                                                                                                                                                                       |
-| Worktree create/teardown (AoE parity)             | `60-worktrees-for-aoe-parity`                                                                                                                                                                                                                                |
+| Worktree create/teardown (AoE parity)             | done (`06-worktree-create-join`, `07-worktree-dashboard`, `08-worktree-cli-docs`: create/join, dashboard delete, CLI list/remove/prune, docs)                                                                                                                |
 | Auth posture / VPN bind                           | `80-vpn-bind-and-auth-posture`                                                                                                                                                                                                                               |
 
 ## pixip-only behaviour (no TUI equivalent)
@@ -145,7 +146,8 @@ in the built-in or TUI-only catalog.
 
 ## Extension panels and questionnaires
 
-Blocking `panel` requests render in the inline surface between `#log` and the
+Blocking `panel` requests (synthetic frames from the direct extension channel,
+or legacy host panels) render in the inline surface between `#log` and the
 composer. The panel host (`03-panel-host`) knows nothing about A2UI: a renderer
 registers a mount function, and the host owns the frame, collapse/expand,
 queue/Replace and draft replay. `04-a2ui-panel-renderer` registers the A2UI v1.0
@@ -157,10 +159,11 @@ adapter; its vendored bundle is fetched only for the first A2UI panel.
 | `questionnaire` (`05-pixip-questionnaire`) | done: A2UI inline panel with choice/text widgets         | same tool renders with `ctx.ui.custom`; other RPC/ACP hosts use sequential dialogs |
 
 Fallback order is **A2UI inline panel → TUI custom UI → sequential dialogs**. The
-panel path needs `--pi-host`; the legacy `pi --mode rpc` backend has no `panel`
-and therefore uses dialogs even in pixip. On hosts that cannot collect typed
-text (stock `pi-acp`), the free-form row becomes "Answer this in chat" and
-multi-select gets "Add an item in chat" instead of a dead-end text prompt.
+panel path uses the shared `pixip-panel` client and the direct pixip channel, so
+it works with any configured system Pi/Pi-Bolt executable when the extension and
+panel client are installed. On hosts that cannot collect typed text (stock
+`pi-acp`), the free-form row becomes "Answer this in chat" and multi-select gets
+"Add an item in chat" instead of a dead-end text prompt.
 
 The new package is local-checkout only and unpublished. `pi_questionare` is
 **not removed automatically** and stays the documented fallback until you remove

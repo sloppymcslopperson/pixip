@@ -89,6 +89,16 @@ export async function readFromEnd(
 /** Internal map key while a child is booting and has no Pi id yet. */
 export const SYMBOL_PENDING = "\u0000pending";
 
+/** Unique live-map key for one in-progress spawn, so overlapping spawns never clobber each other. */
+export function pendingKey(token: string): string {
+	return `${SYMBOL_PENDING}:${token}`;
+}
+
+/** True for the legacy single pending sentinel or any per-child pending key. */
+export function isPendingKey(id: string): boolean {
+	return id.startsWith(SYMBOL_PENDING);
+}
+
 /**
  * Coverage key for a live record: the message identity Pi also stores on the
  * entry. Streaming updates belong to the assistant message that last started or
@@ -116,6 +126,69 @@ export function coverageKey(
 		default:
 			return undefined;
 	}
+}
+
+const VISIBLE_TOOL_NAMES = new Set(["show_image_to_user"]);
+
+function assistantAnswerText(message: Record<string, unknown>): string {
+	const content = Array.isArray(message.content) ? message.content : [];
+	return content
+		.filter((block) => block && typeof block === "object" && (block as { type?: unknown }).type === "text")
+		.map((block) => ((block as { text?: unknown }).text ?? "") as string)
+		.filter((text): text is string => typeof text === "string")
+		.join("");
+}
+
+/**
+ * Whether a bounded window paints anything in main chat besides elided
+ * activity. Mirrors `hasVisibleTranscriptEntries` in
+ * `src/client/activity.js`; a parity test keeps the two aligned.
+ */
+export function hasVisibleTranscriptEntries(entries: unknown[]): boolean {
+	const list = Array.isArray(entries) ? entries : [];
+	const calls = new Map<string, string>();
+	for (const entry of list) {
+		const typed = entry as { type?: unknown; message?: { role?: unknown; content?: unknown } } | null;
+		if (!typed || typed.type !== "message" || !typed.message || typed.message.role !== "assistant") continue;
+		const content = Array.isArray(typed.message.content) ? typed.message.content : [];
+		for (const block of content) {
+			const call = block as { type?: unknown; id?: unknown; name?: unknown } | null;
+			if (!call || call.type !== "toolCall" || typeof call.id !== "string" || !call.id || calls.has(call.id)) continue;
+			calls.set(call.id, typeof call.name === "string" && call.name ? call.name : "tool");
+		}
+	}
+	for (const entry of list) {
+		const typed = entry as {
+			type?: unknown;
+			message?: {
+				role?: unknown;
+				content?: unknown;
+				stopReason?: unknown;
+				toolName?: unknown;
+				toolCallId?: unknown;
+			};
+		} | null;
+		if (!typed || typeof typed !== "object") continue;
+		if (typed.type === "compaction" || typed.type === "branchSummary") return true;
+		if (typed.type !== "message") continue;
+		const message = typed.message;
+		if (!message || typeof message !== "object") continue;
+		if (message.role === "assistant") {
+			if (assistantAnswerText(message).trim() !== "") return true;
+			if (message.stopReason === "error") return true;
+			continue;
+		}
+		if (message.role === "toolResult") {
+			const callId = typeof message.toolCallId === "string" ? message.toolCallId : "";
+			const known = callId ? calls.get(callId) : undefined;
+			const name = message.toolName !== undefined && message.toolName !== null ? message.toolName : (known ?? "tool");
+			if (typeof name === "string" && VISIBLE_TOOL_NAMES.has(name)) return true;
+			continue;
+		}
+		if (message.role === "bashExecution") continue;
+		if (message.role === "user" || message.role === "custom") return true;
+	}
+	return false;
 }
 
 export function coverageKeys(entries: unknown[]): string[] {

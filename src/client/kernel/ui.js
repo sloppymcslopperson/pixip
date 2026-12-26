@@ -8,7 +8,30 @@ export const ui = {
 	title: $("#title"),
 	sub: $("#sub"),
 	dot: $("#dot"),
+	inboxBar: $("#inbox-bar"),
+	inboxBarSubject: $("#inbox-bar-subject"),
+	inboxBarPreview: $("#inbox-bar-preview"),
+	inboxBadge: $("#inbox-badge"),
+	inboxPage: $("#inbox-page"),
 	settings: $("#settings"),
+	activityMode: $("#activity-mode"),
+	activityDrawer: $("#activity-drawer"),
+	searchToggle: $("#search-toggle"),
+	searchPanel: $("#search-panel"),
+	searchInput: $("#search-input"),
+	searchOptionsToggle: $("#search-options-toggle"),
+	searchOptions: $("#search-options"),
+	searchClose: $("#search-close"),
+	searchMode: $("#search-mode"),
+	searchRole: $("#search-role"),
+	searchSort: $("#search-sort"),
+	searchCase: $("#search-case"),
+	searchWord: $("#search-word"),
+	searchThinking: $("#search-thinking"),
+	searchTools: $("#search-tools"),
+	searchStatus: $("#search-status"),
+	searchResults: $("#search-results"),
+	searchPreview: $("#search-preview"),
 	reload: $("#reload"),
 	more: $("#more"),
 	barMenu: $("#bar-menu"),
@@ -35,7 +58,15 @@ export const ui = {
 	footerAbove: $("#footer .addon-widgets.above"),
 	footerStatuses: $("#footer .addon-statuses"),
 	footerBelow: $("#footer .addon-widgets.below"),
+	displaySurface: $("#display-surface"),
 	surface: $("#surface"),
 	sheet: $("#sheet"),
 	toast: $("#toast"),
 };
+
+/** Route layout: dashboard/project pages scroll the document; sessions and inbox keep a fixed pane. */
+export function setPageScroll(enabled) {
+	const on = enabled === true;
+	document.documentElement.classList.toggle("scroll-page", on);
+	document.body.classList.toggle("scroll-page", on);
+}

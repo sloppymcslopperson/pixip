@@ -1,14 +1,41 @@
 import { dirname, join } from "node:path";
 
 import * as hubControl from "./hubControl.ts";
+import * as hubAgents from "./hubAgents.ts";
+import * as hubInbox from "./hubInbox.ts";
 import * as hubLive from "./hubLive.ts";
 import * as hubSession from "./hubSession.ts";
 import * as hubStore from "./hubStore.ts";
+import * as hubWorktree from "./hubWorktree.ts";
 import { PENDING_UI_GRACE_MS, PENDING_UI_OPEN_MS, REASK_REPLY_MS } from "./pendingReask.ts";
-import type { PiBackend } from "./backend.ts";
+import { AgentDeliveryLog, type AgentDeliveryReceipt, type AgentDeliveryRecord } from "./agentDeliveries.ts";
+import { agentBaseUrl, type AgentSendAck, type AgentSendRequest } from "./agents.ts";
+import {
+	normalizePublicOrigin,
+	observedOriginFromHeaders,
+	resolvePublicOrigin,
+	type PublicOriginHeaders,
+} from "./publicUrl.ts";
+import type { BackendInfo, PiBackend, PiVersionInfo, VersionProbe } from "./backend.ts";
 import { WINDOW_BYTES, WINDOW_ENTRIES } from "./jsonl.ts";
+import type { SearchResponse } from "./search.ts";
+import {
+	InboxStore,
+	type InboxFilter,
+	type InboxList,
+	type InboxPurpose,
+	type InboxSummary,
+	type InboxView,
+} from "./inbox.ts";
 import type { CommandLayer } from "./commands.ts";
-import type { CreateWorktreeRequest } from "./worktree.ts";
+import type { CreateWorktreeRequest, WorktreeMergeResult } from "./worktree.ts";
+import type {
+	MergeWorktreeRequest,
+	RemoveWorktreeRequest,
+	RemoveWorktreeResult,
+	WorktreeListing,
+} from "./hubWorktree.ts";
+import { InboxReportStore, type ReportInput } from "./inboxReport.ts";
 import type { RpcChild } from "./rpc.ts";
 import type {
 	NameSource,
@@ -19,6 +46,7 @@ import type {
 	SessionTarget,
 } from "./sessionIndex.ts";
 import type { BashResult, CommandPolicy, DynamicCommand, FooterData, ModelSummary, SessionInfo } from "./wire.ts";
+import type { ReloadBlocker, ReloadChildResult } from "./reload.ts";
 
 /**
  * The supervisor. One `pi --mode rpc` child per live session, nothing else.
@@ -34,8 +62,6 @@ import type { BashResult, CommandPolicy, DynamicCommand, FooterData, ModelSummar
 
 export interface HubOptions {
 	piBin: string;
-	/** `pixip-pi-host` bin; when set, new and reattached sessions spawn it instead of `pi`. */
-	piHostBin?: string;
 	sessionsDir: string;
 	/** `<data-dir>`: where `pixip.json`, the pid/log and the index live. */
 	dataDir?: string;
@@ -67,14 +93,42 @@ export interface HubOptions {
 	reaskReplyMs?: number;
 	/** Extra environment for every child; `process.env` is inherited first. */
 	env?: Record<string, string | undefined>;
-	/** Spawn seam for the RPC host; defaults to the real `pi --mode rpc` child. */
+	/** Spawn seam for the Pi RPC child. */
 	backend?: PiBackend;
+	/** Version probe seam; defaults to `<command> --version` with a short timeout. */
+	versionProbe?: VersionProbe;
+	/** Version probe timeout in ms. Default 1000. */
+	versionProbeTimeoutMs?: number;
+	/** Optional pin/replacement monitor for a configured system Pi binary. */
+	piPin?: { beforeSpawn(command: string): Promise<void> };
+	/**
+	 * Fresh logical id allocation seam; defaults to `crypto.randomUUID()`. Tests
+	 * use it to force a collision with an archived identity.
+	 */
+	newLogicalId?: () => string;
 	/** How long deleted sessions stay restorable in the trash. Default 60 s. */
 	trashGraceMs?: number;
+	/**
+	 * Skip the constructor's trash purge. Read-only tools (the worktree CLI's
+	 * offline fallback) must not delete a daemon's restorable deletes.
+	 */
+	skipStartupTrash?: boolean;
 	/** Model for automatic session labels (`provider/id`); defaults to the session's model. */
 	titleModel?: string;
 	/** One-shot title call timeout. Default 15 s. */
 	titleTimeoutMs?: number;
+	/** Automatic respawns after an unexpected child exit before giving up. Default 2. */
+	recoveryAttempts?: number;
+	/** Delay before each recovery attempt, in order; the last entry repeats. Default [500, 2000]. */
+	recoveryBackoffMs?: number[];
+	/** A child that ran this long before exiting resets the retry budget. Default 30 s. */
+	recoveryResetMs?: number;
+	/** Maximum retained inbox messages; archived then read are evicted first. */
+	inboxLimit?: number;
+	/** Bearer token for the inbox API; absent means the auth seam is off. */
+	inboxToken?: string;
+	/** Configured browser-facing origin (`public_url` / `--public-url`); wins over observed headers. */
+	publicUrl?: string;
 	log: (message: string) => void;
 }
 
@@ -90,8 +144,14 @@ interface PendingUiRequest {
 	request: Record<string, unknown>;
 	raw: string;
 	startedAt: number;
+	/** ISO arrival time, kept in the persisted record. */
+	arrivedAt: string;
+	/** Latest unsent panel draft the browser reported (or that was shelved). */
+	draft?: unknown;
 	timer?: NodeJS.Timeout;
 	moreTimer?: NodeJS.Timeout;
+	origin?: "pi" | "direct";
+	direct?: { settled: boolean; settle: (result: import("./directUi.ts").DirectUiResult) => void };
 }
 
 interface ReaskAsk {
@@ -105,21 +165,35 @@ interface LiveSession {
 	subs: Set<Subscriber>;
 	/** Latest setStatus/setWidget records, replayed to a late subscriber. */
 	addonUi?: AddonUiCache;
-	/** Unanswered select/confirm/input/editor/panel requests, replayed on reattach. */
+	/** Unanswered Pi dialogs and direct panels, replayed on reattach. */
 	pendingUi?: Map<string, PendingUiRequest>;
+	/** Request ids answered or cancelled on this child; a late timeout must not re-add them. */
+	resolvedUi?: Set<string>;
+	/** Direct-channel request ids issued for this child; late browser answers are ignored. */
+	directUiIds?: Set<string>;
+	/** Per-child bearer capability for POST /api/extension/ui. */
+	capabilityToken?: string;
+	/** Raw `tool_execution_start` frames for tools with no `end` yet, replayed on attach. */
+	runningTools?: Map<string, string>;
 	/** A timeout prompt is waiting for the agent's YES/NO reply. */
 	reaskAsk?: ReaskAsk;
-	/** Consumed `hello` from `pixip-pi-host`; never forwarded as a transcript event. */
-	host?: { protocol?: number; piVersion?: string; capabilities?: string[] };
+	/** Effective backend descriptor (kind, command, version, capabilities). */
+	backend?: BackendInfo;
+	/** Whether a missing print-titles capability has already been logged. */
+	titleCapabilityWarned?: boolean;
 	idleTimer?: NodeJS.Timeout;
 	branch?: string;
 	footerTimer?: NodeJS.Timeout;
+	/** Latest complete `queue_update`, replayed to a late subscriber and on resume. */
+	queue?: import("./wire.ts").QueueState;
 	/** Effective command policy, resolved once at attach (or on soft refresh). */
 	policy?: CommandPolicy;
 	/** Id of the bash command currently running, if any (one at a time per session). */
 	bashId?: string;
 	/** Timestamp of the assistant message currently streaming (or last done). */
 	assistantTs?: number;
+	/** Volatile live thinking for the current assistant message. */
+	thinking?: import("./liveThinking.ts").LiveThinkingState;
 	/** The automatic title has already been attempted for this session. */
 	titleAttempted?: boolean;
 	/** First prompt whose title call lost the provider race; retried at settle. */
@@ -131,13 +205,14 @@ interface LiveSession {
 	nameSource?: NameSource;
 }
 
-type Subscriber = (frame: string, key?: string) => void;
+type Subscriber = (frame: string, key?: string, seq?: number) => void;
 
 export { PENDING_UI_GRACE_MS, PENDING_UI_OPEN_MS, REASK_REPLY_MS } from "./pendingReask.ts";
 
 export class Hub {
 	private readonly options: HubOptions;
 	private readonly live = new Map<string, LiveSession>();
+	private readonly sessionTokens = new Map<string, LiveSession | undefined>();
 	private readonly files = new Map<string, { mtimeMs: number; header: SessionHeader }>();
 	private readonly watchers = new Set<Subscriber>();
 	private index?: SessionIndexRecord[];
@@ -158,9 +233,28 @@ export class Hub {
 	private readonly startupTrash: Promise<void>;
 	/** Branch per cwd, so list refreshes do not run git every time. */
 	private readonly branchCache = new Map<string, { branch?: string; at: number }>();
+	/** Durable inbox shared by every session and the dashboard. */
+	readonly inboxStore: InboxStore;
+	/** Hub-owned HTML reports attached to inbox messages. */
+	readonly reportStore: InboxReportStore;
+	/** Bounded acknowledgement history for agent-to-agent messages. */
+	private readonly deliveryLog: AgentDeliveryLog;
+	/** Set when the optional `pixip-inbox` extension announced itself in this daemon run. */
+	inboxExtensionSeen = false;
+	/** Daemon URL injected into every Pi child, set once the server is listening. */
+	private daemonUrl?: string;
+	/** Admin-configured browser-facing origin (normalized, no trailing slash). */
+	private readonly configuredPublicOrigin?: string;
+	/** Last browser-observed origin, in memory only; never persisted or used for auth/CSRF. */
+	private observedPublicOrigin?: string;
+	/** Cached per-command version probes; success and failure both stay cached. */
+	private readonly backendVersionProbes = new Map<string, Promise<PiVersionInfo | undefined>>();
 
 	constructor(options: HubOptions) {
 		this.options = options;
+		if (options.publicUrl?.trim()) {
+			this.configuredPublicOrigin = normalizePublicOrigin(options.publicUrl, "public_url");
+		}
 		const dataDir = options.dataDir ?? dirname(options.sessionsDir);
 		this.archiveRoot = join(dataDir, "archive");
 		this.trashRoot = join(dataDir, "trash");
@@ -169,8 +263,26 @@ export class Hub {
 		this.pendingUiOpenTimeoutMs = options.pendingUiOpenTimeoutMs ?? PENDING_UI_OPEN_MS;
 		this.pendingUiMoreTimeMs = options.pendingUiMoreTimeMs ?? 120_000;
 		this.reaskReplyMs = options.reaskReplyMs ?? REASK_REPLY_MS;
-		this.startupTrash = this.purgeTrashOnStart();
+		this.inboxStore = new InboxStore({
+			path: join(dataDir, "inbox.json"),
+			...(options.inboxLimit !== undefined ? { limit: options.inboxLimit } : {}),
+			log: options.log,
+		});
+		this.reportStore = new InboxReportStore({ root: join(dataDir, "reports"), log: options.log });
+		this.deliveryLog = new AgentDeliveryLog({
+			path: join(dataDir, "agent-deliveries.json"),
+			log: options.log,
+		});
+		this.startupTrash = options.skipStartupTrash ? Promise.resolve() : this.purgeTrashOnStart();
+		void this.inboxSweepReports().catch((error: unknown) =>
+			options.log(`report sweep failed: ${(error as Error).message}`),
+		);
 	}
+
+	/** Serializes pending-UI re-ask file writes per session; hub-owned so reload cannot fork it. */
+	private readonly pendingWrites = new Map<string, Promise<void>>();
+	/** Bounded automatic-retry state per unexpectedly exited logical session. */
+	private readonly recoveries = new Map<string, import("./hubLive.ts").RecoveryState>();
 
 	// ---------------------------------------------------------------- listing
 
@@ -180,6 +292,130 @@ export class Hub {
 
 	watch(subscriber: Subscriber): () => void {
 		return hubStore.watch.apply(this, arguments as any);
+	}
+
+	/** The running daemon URL; the hub injects it into every Pi child. */
+	setDaemonUrl(url: string): void {
+		this.daemonUrl = url.replace(/\/$/, "");
+	}
+
+	/** URL children receive as `PIXIP_DAEMON_URL`, when the server is up. */
+	get childDaemonUrl(): string | undefined {
+		return this.daemonUrl;
+	}
+
+	/**
+	 * Remember the browser-facing origin observed on a browser page/upgrade or a
+	 * request carrying proxy headers. Memory only, informational only: this must
+	 * never feed authentication, Origin checks or the CSRF guard, and is never
+	 * written to disk.
+	 */
+	observeBrowserOrigin(headers: PublicOriginHeaders | undefined): void {
+		const origin = observedOriginFromHeaders(headers);
+		if (origin) this.observedPublicOrigin = origin;
+	}
+
+	/** Browser-facing origin without trailing slash: configured > observed > fallback. */
+	resolvePublicUrl(headers?: PublicOriginHeaders): string {
+		return resolvePublicOrigin({
+			...(this.configuredPublicOrigin ? { configured: this.configuredPublicOrigin } : {}),
+			...(this.observedPublicOrigin ? { observed: this.observedPublicOrigin } : {}),
+			...(headers ? { request: headers } : {}),
+			...(this.daemonUrl ? { fallback: this.daemonUrl } : {}),
+		});
+	}
+
+	/** `PIXIP_PUBLIC_URL` value and `/api/info` default when no request headers are at hand. */
+	get publicUrl(): string {
+		return this.resolvePublicUrl();
+	}
+
+	/** Trailing-slash base for agent links, resolving the current request's headers too. */
+	agentBaseUrl(headers?: PublicOriginHeaders): string {
+		return agentBaseUrl(headers, {
+			...(this.configuredPublicOrigin ? { configured: this.configuredPublicOrigin } : {}),
+			...(this.observedPublicOrigin ? { observed: this.observedPublicOrigin } : {}),
+			...(this.daemonUrl ? { fallback: this.daemonUrl } : {}),
+		});
+	}
+
+	// ---------------------------------------------------------------- agents
+
+	/** Deliver one message and return the acknowledgement without waiting for the turn. */
+	async sendAgentMessage(input: AgentSendRequest, baseUrl: string): Promise<AgentSendAck> {
+		return await hubAgents.sendAgentMessage.apply(this, [input, baseUrl]);
+	}
+
+	/** Latest acknowledgement per logical target id, for discovery rows. */
+	async lastDeliveries(): Promise<Map<string, AgentDeliveryReceipt>> {
+		return await this.deliveryLog.lastByLogicalId();
+	}
+
+	/** Persist one receipt; delivery already happened, so a write failure only logs. */
+	async recordDelivery(record: AgentDeliveryRecord): Promise<void> {
+		try {
+			await this.deliveryLog.record(record);
+		} catch (error) {
+			this.options.log(`delivery log write failed: ${(error as Error).message}`);
+		}
+	}
+
+	get inboxToken(): string | undefined {
+		return this.options.inboxToken;
+	}
+
+	// ------------------------------------------------------------------ inbox
+
+	async inboxSummary(): Promise<InboxSummary> {
+		return await hubInbox.inboxSummary.apply(this, arguments as any);
+	}
+
+	async inboxList(filter: InboxFilter = {}): Promise<InboxList> {
+		return await hubInbox.inboxList.apply(this, arguments as any);
+	}
+
+	async inboxSend(input: {
+		subject: string;
+		body: string;
+		purpose: InboxPurpose;
+		sessionId?: string;
+		reportName?: string;
+	}): Promise<InboxView> {
+		return await hubInbox.inboxSend.apply(this, arguments as any);
+	}
+
+	/** Manage one hub-owned HTML report (`inbox_report` extension action). */
+	async inboxReport(input: ReportInput): Promise<unknown> {
+		return await hubInbox.inboxReport.apply(this, arguments as any);
+	}
+
+	/** Remove published reports with no message and drafts past their TTL. */
+	async inboxSweepReports(): Promise<string[]> {
+		return await hubInbox.inboxSweepReports.apply(this, arguments as any);
+	}
+
+	async inboxRead(id: string): Promise<number> {
+		return await hubInbox.inboxRead.apply(this, arguments as any);
+	}
+
+	async inboxArchive(id: string): Promise<void> {
+		return await hubInbox.inboxArchive.apply(this, arguments as any);
+	}
+
+	async inboxRestore(id: string): Promise<void> {
+		return await hubInbox.inboxRestore.apply(this, arguments as any);
+	}
+
+	async inboxDelete(id: string): Promise<void> {
+		return await hubInbox.inboxDelete.apply(this, arguments as any);
+	}
+
+	/**
+	 * The `pixip-inbox` extension is loaded: show the (otherwise hidden) empty
+	 * inbox bar. In-memory, so a daemon restart re-learns it from the next child.
+	 */
+	async inboxAnnounce(): Promise<boolean> {
+		return await hubInbox.inboxAnnounce.apply(this, arguments as any);
 	}
 
 	/** Recompute live peer lists after a create, stop, archive or child exit. */
@@ -193,12 +429,77 @@ export class Hub {
 		return await hubLive.create.apply(this, arguments as any);
 	}
 
+	/** Every worktree of the repository containing `cwd`, main tree first. */
+	async listWorktrees(cwd: string): Promise<WorktreeListing> {
+		return await hubWorktree.list.apply(this, arguments as any);
+	}
+
+	/**
+	 * Remove an explicit, pixip-active worktree. Never automatic: referenced or
+	 * external trees are reported back instead of removed, and a dirty tree needs
+	 * `force`.
+	 */
+	async removeWorktree(request: RemoveWorktreeRequest): Promise<RemoveWorktreeResult> {
+		return await hubWorktree.remove.apply(this, arguments as any);
+	}
+
+	/**
+	 * Merge a pixip worktree branch into the main repository's checked-out branch.
+	 * Refusals are returned as data; the target tree is left clean on conflict.
+	 */
+	async mergeWorktree(request: MergeWorktreeRequest): Promise<WorktreeMergeResult> {
+		return await hubWorktree.merge.apply(this, arguments as any);
+	}
+
 	async attach(id: string): Promise<SessionInfo> {
 		return await hubLive.attach.apply(this, arguments as any);
 	}
 
 	async stop(id: string): Promise<SessionInfo> {
 		return await hubLive.stop.apply(this, arguments as any);
+	}
+
+	/**
+	 * User-gated continuation of an interrupted turn: exactly one prompt, then the
+	 * marker is gone. Attaches the session once if it is not live yet.
+	 */
+	async continueSession(id: string): Promise<void> {
+		return await hubLive.continueSession.apply(this, arguments as any);
+	}
+
+	/** Record an unexpected child exit and start the bounded automatic retry. */
+	private noteUnexpectedExit(live: any, unsettled: boolean, reason: string): void {
+		hubLive.noteUnexpectedExit.apply(this, [live, unsettled, reason]);
+	}
+
+	/** Put a persisted interrupted marker back on a newly attached child. */
+	private async applyStoredInterruption(live: any): Promise<void> {
+		return await hubLive.applyStoredInterruption.apply(this, [live]);
+	}
+
+	/** One automatic reattach from the session's JSONL, bounded by the retry budget. */
+	private async attemptRecovery(key: string): Promise<void> {
+		return await hubLive.attemptRecovery.call(this, key);
+	}
+
+	/** Start the next bounded recovery attempt, or stop when the budget is spent. */
+	private scheduleRecoveryAttempt(state: any): void {
+		hubLive.scheduleRecoveryAttempt.call(this, state);
+	}
+
+	/** Drop a pending automatic retry (intentional stop, user attach, shutdown). */
+	private cancelRecovery(id: string): void {
+		hubLive.cancelRecovery.call(this, id);
+	}
+
+	/** Clear the interrupted marker when a prompt or Continue settles the turn. */
+	private clearInterrupted(id: string): void {
+		hubLive.clearInterrupted.call(this, id);
+	}
+
+	/** Remove the marker when a session leaves the active board. */
+	private async discardRecovery(id: string): Promise<void> {
+		return await hubLive.discardRecovery.call(this, id);
 	}
 
 	/**
@@ -218,11 +519,20 @@ export class Hub {
 		return await hubStore.deleteSession.apply(this, arguments as any);
 	}
 
-	/** Archive the requested stopped sessions (all of them when `ids` is omitted), skipping failures so one bad file cannot block the batch. */
+	/** Archive the requested stopped sessions (all of them when `ids` is omitted), skipping failures so one bad file cannot block the batch. Sessions with `protected` set are never included. An optional `olderThanMs` keeps only sessions whose `lastActivity` is at least that old (inclusive; missing last activity counts as stale); omitted means every inactive session. */
 	async archiveInactive(
 		ids?: string[],
+		olderThanMs?: number,
 	): Promise<{ archived: SessionInfo[]; failed: Array<{ id: string; error: string }> }> {
 		return await hubStore.archiveInactive.apply(this, arguments as any);
+	}
+
+	/**
+	 * Set or clear the bulk-archive protection flag (`POST /api/sessions/:id/protect`,
+	 * `pixip protect`). Persisted in the session index, so it survives restarts.
+	 */
+	async setProtected(id: string, value: boolean): Promise<SessionInfo> {
+		return await hubStore.setProtected.apply(this, arguments as any);
 	}
 
 	async listArchived(): Promise<StoredSessionInfo[]> {
@@ -290,6 +600,11 @@ export class Hub {
 		return await hubControl.entry.apply(this, arguments as any);
 	}
 
+	/** Full-history search over the session JSONL, returning snippets only. */
+	async search(id: string, options: unknown): Promise<SearchResponse> {
+		return await hubControl.search.apply(this, arguments as any);
+	}
+
 	/**
 	 * Provisional transcript straight off the JSONL tail, before the child has
 	 * booted. Returns `null` for an already-live session (nothing to wait for).
@@ -322,7 +637,13 @@ export class Hub {
 	 * means a message sent in the settle race starts a turn instead of sitting in
 	 * Pi's steering queue until some later prompt happens to drain it.
 	 */
-	async prompt(id: string, text: string, streamingBehavior?: "steer" | "followUp", images?: unknown): Promise<void> {
+	async prompt(
+		id: string,
+		text: string,
+		streamingBehavior?: "steer" | "followUp",
+		images?: unknown,
+		requestId?: string,
+	): Promise<void> {
 		return await hubControl.prompt.apply(this, arguments as any);
 	}
 
@@ -332,7 +653,7 @@ export class Hub {
 	 * would never run, and the hub would stay "busy" forever because no
 	 * `agent_start`/`agent_settled` ever follows.
 	 */
-	async steer(id: string, text: string, images?: unknown): Promise<void> {
+	async steer(id: string, text: string, images?: unknown, requestId?: string): Promise<void> {
 		return await hubControl.steer.apply(this, arguments as any);
 	}
 
@@ -366,6 +687,36 @@ export class Hub {
 		return await hubControl.bash.apply(this, arguments as any);
 	}
 
+	/**
+	 * Current pending steering/follow-up queue for an attached session, as a
+	 * `queue_state` frame. Sent on every attach/resume even when empty so a stale
+	 * client chip set is corrected. A queue Pi already lost is restored from the
+	 * `<data-dir>/queue` record through this same replay.
+	 */
+	async queueFrames(id: string): Promise<string[]> {
+		return await hubLive.queueFrames.apply(this, arguments as any);
+	}
+
+	/** Register an accepted prompt/steer and broadcast its pending echo. */
+	acceptPendingInput(id: string, input: { id?: unknown; text?: unknown; kind?: unknown }): unknown {
+		return hubLive.acceptPendingInput.apply(this, arguments as any);
+	}
+
+	/** Retire one accepted input; no-op when Pi/echo/queue already did. */
+	dropPendingInput(id: string, requestId: string): boolean {
+		return hubLive.dropPendingInput.apply(this, arguments as any);
+	}
+
+	/** Reset frame for attach: the current accepted inputs replace client cache. */
+	pendingInputFrames(id: string): string {
+		return hubLive.pendingInputFrames.apply(this, arguments as any);
+	}
+
+	/** Raw `tool_execution_start` frames for tools still running, replayed on attach. */
+	toolFrames(id: string): string[] {
+		return hubLive.toolFrames.apply(this, arguments as any);
+	}
+
 	/** Effective per-session command policy (resolved at attach). */
 	policy(id: string): CommandPolicy {
 		return hubControl.policy.apply(this, arguments as any);
@@ -386,6 +737,39 @@ export class Hub {
 
 	async abort(id: string): Promise<void> {
 		return await hubControl.abort.apply(this, arguments as any);
+	}
+
+	/** Cancel the running `!`/`!!` bash command without touching the turn. */
+	async abortBash(id: string): Promise<void> {
+		return await hubControl.abortBash.apply(this, arguments as any);
+	}
+
+	/**
+	 * Replace one idle session's child from its own JSONL using the daemon's
+	 * current spawn configuration. The logical id, session file and subscribers
+	 * stay put; a failed spawn leaves the old child serving.
+	 */
+	async respawnSession(id: string): Promise<SessionInfo> {
+		return await hubLive.respawnSession.apply(this, arguments as any);
+	}
+
+	/** Every live session that makes `/reload` unsafe, with the reason. */
+	reloadBlockers(): ReloadBlocker[] {
+		return hubControl.reloadBlockers.apply(this, arguments as any);
+	}
+
+	/** Every live session that makes a daemon replacement disruptive. */
+	restartBlockers(): ReloadBlocker[] {
+		return hubControl.restartBlockers.apply(this, arguments as any);
+	}
+
+	/**
+	 * Reload every live child after the asset/policy swap. System-pi children are
+	 * respawned with the daemon's current configuration; failures are reported
+	 * per child and do not stop the rest.
+	 */
+	async reloadChildren(): Promise<ReloadChildResult[]> {
+		return await hubControl.reloadChildren.apply(this, arguments as any);
 	}
 
 	async models(id: string): Promise<{ models: ModelSummary[]; current: string | null }> {
@@ -537,8 +921,68 @@ export class Hub {
 	}
 
 	/** Answer an extension dialog (`ctx.ui.confirm` and friends) from the phone. */
-	uiResponse(id: string, requestId: string, fields: Record<string, unknown>): void {
-		hubSession.uiResponse.apply(this, arguments as any);
+	uiResponse(id: string, requestId: string, fields: Record<string, unknown>): Promise<void> {
+		return hubSession.uiResponse.apply(this, arguments as any);
+	}
+
+	/** Whether a direct-channel bearer token belongs to a live, retired or unknown child. */
+	extensionTokenStatus(token: string): "live" | "gone" | "invalid" {
+		return hubLive.extensionTokenStatus.apply(this, arguments as any);
+	}
+
+	/** Start a blocking direct panel over HTTP and await the browser value/cancel. */
+	requestDirectPanel(
+		token: string,
+		payload: unknown,
+		signal?: AbortSignal,
+	): Promise<import("./directUi.ts").DirectUiResult> {
+		return hubLive.requestDirectPanel.apply(this, arguments as any);
+	}
+
+	/** Non-blocking display surfaces: show/update/delete and attach replay. */
+	async displaySurfaceFrames(id: string): Promise<string[]> {
+		return await hubLive.displaySurfaceFrames.apply(this, arguments as any);
+	}
+
+	async showDisplaySurface(token: string, surfaceId: string, payload: unknown): Promise<void> {
+		return await hubLive.showDisplaySurface.apply(this, arguments as any);
+	}
+
+	async updateDisplaySurface(token: string, surfaceId: string, payload: unknown): Promise<void> {
+		return await hubLive.updateDisplaySurface.apply(this, arguments as any);
+	}
+
+	async deleteDisplaySurface(token: string, surfaceId: string): Promise<void> {
+		return await hubLive.deleteDisplaySurface.apply(this, arguments as any);
+	}
+
+	async selectDisplaySurface(id: string, surfaceId: string): Promise<void> {
+		return await hubLive.selectDisplaySurface.apply(this, arguments as any);
+	}
+
+	async displayDraft(id: string, surfaceId: string, draft: unknown): Promise<void> {
+		return await hubLive.displayDraft.apply(this, arguments as any);
+	}
+
+	async displayAction(id: string, surfaceId: string, value: unknown): Promise<void> {
+		return await hubLive.displayAction.apply(this, arguments as any);
+	}
+
+	async clearDisplaySurfaces(id: string): Promise<void> {
+		return await hubLive.clearDisplaySurfaces.apply(this, arguments as any);
+	}
+
+	private issueSessionToken(token: string, live: LiveSession): void {
+		hubLive.issueSessionToken.apply(this, arguments as any);
+	}
+
+	private retireSessionToken(token?: string): void {
+		hubLive.retireSessionToken.apply(this, arguments as any);
+	}
+
+	/** Keep an in-progress panel draft with the persisted pending request. */
+	uiDraft(id: string, requestId: string, draft: unknown): void {
+		hubLive.uiDraft.apply(this, arguments as any);
 	}
 
 	/**
@@ -552,6 +996,20 @@ export class Hub {
 
 	subscribe(id: string, subscriber: Subscriber): () => void {
 		return hubSession.subscribe.apply(this, arguments as any);
+	}
+
+	/**
+	 * Live state of an attached session, or null when it has no child. Cheap
+	 * in-memory read used by the socket layer's park decision: only a green
+	 * (`idle`) session keeps streaming to a parked phone.
+	 */
+	liveState(id: string): SessionInfo["state"] | null {
+		return hubLive.liveState.apply(this, arguments as any);
+	}
+
+	/** Volatile live thinking for a reattaching client, or null before any turn. */
+	liveThinking(id: string): import("./liveThinking.ts").LiveThinkingSnapshot | null {
+		return hubLive.liveThinking.apply(this, arguments as any);
 	}
 
 	/** Timed-out requests recorded for a possible re-ask after resume. */
@@ -597,6 +1055,10 @@ export class Hub {
 
 	private armPendingUiTimers(live: LiveSession): void {
 		hubLive.armPendingUiTimers.apply(this, arguments as any);
+	}
+
+	private persistLiveUi(live: LiveSession, pending: PendingUiRequest): void {
+		hubLive.persistLiveUi.apply(this, arguments as any);
 	}
 
 	private armPendingUiTimer(live: LiveSession, pending: PendingUiRequest): void {
@@ -713,6 +1175,26 @@ export class Hub {
 		return hubStore.findLive.apply(this, arguments as any);
 	}
 
+	/** Every live child of one logical session, including stale and pending entries. */
+	private liveChildren(record: SessionIndexRecord): LiveSession[] {
+		return hubStore.liveChildren.apply(this, arguments as any);
+	}
+
+	/** Close one child before its files leave the active store. */
+	private async stopLiveChild(live: LiveSession): Promise<void> {
+		return await hubStore.stopLiveChild.apply(this, arguments as any);
+	}
+
+	/** Logical ids already held by an archive/trash record. */
+	private async isStoredId(logicalId: string): Promise<boolean> {
+		return await hubStore.isStoredId.apply(this, arguments as any);
+	}
+
+	/** Allocate a logical id no active, archived or trashed record owns. */
+	private async freshLogicalId(): Promise<string> {
+		return await hubStore.freshLogicalId.apply(this, arguments as any);
+	}
+
 	/** Find the logical session by Pi id or logical id, and every JSONL it owns. */
 	private async resolveTarget(id: string): Promise<SessionTarget> {
 		return await hubStore.resolveTarget.apply(this, arguments as any);
@@ -784,8 +1266,21 @@ export class Hub {
 		hubLive.broadcast.apply(this, arguments as any);
 	}
 
+	private reconcilePendingEcho(live: LiveSession, text: string): void {
+		hubLive.reconcilePendingEcho.apply(this, arguments as any);
+	}
+
+	private reconcilePendingQueue(live: LiveSession, queue: { steering: string[]; followUp: string[] }): void {
+		hubLive.reconcilePendingQueue.apply(this, arguments as any);
+	}
+
 	private emitStatus(live: LiveSession): void {
 		hubLive.emitStatus.apply(this, arguments as any);
+	}
+
+	/** Recompute `awaitingUser` and refresh both status and sessions when it changes. */
+	private async refreshAwaitingUser(live: LiveSession): Promise<void> {
+		return await hubLive.refreshAwaitingUser.apply(this, arguments as any);
 	}
 
 	/** Fresh `sessions` frame to the list sockets after a soft refresh. */
@@ -832,6 +1327,7 @@ export {
 	truncateEntries,
 	uniquePath,
 	coverageKeys,
+	hasVisibleTranscriptEntries,
 } from "./jsonl.ts";
 export type {
 	NameSource,
@@ -842,3 +1338,16 @@ export type {
 	SessionTarget,
 } from "./sessionIndex.ts";
 export type { SessionInfo, SessionPeer, SessionState, WorktreeInfo } from "./wire.ts";
+export type {
+	MergeWorktreeRequest,
+	RemoveWorktreeRequest,
+	RemoveWorktreeResult,
+	WorktreeListing,
+} from "./hubWorktree.ts";
+export type {
+	MergeRefusalReason,
+	WorktreeEntry,
+	WorktreeMergeRefusal,
+	WorktreeMergeResult,
+	WorktreeMergeSuccess,
+} from "./worktree.ts";

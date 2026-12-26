@@ -1,6 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 
+import { spawnEnv } from "./spawnEnv.ts";
+
 /**
  * Thin `pi --mode rpc` peer.
  *
@@ -20,6 +22,8 @@ export interface RpcChildOptions {
 	cwd: string;
 	/** Extra environment for the child; `process.env` is inherited first. */
 	env?: Record<string, string | undefined>;
+	/** `<data-dir>`, used for the child's `XDG_RUNTIME_DIR` fallback. */
+	dataDir?: string;
 	onRecord: (raw: string, record: unknown) => void;
 	onStderr?: (chunk: string) => void;
 	onExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
@@ -100,7 +104,7 @@ export class RpcChild {
 		this.child = spawn(options.command, options.args, {
 			cwd: options.cwd,
 			stdio: ["pipe", "pipe", "pipe"],
-			env: { ...process.env, ...options.env },
+			env: spawnEnv(options.env, process.env, options.dataDir),
 		});
 		this.child.stdout.on("data", (chunk: Buffer) => {
 			for (const line of this.lines.push(chunk)) this.handleLine(line);

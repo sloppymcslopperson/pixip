@@ -7,10 +7,12 @@
 	--fg-dim: #9b93b4;
 	--fg-faint: #6f6889;
 	--accent: #bb9af7;
+	--protected: #c084fc;
 	--user: #7aa2f7;
 	--ok: #9ece6a;
 	--warn: #e0af68;
 	--err: #f7768e;
+	--waiting: var(--user);
 	--mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
 	--pad: 12px;
 	--safe-b: env(safe-area-inset-bottom, 0px);
@@ -87,6 +89,79 @@ textarea {
 	text-overflow: ellipsis;
 }
 
+/* Dashboard inbox bar: newest-message preview and the live unread badge. */
+.inbox-bar {
+	position: fixed;
+	inset: auto 0 0 0;
+	z-index: 15;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	text-align: left;
+	padding: 9px max(var(--pad), calc((100% - 760px) / 2));
+	padding-bottom: calc(9px + var(--safe-b));
+	background: color-mix(in srgb, var(--bg-raised) 96%, transparent);
+	backdrop-filter: blur(8px);
+	border: 0;
+	border-top: 1px solid var(--line);
+	color: inherit;
+	box-shadow: 0 -8px 24px #0006;
+}
+.inbox-bar:hover .inbox-bar-subject {
+	color: var(--accent);
+}
+.inbox-bar-icon {
+	flex: none;
+	color: var(--fg-dim);
+	font-size: 16px;
+	line-height: 1;
+}
+.inbox-bar-text {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.inbox-bar-subject {
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--fg);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.inbox-bar-preview {
+	font-size: 11px;
+	color: var(--fg-dim);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.inbox-badge {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 18px;
+	height: 18px;
+	padding: 0 5px;
+	border-radius: 999px;
+	background: var(--accent);
+	color: #16141f;
+	font-size: 10.5px;
+	font-weight: 700;
+	line-height: 18px;
+	text-align: center;
+}
+.inbox-badge.warn {
+	background: var(--warn);
+}
+.inbox-badge.full {
+	background: var(--err);
+}
+
 .ghost {
 	background: none;
 	border: 1px solid transparent;
@@ -151,8 +226,11 @@ textarea {
 	right: 0;
 	z-index: 12;
 	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
 	align-items: center;
-	gap: 10px;
+	gap: 8px 10px;
+	max-width: calc(100vw - 16px);
 	padding: 6px 8px;
 	white-space: nowrap;
 	background: var(--bg-raised);
@@ -188,9 +266,30 @@ textarea {
 .dot.error {
 	background: var(--err);
 }
+.dot.waiting {
+	background: var(--waiting);
+	animation: waiting-breathe 2s ease-in-out infinite;
+}
+/* The purple pin next to a row's state dot: excluded from bulk archive. */
+.row-protected {
+	color: var(--protected);
+	font-size: 11px;
+	line-height: 1;
+	flex: none;
+}
 @keyframes pulse {
 	50% {
 		opacity: 0.35;
+	}
+}
+@keyframes waiting-breathe {
+	50% {
+		opacity: 0.4;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.dot.waiting {
+		animation: none;
 	}
 }
 

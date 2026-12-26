@@ -27,10 +27,13 @@
 	},
 	"scripts": {
 		"test": "node --test test/*.test.ts",
-		"typecheck": "tsc --noEmit",
-		"lint": "eslint .",
+		"typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsbuildinfo/pixip-questionnaire.tsbuildinfo",
+		"lint": "eslint . --cache --cache-location ../../node_modules/.cache/eslint/pixip-questionnaire.cache",
 		"format:check": "prettier --check .",
 		"check": "npm run typecheck && npm run lint && npm run format:check && npm test"
+	},
+	"dependencies": {
+		"pixip-panel": "0.1.0"
 	},
 	"peerDependencies": {
 		"@earendil-works/pi-coding-agent": "*",
@@ -39,7 +42,7 @@
 	},
 	"devDependencies": {
 		"@a2ui/web_core": "0.15.0",
-		"@earendil-works/pi-coding-agent": "1.5.2",
+		"@earendil-works/pi-coding-agent": "1.11.0",
 		"@earendil-works/pi-tui": "*",
 		"@types/node": "^22.19.0",
 		"typebox": "*",

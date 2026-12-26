@@ -1,0 +1,44 @@
+{
+	"name": "pixip-inbox",
+	"version": "0.1.0",
+	"private": true,
+	"description": "inbox: let a Pi agent send, list and read durable messages and manage HTML reports in the pixip dashboard inbox",
+	"type": "module",
+	"license": "Unlicense",
+	"keywords": [
+		"pi-package",
+		"pi",
+		"extension",
+		"inbox",
+		"pixip"
+	],
+	"pi": {
+		"extensions": [
+			"./src/index.ts"
+		]
+	},
+	"files": [
+		"src",
+		"README.md"
+	],
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"scripts": {
+		"test": "node --test test/*.test.ts",
+		"typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsbuildinfo/pixip-inbox.tsbuildinfo",
+		"lint": "eslint . --cache --cache-location ../../node_modules/.cache/eslint/pixip-inbox.cache",
+		"format:check": "prettier --check .",
+		"check": "npm run typecheck && npm run lint && npm run format:check && npm test"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*",
+		"typebox": "*"
+	},
+	"devDependencies": {
+		"@earendil-works/pi-coding-agent": "1.11.0",
+		"@types/node": "^22.19.0",
+		"typebox": "*",
+		"typescript": "^5.9.0"
+	}
+}

@@ -4,8 +4,10 @@
 import { addonStatusText, addonWidgets } from "./addonUi.js";
 import { contextLevel, footerPwdLine, footerStatsLeft, footerStatsRight } from "./footer.js";
 import { ansiToHtml, escapeHtml } from "./render.js";
+import { displayState } from "./sessionInfo.js";
+import { openSession } from "./navigation.js";
 import { scrollToEnd } from "./scroll.js";
-import { refreshSendState } from "./sendState.js";
+import { refreshComposerState } from "./sendState.js";
 import { connect } from "./transport.js";
 import { hideThinkingIndicator } from "./transcriptView.js";
 import { state } from "./kernel/state.js";
@@ -42,29 +44,80 @@ export function renderFooter() {
 	right.textContent = footerStatsRight(footer);
 }
 
+/** Peer notice lives in the transcript, but not in history: reset per open. */
+let peerDismissedFor = null;
+
+function peerKey(info) {
+	return String(info?.logicalId ?? info?.id ?? "");
+}
+
+export function resetPeerNotice() {
+	peerDismissedFor = null;
+	ui.log.querySelector(":scope > .peer-notice")?.remove();
+}
+
+export function renderPeerNotice() {
+	const info = state.info;
+	const peers = Array.isArray(info?.peers) ? info.peers : [];
+	const existing = ui.log.querySelector(":scope > .peer-notice");
+	if (!info || peers.length === 0 || peerDismissedFor === peerKey(info)) {
+		existing?.remove();
+		return;
+	}
+	const notice = existing ?? document.createElement("div");
+	notice.className = "block peer-notice";
+	notice.textContent = "";
+	const label = document.createElement("span");
+	label.className = "peer-label";
+	label.textContent = peers.length === 1 ? "another agent here:" : "other agents here:";
+	notice.append(label);
+	for (const peer of peers) {
+		const button = document.createElement("button");
+		button.type = "button";
+		button.className = "peer-open";
+		button.textContent = peer.name || String(peer.id ?? "").slice(0, 8);
+		button.title = "Open this agent";
+		button.addEventListener("click", () => openSession(peer.id));
+		notice.append(button);
+	}
+	const dismiss = document.createElement("button");
+	dismiss.type = "button";
+	dismiss.className = "peer-dismiss";
+	dismiss.setAttribute("aria-label", "Dismiss peer notice");
+	dismiss.textContent = "×";
+	dismiss.addEventListener("click", () => {
+		peerDismissedFor = peerKey(info);
+		notice.remove();
+	});
+	notice.append(dismiss);
+	if (ui.log.firstElementChild !== notice) ui.log.prepend(notice);
+}
+
 export function applyInfo() {
 	const info = state.info;
 	if (!info) return;
 	const restarting = state.restarting;
 	const name = info.name ?? info.id.slice(0, 8);
+	const viewState = displayState(info);
+	const stateLabel = viewState === "waiting" ? "waiting for you" : info.state;
 	ui.title.textContent = name;
 	document.title = `${name} · pixip`;
 	// Separators live inside the `.wide` wrapper so hiding it on narrow screens
 	// does not leave dangling "· ·" separators behind.
-	let subtitle = escapeHtml(restarting ? "restarting…" : info.state);
+	let subtitle = escapeHtml(restarting ? "restarting…" : stateLabel);
 	const wide = [info.model, info.thinkingLevel].filter(Boolean).map((part) => escapeHtml(part));
 	if (wide.length > 0) subtitle += ` · <span class="wide">${wide.join(" · ")}</span>`;
 	if (info.messageCount) subtitle += ` · ${info.messageCount} msg`;
+	if (info.interrupted === true) subtitle += " · interrupted";
 	ui.sub.innerHTML = subtitle;
-	ui.sub.title = [restarting ? "restarting" : info.state, info.model, info.thinkingLevel].filter(Boolean).join(" · ");
+	ui.sub.title = [restarting ? "restarting" : stateLabel, info.model, info.thinkingLevel].filter(Boolean).join(" · ");
 	ui.dot.hidden = false;
-	ui.dot.className = `dot ${restarting ? "busy" : info.state}`;
+	ui.dot.className = `dot ${restarting ? "busy" : viewState}`;
 	const stopped = !restarting && (info.state === "stopped" || info.state === "error");
 	const starting = !restarting && info.state === "starting";
 	if (stopped || starting) hideThinkingIndicator();
-	ui.input.disabled = restarting || stopped || starting;
-	ui.attach.disabled = restarting || stopped || starting;
-	refreshSendState();
+	refreshComposerState();
+	renderPeerNotice();
 	// The provisional transcript is already readable; this only says the child
 	// is still booting and live events have not started yet.
 	let startingHint = ui.log.querySelector(".starting");

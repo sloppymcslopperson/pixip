@@ -24,9 +24,18 @@ import ts from "typescript";
 
 /** The cluster map lives here and nowhere else; ARCHITECTURE.md documents it. */
 export const CLUSTERS = {
-	dashboard: ["dashboard", "dashboardApi", "dashboardList", "dashboardPicker", "dashboardSettings", "dashboardModel"],
+	dashboard: [
+		"dashboard",
+		"dashboardApi",
+		"dashboardList",
+		"dashboardPicker",
+		"dashboardSettings",
+		"dashboardModel",
+		"dashboardWorktree",
+	],
+	inbox: ["inbox", "inboxModel"],
 	session: ["session", "sessionEffects", "sessionPlan"],
-	composer: ["composer", "composerAttachments", "composerBash"],
+	composer: ["composer", "composerAttachments", "composerBash", "composerHistory", "composerHistoryStore"],
 };
 
 const CLUSTER_OF = new Map(

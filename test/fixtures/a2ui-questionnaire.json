@@ -255,7 +255,7 @@
 					{
 						"id": "submit_label",
 						"component": "Text",
-						"text": "Submit"
+						"text": "Submit all"
 					},
 					{
 						"id": "submit_btn",

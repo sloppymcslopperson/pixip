@@ -58,6 +58,8 @@ describe("buildSurface", () => {
 		assert.deepEqual(submit?.["action"], {
 			event: { name: "submit", context: { answers: { "@path": "/answers" } } },
 		});
+		const submitLabel = components.find((component) => component["id"] === "submit_label");
+		assert.equal(submitLabel?.["text"], "Submit all");
 		const moreInfo = components.filter((component) => component["component"] === "CheckBox");
 		assert.equal(moreInfo.length, 2);
 		assert.equal(moreInfo[0]?.["label"], "I need more information");

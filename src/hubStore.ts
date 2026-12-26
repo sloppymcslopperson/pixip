@@ -7,7 +7,7 @@ import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 import type { RpcChild } from "./rpc.ts";
-import { type PiBackend } from "./backend.ts";
+import { type BackendInfo, type PiBackend } from "./backend.ts";
 import {
 	type NameSource,
 	type SessionHeader,
@@ -19,10 +19,12 @@ import {
 	safeName,
 	storedInfo,
 } from "./sessionIndex.ts";
-import { moveFile, nameFromLines, pathExists, readFromEnd, readHead, uniquePath, SYMBOL_PENDING } from "./jsonl.ts";
+import { moveFile, nameFromLines, pathExists, readFromEnd, readHead, uniquePath, isPendingKey } from "./jsonl.ts";
 import { type CommandLayer } from "./commands.ts";
-import { clearPendingReasks } from "./pendingReask.ts";
-import { realCwd } from "./worktree.ts";
+import { clearPendingReasks, pendingUiKey, readPendingReasks, recoverablePendingReasks } from "./pendingReask.ts";
+import { removeStoredQueue } from "./queueStore.ts";
+import { detectRepo, realCwd } from "./worktree.ts";
+import { isStaleSession } from "./client/staleArchive.js";
 import type { CommandPolicy, SessionInfo } from "./wire.ts";
 
 const run = promisify(execFile);
@@ -63,8 +65,14 @@ export interface HubOptions {
 	pendingUiGraceMs?: number;
 	/** Extra environment for every child; `process.env` is inherited first. */
 	env?: Record<string, string | undefined>;
-	/** Spawn seam for the RPC host; defaults to the real `pi --mode rpc` child. */
+	/** Spawn seam for the Pi RPC child. */
 	backend?: PiBackend;
+	/** Version probe seam. */
+	versionProbe?: import("./backend.ts").VersionProbe;
+	/** Version probe timeout in ms. */
+	versionProbeTimeoutMs?: number;
+	/** Optional pin/replacement monitor for a configured system Pi binary. */
+	piPin?: { beforeSpawn(command: string): Promise<void> };
 	/** How long deleted sessions stay restorable in the trash. Default 60 s. */
 	trashGraceMs?: number;
 	/** Model for automatic session labels (`provider/id`); defaults to the session's model. */
@@ -86,6 +94,8 @@ interface PendingUiRequest {
 	request: Record<string, unknown>;
 	raw: string;
 	startedAt: number;
+	arrivedAt: string;
+	draft?: unknown;
 	timer?: NodeJS.Timeout;
 }
 
@@ -97,6 +107,12 @@ interface LiveSession {
 	addonUi?: AddonUiCache;
 	/** Unanswered select/confirm/input/editor requests, replayed on reattach. */
 	pendingUi?: Map<string, PendingUiRequest>;
+	/** Effective backend descriptor for this child. */
+	backend?: BackendInfo;
+	/** Whether a missing print-titles capability has already been logged. */
+	titleCapabilityWarned?: boolean;
+	/** Latest complete `queue_update`, replayed to a late subscriber and on resume. */
+	queue?: import("./wire.ts").QueueState;
 	idleTimer?: NodeJS.Timeout;
 	branch?: string;
 	footerTimer?: NodeJS.Timeout;
@@ -117,7 +133,7 @@ interface LiveSession {
 	nameSource?: NameSource;
 }
 
-type Subscriber = (frame: string, key?: string) => void;
+type Subscriber = (frame: string, key?: string, seq?: number) => void;
 
 const SESSION_FILE = /\.jsonl$/;
 
@@ -140,7 +156,7 @@ export async function list(this: any): Promise<SessionInfo[]> {
 	// Live sessions first: a just-created session has no JSONL until its first
 	// message, and it must still appear in the list.
 	for (const [id, live] of this.live) {
-		if (id === SYMBOL_PENDING) continue;
+		if (isPendingKey(id)) continue;
 		seen.add(id);
 		infos.push(live.info);
 	}
@@ -158,6 +174,7 @@ export async function list(this: any): Promise<SessionInfo[]> {
 			name: header.name ?? record?.name,
 			state: "stopped",
 			sessionFile: path,
+			...(record?.repo ? { repo: record.repo } : {}),
 			...(record?.worktree ? { worktree: record.worktree } : {}),
 			lastActivity: Date.parse(header.timestamp) || 0,
 		});
@@ -172,13 +189,40 @@ export async function list(this: any): Promise<SessionInfo[]> {
 			name: record.name,
 			state: "stopped",
 			sessionFile: record.sessionFile,
+			...(record.repo ? { repo: record.repo } : {}),
 			...(record.worktree ? { worktree: record.worktree } : {}),
+			...(record.protected ? { protected: true } : {}),
 			lastActivity: Date.parse(record.createdAt) || 0,
 		});
+	}
+	for (const info of infos) {
+		if (info.protected) continue;
+		const record = records.find(
+			(entry) => entry.logicalId === info.logicalId || entry.piId === info.id || entry.piIds.includes(info.id),
+		);
+		if (record?.protected) info.protected = true;
+	}
+	// Waiting needs a human: a live blocking request or a recorded re-ask card.
+	// The record is keyed by the logical id, so this also covers a stopped session.
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	const reaskByKey = new Map<string, boolean>();
+	for (const info of infos) {
+		const live = this.live.get(info.id);
+		let waiting = (live?.pendingUi?.size ?? 0) > 0;
+		if (!waiting) {
+			const key = pendingUiKey(info);
+			if (!reaskByKey.has(key)) {
+				reaskByKey.set(key, recoverablePendingReasks(await readPendingReasks(dataDir, key)).length > 0);
+			}
+			waiting = reaskByKey.get(key) === true;
+		}
+		if (waiting) info.awaitingUser = true;
+		else delete info.awaitingUser;
 	}
 	infos.sort((a, b) => b.lastActivity - a.lastActivity);
 	// One git call per distinct cwd, shared by every session in that repo.
 	const branches = new Map<string, string | undefined>();
+	const repos = new Map<string, string | undefined>();
 	const realCwds = new Map<string, string>();
 	const liveByCwd = new Map<string, SessionInfo[]>();
 	for (const live of this.live.values()) {
@@ -190,6 +234,11 @@ export async function list(this: any): Promise<SessionInfo[]> {
 	}
 	for (const info of infos) {
 		if (!info.cwd) continue;
+		if (!info.repo) {
+			if (!repos.has(info.cwd)) repos.set(info.cwd, await detectRepo(info.cwd));
+			const repo = repos.get(info.cwd);
+			if (repo) info.repo = repo;
+		}
 		if (!branches.has(info.cwd)) branches.set(info.cwd, await this.gitBranch(info.cwd));
 		const branch = branches.get(info.cwd);
 		if (branch) info.branch = branch;
@@ -210,7 +259,7 @@ export function watch(this: any, subscriber: Subscriber): () => void {
 export async function archive(this: any, id: string): Promise<SessionInfo> {
 	const { info, record } = await this.storeSession(id, this.archiveRoot);
 	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
-	await clearPendingReasks(dataDir, record.logicalId);
+	await clearPendingReasks(this.pendingWrites, dataDir, record.logicalId);
 	await this.refreshPeers();
 	await this.broadcastSessions();
 	return info;
@@ -223,7 +272,7 @@ export async function deleteSession(
 	await this.startupTrash;
 	const { info, record, dir } = await this.storeSession(id, this.trashRoot);
 	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
-	await clearPendingReasks(dataDir, record.logicalId);
+	await clearPendingReasks(this.pendingWrites, dataDir, record.logicalId);
 	const expiresAt = Date.now() + this.trashGraceMs;
 	setTimeout(() => {
 		void rm(dir, { recursive: true, force: true }).catch((error: unknown) => {
@@ -237,14 +286,22 @@ export async function deleteSession(
 export async function archiveInactive(
 	this: any,
 	ids?: string[],
+	olderThanMs?: number,
 ): Promise<{ archived: SessionInfo[]; failed: Array<{ id: string; error: string }> }> {
+	const threshold = olderThanMs === undefined || olderThanMs === null ? undefined : olderThanMs;
+	if (threshold !== undefined && (typeof threshold !== "number" || !Number.isFinite(threshold) || threshold < 0)) {
+		throw new Error("olderThanMs must be a non-negative finite number");
+	}
+	const now = Date.now();
 	const sessions = await this.list();
 	const selected = Array.isArray(ids) ? new Set(ids) : undefined;
 	const archived: SessionInfo[] = [];
 	const failed: Array<{ id: string; error: string }> = [];
 	for (const session of sessions) {
 		if (session.state !== "stopped") continue;
+		if (session.protected) continue;
 		if (selected && !selected.has(session.id) && !selected.has(session.logicalId)) continue;
+		if (!isStaleSession(session, threshold, now)) continue;
 		try {
 			archived.push((await this.storeSession(session.id, this.archiveRoot)).info);
 		} catch (error) {
@@ -253,6 +310,25 @@ export async function archiveInactive(
 	}
 	await this.broadcastSessions();
 	return { archived, failed };
+}
+
+/**
+ * Set or clear the session's bulk-archive protection. The flag lives on the
+ * index record, so it survives restarts, archive/restore and reattaches; it is
+ * independent of the live child and only affects stopped sessions.
+ */
+export async function setProtected(this: any, id: string, value: boolean): Promise<SessionInfo> {
+	const target = await this.resolveTarget(id);
+	const logicalId = target.record.logicalId;
+	await this.mutateIndex((records) => {
+		const next = records.filter((record) => record.logicalId !== logicalId);
+		const { protected: _previous, ...rest } = target.record;
+		return [...next, value ? { ...rest, protected: true } : rest];
+	});
+	const live = this.findLive(id) ?? this.findLive(logicalId);
+	if (live) live.info.protected = value || undefined;
+	await this.broadcastSessions();
+	return { ...target.info, protected: value || undefined };
 }
 
 export async function listArchived(this: any): Promise<StoredSessionInfo[]> {
@@ -353,6 +429,13 @@ export async function upsertIndex(
 	nameSource?: NameSource,
 ): Promise<void> {
 	if (!info.id) return;
+	// Defense in depth: a late write-back from a child that outlived its archive
+	// must not resurrect an active record for an id that is already stored.
+	const records = await this.readIndex();
+	if (!records.some((record) => record.logicalId === logicalId) && (await this.isStoredId(logicalId))) {
+		this.options.log(`refusing to recreate stored logical session ${logicalId} (${info.id})`);
+		return;
+	}
 	await this.mutateIndex((records) => {
 		const existing = records.find((record) => record.logicalId === logicalId);
 		const piIds = existing ? [...existing.piIds] : [];
@@ -371,7 +454,9 @@ export async function upsertIndex(
 			name,
 			nameSource: source,
 			sessionFile: info.sessionFile ?? existing?.sessionFile,
+			repo: info.repo ?? existing?.repo,
 			worktree: info.worktree ?? existing?.worktree,
+			protected: existing?.protected,
 			createdAt: existing?.createdAt ?? createdAt ?? new Date().toISOString(),
 		};
 		const index = records.findIndex((record) => record.logicalId === logicalId);
@@ -384,13 +469,20 @@ export async function storeSession(
 	id: string,
 	root: string,
 ): Promise<{ info: SessionInfo; record: SessionIndexRecord; dir: string }> {
-	const live = this.findLive(id);
-	if (live) {
+	const target = await this.resolveTarget(id);
+	// Leaving the active board ends any interrupted-turn affordance: cancel a
+	// pending recovery first, before the files are moved.
+	await this.discardRecovery(target.record.logicalId);
+	// A child can outlive the id it was created under: a `/new` rekey, an
+	// index-only reattach, or a stale live entry can leave the child running
+	// under a different Pi id than the one this call names. Resolve the logical
+	// session first, then close every child that belongs to it.
+	const children = this.liveChildren(target.record);
+	for (const live of children) {
 		const state = live.info.state;
 		if (state === "busy" || state === "starting") throw new Error(`session ${id} is ${state}; stop it first`);
-		await this.stop(live.info.id);
 	}
-	const target = await this.resolveTarget(id);
+	for (const live of children) await this.stopLiveChild(live);
 	const dir = join(root, `${safeName(target.record.logicalId)}-${randomUUID().slice(0, 8)}`);
 	const files = await this.moveSessionFiles(target.files, dir);
 	const record: StoredSessionRecord = {
@@ -405,6 +497,11 @@ export async function storeSession(
 		throw error;
 	}
 	await this.clearUploads(target.record.logicalId);
+	// The stored session is leaving the active board: its pending queue dies with
+	// it, so a later restore cannot resurrect texts that were never attached.
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	await removeStoredQueue(this.pendingWrites, dataDir, target.record.logicalId);
+	await this.clearDisplaySurfaces(target.record.logicalId);
 	await this.removeRecord(target.record);
 	this.files.clear();
 	for (const piId of target.record.piIds) this.exported.delete(piId);
@@ -422,6 +519,82 @@ export function findLive(this: any, id: string): LiveSession | undefined {
 		if (live.info.logicalId === id) return live;
 	}
 	return undefined;
+}
+
+/**
+ * Every live child that belongs to one logical session, including a stale entry
+ * under an older Pi id and a spawn still parked under its per-child pending key.
+ */
+export function liveChildren(this: any, record: SessionIndexRecord): LiveSession[] {
+	const ids = new Set([record.logicalId, record.piId, ...record.piIds]);
+	const children: LiveSession[] = [];
+	for (const live of this.live.values()) {
+		if (ids.has(live.info.id) || (live.info.logicalId !== undefined && ids.has(live.info.logicalId))) {
+			children.push(live);
+		}
+	}
+	return children;
+}
+
+/** Close one child found by `liveChildren`; a spawn with no Pi id yet has none to stop. */
+export async function stopLiveChild(this: any, live: LiveSession): Promise<void> {
+	const id = live.info.id;
+	if (!id) {
+		for (const [key, entry] of this.live) {
+			if (entry === live) this.live.delete(key);
+		}
+		this.clearIdle(live);
+		this.clearPendingUi(live);
+		this.retireSessionToken(live.capabilityToken);
+		live.info.state = "stopped";
+		await live.proc.close().catch(() => {});
+		return;
+	}
+	try {
+		await this.stop(id);
+	} catch (error) {
+		// Losing the race with onExit is fine: the child is already gone.
+		if (this.live.get(id) === live) throw error;
+	}
+}
+
+/**
+ * Logical ids already held by an archive/trash record. Stored directories are
+ * named `safeName(logicalId)-<8 hex>`, so one listing answers this without
+ * reading every `meta.json`; `isStoredId` also handles a sanitized name.
+ */
+export async function storedIds(this: any): Promise<string[]> {
+	const names: string[] = [];
+	for (const root of [this.archiveRoot, this.trashRoot]) {
+		for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+			if (entry.isDirectory()) names.push(entry.name);
+		}
+	}
+	return names;
+}
+
+/** True when `logicalId` is already stored under archive/ or trash/. */
+export async function isStoredId(this: any, logicalId: string): Promise<boolean> {
+	const prefix = `${safeName(logicalId)}-`;
+	for (const name of await storedIds.call(this)) {
+		if (name.startsWith(prefix)) return true;
+	}
+	return false;
+}
+
+/**
+ * Allocate a logical id that no active, archived or trashed record owns. Fresh
+ * sessions use this so an archived identity can never come back as a new one.
+ */
+export async function freshLogicalId(this: any): Promise<string> {
+	const claimed = new Set((await this.readIndex()).map((record) => record.logicalId));
+	const generate: () => string = this.options.newLogicalId ?? randomUUID;
+	for (let attempt = 0; attempt < 100; attempt += 1) {
+		const candidate = generate();
+		if (claimed.has(candidate) || (await this.isStoredId(candidate))) continue;
+		return candidate;
+	}
+	throw new Error("could not allocate a unique logical session id");
 }
 
 export async function resolveTarget(this: any, id: string): Promise<SessionTarget> {
@@ -443,7 +616,9 @@ export async function resolveTarget(this: any, id: string): Promise<SessionTarge
 			cwd: info.cwd,
 			name: info.name,
 			sessionFile: info.sessionFile,
+			repo: info.repo,
 			...(info.worktree ? { worktree: info.worktree } : {}),
+			...(info.protected ? { protected: true } : {}),
 			createdAt: new Date(info.lastActivity || Date.now()).toISOString(),
 		};
 	}
@@ -466,7 +641,9 @@ export async function resolveTarget(this: any, id: string): Promise<SessionTarge
 		name: record.name,
 		state: "stopped",
 		sessionFile: record.sessionFile,
+		...(record.repo ? { repo: record.repo } : {}),
 		...(record.worktree ? { worktree: record.worktree } : {}),
+		...(record.protected ? { protected: true } : {}),
 		lastActivity: Date.parse(record.createdAt) || 0,
 	};
 	return { info: resolved, record, files };
@@ -532,15 +709,31 @@ export async function restoreStored(this: any, root: string, id: string): Promis
 	const found = await this.findStored(root, id);
 	if (!found) throw new Error(`unknown stored session ${id}`);
 	const { record, dir } = found;
+	// An active record with the same logical id is either the same history
+	// (refuse: the user must resolve it) or a different session that reused the
+	// id (restore in parallel under a fresh one).
+	const active = await this.findRecord(record.logicalId);
+	let logicalId = record.logicalId;
+	if (active) {
+		const history = new Set([active.piId, ...active.piIds]);
+		if ([record.piId, ...record.piIds].some((piId) => history.has(piId))) {
+			throw new Error(
+				`cannot restore ${record.logicalId}: active session ${active.piId} continues the same history; resolve the duplicate first`,
+			);
+		}
+		logicalId = await this.freshLogicalId();
+	}
 	const restored: SessionIndexRecord = {
-		logicalId: record.logicalId,
+		logicalId,
 		piId: record.piId,
 		piIds: [...record.piIds],
 		cwd: record.cwd,
 		name: record.name,
 		nameSource: record.nameSource,
 		sessionFile: record.sessionFile,
+		repo: record.repo,
 		worktree: record.worktree,
+		...(record.protected ? { protected: true } : {}),
 		createdAt: record.createdAt,
 	};
 	const mapping = new Map<string, string>();
@@ -573,7 +766,9 @@ export async function restoreStored(this: any, root: string, id: string): Promis
 		name: restored.name,
 		state: "stopped",
 		sessionFile: restored.sessionFile,
+		...(restored.repo ? { repo: restored.repo } : {}),
 		...(restored.worktree ? { worktree: restored.worktree } : {}),
+		...(restored.protected ? { protected: true } : {}),
 		lastActivity: Date.now(),
 	};
 }
@@ -628,6 +823,7 @@ export async function readStoredRecord(this: any, dir: string): Promise<StoredSe
 			name: typeof parsed.name === "string" ? parsed.name : undefined,
 			nameSource: parsed.nameSource === "auto" || parsed.nameSource === "manual" ? parsed.nameSource : undefined,
 			sessionFile: typeof parsed.sessionFile === "string" ? parsed.sessionFile : undefined,
+			protected: parsed.protected === true ? true : undefined,
 			createdAt: typeof parsed.createdAt === "string" ? parsed.createdAt : parsed.storedAt,
 			storedAt: parsed.storedAt,
 			files,

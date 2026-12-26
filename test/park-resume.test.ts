@@ -95,6 +95,9 @@ describe("park / resume", () => {
 		const { hub, server } = await boot(paths, {
 			FAKE_PI_ENTRIES: JSON.stringify(entries),
 			FAKE_PI_LEAF: "e2",
+			// Real Pi starts the turn before any delta; the fixture needs to say so or
+			// the hub cannot know the session is yellow when the park lands.
+			FAKE_PI_ON_PROMPT: JSON.stringify([{ type: "agent_start" }]),
 			FAKE_PI_SETTLE: JSON.stringify([messageEnd(444)]),
 			FAKE_PI_SETTLE_DELAY_MS: "150",
 		});
@@ -137,6 +140,152 @@ describe("park / resume", () => {
 			assert.equal(spawnsAfter, spawnsBefore, "resume reuses the attached child");
 			assert.ok(inbox.frames.some((frame) => frame["t"] === "policy"));
 			assert.ok(inbox.frames.some((frame) => frame["t"] === "commands"));
+		} finally {
+			inbox.close();
+			await server.close();
+			await hub.shutdown();
+		}
+	});
+
+	it("keeps a green park subscribed so the client store can apply frames with no resume", async () => {
+		const paths = await fixtureRoot("pixip-park-green-", { logName: "rpc.jsonl" });
+		const entries = [entry("e1", "user", 101)];
+		await writeSession(paths, entries);
+		const { hub, server } = await boot(paths, {
+			FAKE_PI_ENTRIES: JSON.stringify(entries),
+			FAKE_PI_LEAF: "e1",
+		});
+		const inbox = await connect(`${server.url}ws?session=${SESSION_ID}`);
+		try {
+			await waitFor(() => inbox.frames.some((frame) => frame["t"] === "footer"));
+			inbox.send({ t: "park" });
+			await delay(50);
+
+			// A green (idle) park keeps the session subscription: a status change
+			// reaches the parked socket so its per-session store stays current.
+			const before = inbox.frames.length;
+			await hub.setName(SESSION_ID, "green parked", "manual");
+			await waitFor(() => inbox.frames.slice(before).some((frame) => frame["t"] === "status" && frame["session"]));
+
+			// No snapshot is needed to switch back: a cursorless resume is the wake
+			// signal for a green park, and the server answers it with nothing because
+			// the client already applied every frame. The socket accepts commands again.
+			const wakeAt = inbox.frames.length;
+			inbox.send({ t: "resume" });
+			inbox.send({ t: "copy" });
+			await delay(80);
+			const afterWake = inbox.frames.slice(wakeAt);
+			assert.equal(
+				afterWake.some((frame) => frame["t"] === "snapshot"),
+				false,
+				"a green wake requests no snapshot",
+			);
+			assert.equal(
+				afterWake.some((frame) => frame["t"] === "error" && /parked/.test(String(frame["message"]))),
+				false,
+				"the woken socket accepts commands again",
+			);
+		} finally {
+			inbox.close();
+			await server.close();
+			await hub.shutdown();
+		}
+	});
+
+	it("mutes a green park as soon as the session leaves idle", async () => {
+		const paths = await fixtureRoot("pixip-park-mute-", { logName: "rpc.jsonl" });
+		const entries = [entry("e1", "user", 101)];
+		await writeSession(paths, entries);
+		const { hub, server } = await boot(paths, {
+			FAKE_PI_ENTRIES: JSON.stringify(entries),
+			FAKE_PI_LEAF: "e1",
+			FAKE_PI_ON_PROMPT: JSON.stringify([{ type: "agent_start" }]),
+			FAKE_PI_SETTLE: JSON.stringify([messageEnd(555)]),
+			FAKE_PI_SETTLE_DELAY_MS: "300",
+		});
+		const inbox = await connect(`${server.url}ws?session=${SESSION_ID}`);
+		try {
+			await waitFor(() => inbox.frames.some((frame) => frame["t"] === "footer"));
+			inbox.send({ t: "park" });
+			await delay(50);
+
+			// This tab is parked, but another client can still prompt the session.
+			// The busy status is the last frame the parked socket gets, then the
+			// streaming turn stays off the parked phone.
+			await hub.prompt(SESSION_ID, "go");
+			await waitFor(() =>
+				inbox.frames.some(
+					(frame) => frame["t"] === "status" && (frame["session"] as { state?: string })?.state === "busy",
+				),
+			);
+			await delay(450);
+			assert.equal(
+				inbox.frames.some(
+					(frame) =>
+						frame["t"] === "event" &&
+						(frame["ev"] as { type?: string })?.type === "message_end" &&
+						String(
+							(frame["ev"] as { message?: { content?: Array<{ text?: string }> } })?.message?.content?.[0]?.text,
+						) === "late",
+				),
+				false,
+				"a streamed turn never reaches a parked socket",
+			);
+		} finally {
+			inbox.close();
+			await server.close();
+			await hub.shutdown();
+		}
+	});
+
+	it("replays the hub-owned queue on resume so a drain while parked cannot leave stale chips", async () => {
+		const paths = await fixtureRoot("pixip-park-queue-", { logName: "rpc.jsonl" });
+		const entries = [entry("e1", "user", 101)];
+		await writeSession(paths, entries);
+		const { hub, server } = await boot(paths, {
+			FAKE_PI_ENTRIES: JSON.stringify(entries),
+			FAKE_PI_LEAF: "e1",
+		});
+		const inbox = await connect(`${server.url}ws?session=${SESSION_ID}`);
+		const queueFrame = async () =>
+			JSON.parse((await hub.queueFrames(SESSION_ID))[0] ?? "{}") as {
+				t?: string;
+				steering?: string[];
+				followUp?: string[];
+			};
+		try {
+			await waitFor(() => inbox.frames.some((frame) => frame["t"] === "footer"));
+			assert.deepEqual((await queueFrame()).steering, [], "an empty queue is replayed on attach too");
+
+			inbox.send({ t: "steer", text: "change direction" });
+			await waitFor(() =>
+				inbox.frames.some(
+					(frame) =>
+						frame["t"] === "event" &&
+						(frame["ev"] as { type?: string; steering?: string[] })?.type === "queue_update" &&
+						(frame["ev"] as { steering?: string[] })?.steering?.[0] === "change direction",
+				),
+			);
+			inbox.send({ t: "park" });
+			await delay(50);
+
+			// Parked means no subscriber sees Pi's queue_update; the hub cache must
+			// already hold the latest complete queue.
+			assert.deepEqual((await queueFrame()).steering, ["change direction"]);
+			const cleared = await hub.clearQueue(SESSION_ID);
+			assert.deepEqual(cleared.steering, ["change direction"]);
+			assert.deepEqual((await queueFrame()).steering, [], "clear_queue empties the hub cache");
+
+			inbox.send({ t: "resume" });
+			await delay(50);
+			// A green park already applied the clear broadcast while the socket stayed
+			// subscribed; the frame may land just before or just after the wake, so
+			// assert the latest complete queue rather than a delivery-order race.
+			const states = inbox.frames.filter((frame) => frame["t"] === "queue_state");
+			assert.ok(states.length > 0, "the parked tab saw the hub-owned queue state");
+			const resumed = states.at(-1);
+			assert.deepEqual(resumed?.["steering"], []);
+			assert.deepEqual(resumed?.["followUp"], []);
 		} finally {
 			inbox.close();
 			await server.close();

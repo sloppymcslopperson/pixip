@@ -1,21 +1,24 @@
 // @ts-nocheck -- these methods are written against the Hub instance as `this`; the public Hub declarations and tests are typed.
 // Hub methods split by concern; each function runs with the Hub instance as `this`.
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import type { RpcChild } from "./rpc.ts";
-import { type PiBackend } from "./backend.ts";
+import { PRINT_TITLES, hasBackendCapability, type BackendInfo, type PiBackend } from "./backend.ts";
 import { type NameSource } from "./sessionIndex.ts";
 import { nameFromLines } from "./jsonl.ts";
 import { type CommandLayer } from "./commands.ts";
 import { resolveModelArgument, resolveThinkingArgument } from "./client/commands.js";
 import { exportFileName } from "./client/sessionInfo.js";
 import { fallbackTitle, normalizeTitle, titlePrompt } from "./titles.ts";
-import { detectWorktree } from "./worktree.ts";
-import { frameEvent } from "./wire.ts";
+import { spawnEnv } from "./spawnEnv.ts";
+import { detectRepo, detectWorktree } from "./worktree.ts";
+import { frameEvent, frameUiWithdraw } from "./wire.ts";
+import { displaySurfaceKey } from "./displaySurfaces.ts";
+import { pendingUiKey, removePendingReask } from "./pendingReask.ts";
+import { markUiResolved, resetDisplaySurfaces, settleDirectRequest } from "./hubLive.ts";
 import type { CommandPolicy, DynamicCommand, ModelSummary, SessionInfo } from "./wire.ts";
 
 const run = promisify(execFile);
@@ -34,8 +37,6 @@ const run = promisify(execFile);
 
 export interface HubOptions {
 	piBin: string;
-	/** `pixip-pi-host` bin; when set, new and reattached sessions spawn it instead of `pi`. */
-	piHostBin?: string;
 	sessionsDir: string;
 	/** `<data-dir>`: where `pixip.json`, the pid/log and the index live. */
 	dataDir?: string;
@@ -58,8 +59,14 @@ export interface HubOptions {
 	pendingUiGraceMs?: number;
 	/** Extra environment for every child; `process.env` is inherited first. */
 	env?: Record<string, string | undefined>;
-	/** Spawn seam for the RPC host; defaults to the real `pi --mode rpc` child. */
+	/** Spawn seam for the Pi RPC child. */
 	backend?: PiBackend;
+	/** Version probe seam; defaults to `<command> --version`. */
+	versionProbe?: import("./backend.ts").VersionProbe;
+	/** Version probe timeout in ms. */
+	versionProbeTimeoutMs?: number;
+	/** Optional pin/replacement monitor for a configured system Pi binary. */
+	piPin?: { beforeSpawn(command: string): Promise<void> };
 	/** How long deleted sessions stay restorable in the trash. Default 60 s. */
 	trashGraceMs?: number;
 	/** Model for automatic session labels (`provider/id`); defaults to the session's model. */
@@ -81,7 +88,11 @@ interface PendingUiRequest {
 	request: Record<string, unknown>;
 	raw: string;
 	startedAt: number;
+	arrivedAt: string;
+	draft?: unknown;
 	timer?: NodeJS.Timeout;
+	origin?: "pi" | "direct";
+	direct?: { settled: boolean; settle: (result: import("./directUi.ts").DirectUiResult) => void };
 }
 
 interface LiveSession {
@@ -90,10 +101,14 @@ interface LiveSession {
 	subs: Set<Subscriber>;
 	/** Latest setStatus/setWidget records, replayed to a late subscriber. */
 	addonUi?: AddonUiCache;
-	/** Unanswered select/confirm/input/editor/panel requests, replayed on reattach. */
+	/** Unanswered Pi dialogs and direct panels, replayed on reattach. */
 	pendingUi?: Map<string, PendingUiRequest>;
-	/** Consumed `hello` from `pixip-pi-host`; never forwarded as a transcript event. */
-	host?: { protocol?: number; piVersion?: string; capabilities?: string[] };
+	/** Effective backend descriptor for this child. */
+	backend?: BackendInfo;
+	/** Whether a missing print-titles capability has already been logged. */
+	titleCapabilityWarned?: boolean;
+	/** Latest complete `queue_update`, replayed to a late subscriber and on resume. */
+	queue?: import("./wire.ts").QueueState;
 	idleTimer?: NodeJS.Timeout;
 	branch?: string;
 	footerTimer?: NodeJS.Timeout;
@@ -114,7 +129,7 @@ interface LiveSession {
 	nameSource?: NameSource;
 }
 
-type Subscriber = (frame: string, key?: string) => void;
+type Subscriber = (frame: string, key?: string, seq?: number) => void;
 
 const SESSION_FILE = /\.jsonl$/;
 
@@ -229,15 +244,23 @@ export async function setName(this: any, id: string, name: string, source: NameS
 
 export async function autoLabel(this: any, live: LiveSession, prompt: string, retry = false): Promise<void> {
 	let title = "";
-	try {
-		const model = await this.resolveTitleModel(live);
-		title = normalizeTitle(await this.runTitlePi(live, prompt, model));
-	} catch (error) {
-		const stderr = (error as { stderr?: unknown }).stderr;
-		const detail = typeof stderr === "string" ? stderr.trim().slice(0, 500) : "";
-		this.options.log(
-			`auto title failed for ${live.info.id}: ${(error as Error).message}${detail ? ` (${detail})` : ""}`,
-		);
+	const backend = live.info.backend ?? live.backend;
+	if (!hasBackendCapability(backend, PRINT_TITLES)) {
+		if (!live.titleCapabilityWarned) {
+			live.titleCapabilityWarned = true;
+			this.options.log(`backend ${backend?.command ?? "?"} lacks ${PRINT_TITLES}; using local session labels`);
+		}
+	} else {
+		try {
+			const model = await this.resolveTitleModel(live);
+			title = normalizeTitle(await this.runTitlePi(live, prompt, model));
+		} catch (error) {
+			const stderr = (error as { stderr?: unknown }).stderr;
+			const detail = typeof stderr === "string" ? stderr.trim().slice(0, 500) : "";
+			this.options.log(
+				`auto title failed for ${live.info.id}: ${(error as Error).message}${detail ? ` (${detail})` : ""}`,
+			);
+		}
 	}
 	// The title call shares the provider with the first turn. If it loses that
 	// race, wait for `agent_settled` and try once more before using local words.
@@ -274,30 +297,28 @@ export async function resolveTitleModel(this: any, live: LiveSession): Promise<s
 }
 
 export async function runTitlePi(this: any, live: LiveSession, prompt: string, model?: string): Promise<string> {
-	const host = this.options.piHostBin;
-	const args = host
-		? ["--print", ...(model ? ["--model", model] : []), titlePrompt(prompt)]
-		: [
-				"--print",
-				"--no-session",
-				"--no-tools",
-				"--no-extensions",
-				"--no-skills",
-				"--no-prompt-templates",
-				"--no-context-files",
-				"--no-mcp",
-				"--thinking",
-				"off",
-				...(model ? ["--model", model] : []),
-				titlePrompt(prompt),
-			];
+	const command = (live.info.backend ?? live.backend)?.command ?? this.options.piBin;
+	const args = [
+		"--print",
+		"--no-session",
+		"--no-tools",
+		"--no-extensions",
+		"--no-skills",
+		"--no-prompt-templates",
+		"--no-context-files",
+		"--no-mcp",
+		"--thinking",
+		"off",
+		...(model ? ["--model", model] : []),
+		titlePrompt(prompt),
+	];
 	return await new Promise<string>((resolve, reject) => {
 		const child = execFile(
-			host ?? this.options.piBin,
+			command,
 			args,
 			{
 				cwd: live.info.cwd,
-				env: { ...process.env, ...this.options.env },
+				env: spawnEnv(this.options.env, process.env, this.options.dataDir),
 				timeout: this.options.titleTimeoutMs ?? 15_000,
 				maxBuffer: 256 * 1024,
 			},
@@ -404,9 +425,10 @@ export async function importSession(
 	if (resolve(target) !== source) await writeFile(target, text);
 
 	const existing = await this.findRecord(header.id);
-	const logicalId = existing?.logicalId ?? randomUUID();
+	const logicalId = existing?.logicalId ?? (await this.freshLogicalId());
 	const importedCwd = typeof header.cwd === "string" ? header.cwd : live.info.cwd;
 	const worktree = await detectWorktree(importedCwd);
+	const repo = worktree?.repo ?? (await detectRepo(importedCwd));
 	const imported: SessionInfo = {
 		id: header.id,
 		logicalId,
@@ -414,14 +436,18 @@ export async function importSession(
 		name: nameFromLines(text.split("\n").slice(0, NAME_HEAD_LINES)),
 		state: "idle",
 		sessionFile: target,
+		...(repo ? { repo } : {}),
 		...(worktree ? { worktree } : {}),
 		lastActivity: Date.now(),
 	};
 	await this.upsertIndex(imported, logicalId, undefined, imported.name ? "manual" : undefined);
 
 	// The live session now *is* the imported one: follow its identity and cwd.
+	const previousSurfaceKey = displaySurfaceKey(live.info);
 	live.info.logicalId = logicalId;
 	live.info.cwd = imported.cwd;
+	if (imported.repo) live.info.repo = imported.repo;
+	else delete live.info.repo;
 	if (imported.worktree) live.info.worktree = imported.worktree;
 	else delete live.info.worktree;
 	const result =
@@ -431,7 +457,13 @@ export async function importSession(
 		)) as { cancelled?: boolean } | null) ?? {};
 	if (result.cancelled) return { info: live.info, cancelled: true };
 
-	const info = await this.rekeyFromState(live);
+	// The import moves the live session to a new logical key. Clear the old key
+	// and the in-memory surfaces without touching an existing target record's
+	// persisted cache; skip the rekey's own clear because it would target the
+	// already-mutated logical id.
+	if (previousSurfaceKey !== logicalId) await this.clearDisplaySurfaces(live.info.id, previousSurfaceKey);
+	else resetDisplaySurfaces.call(this, live);
+	const info = await this.rekeyFromState(live, { clearDisplay: false });
 	if (!info.name && imported.name) {
 		info.name = imported.name;
 		live.nameSource = "manual";
@@ -475,7 +507,11 @@ export async function newSession(this: any, id: string): Promise<SessionInfo> {
 	return await this.rekeyFromState(live);
 }
 
-export async function rekeyFromState(this: any, live: LiveSession): Promise<SessionInfo> {
+export async function rekeyFromState(
+	this: any,
+	live: LiveSession,
+	options?: { clearDisplay?: boolean },
+): Promise<SessionInfo> {
 	const state = (await live.proc.command({ type: "get_state" })) as {
 		sessionId?: string;
 		sessionFile?: string;
@@ -500,6 +536,12 @@ export async function rekeyFromState(this: any, live: LiveSession): Promise<Sess
 	info.lastActivity = Date.now();
 	if (info.name !== previousName) live.nameSource = info.name ? "manual" : undefined;
 	if (previous !== info.id) live.titleAttempted = false;
+	// A rekey starts a new transcript: an accepted input from the old one can
+	// never be reconciled by an echo, so the attach reset must not replay it.
+	live.pendingInputs?.clear();
+	if (previous !== info.id && options?.clearDisplay !== false) {
+		await this.clearDisplaySurfaces(info.logicalId ?? info.id);
+	}
 	this.live.delete(previous);
 	this.live.set(info.id, live);
 
@@ -526,10 +568,50 @@ export function onRekey(this: any, listener: (from: string, info: SessionInfo) =
 	return () => this.rekeyListeners.delete(listener);
 }
 
-export function uiResponse(this: any, id: string, requestId: string, fields: Record<string, unknown>): void {
+export async function uiResponse(
+	this: any,
+	id: string,
+	requestId: string,
+	fields: Record<string, unknown>,
+): Promise<void> {
 	const live = this.require(id);
+	const pending = live.pendingUi?.get(requestId);
+	if (pending?.origin === "direct") {
+		this.clearPendingUiTimer(pending);
+		live.pendingUi.delete(requestId);
+		// Remember the answer before removal is written: a timeout that fired in
+		// the same tick must not record or re-broadcast an answered request.
+		markUiResolved(live, requestId);
+		this.broadcast(live, frameUiWithdraw(requestId));
+		const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+		try {
+			await removePendingReask(this.pendingWrites, dataDir, pendingUiKey(live.info), requestId);
+		} catch (error) {
+			this.options.log(`ui request ${requestId} record removal failed: ${(error as Error).message}`);
+		}
+		if (fields.cancelled === true) settleDirectRequest(pending, { cancelled: true });
+		else settleDirectRequest(pending, { value: Object.hasOwn(fields, "value") ? fields.value : null });
+		void this.refreshAwaitingUser(live);
+		return;
+	}
+	// A late browser answer for a request that was already answered, withdrawn
+	// or timed out is ignored: no Pi response, no re-broadcast and no re-ask record.
+	if (!pending && (live.directUiIds?.has(requestId) || live.resolvedUi?.has(requestId))) return;
 	this.clearPendingUi(live, requestId);
+	// Remember the answer before the removal is written: a timeout that fired in
+	// the same tick must not record or re-broadcast an answered request.
+	markUiResolved(live, requestId);
+	if (pending) this.broadcast(live, frameUiWithdraw(requestId));
+	// Remove the recovery record before Pi sees the answer, so a crash right after
+	// the answer cannot bring the question back as a re-ask.
+	const dataDir = this.options.dataDir ?? dirname(this.options.sessionsDir);
+	try {
+		await removePendingReask(this.pendingWrites, dataDir, pendingUiKey(live.info), requestId);
+	} catch (error) {
+		this.options.log(`ui request ${requestId} record removal failed: ${(error as Error).message}`);
+	}
 	live.proc.send({ type: "extension_ui_response", id: requestId, ...fields });
+	void this.refreshAwaitingUser(live);
 }
 
 export function addonUiFrames(this: any, id: string): string[] {
