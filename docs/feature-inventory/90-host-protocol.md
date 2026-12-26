@@ -1,6 +1,6 @@
 # Host protocol and boundary
 
-The product is three processes in a line: a browser, a hub, and one Pi-speaking child per attached session. The browser only ever sees the hub's JSON wire protocol; the hub only ever sees Pi RPC records and the session JSONL. This area inventories that contract — what crosses each boundary, which guarantees the UI depends on, and which parts a rewrite may replace without changing behaviour.
+The product is three processes in a line: a browser, a hub, and one Pi-speaking child per attached session. The browser only ever sees the hub's JSON wire protocol; the hub only ever sees Pi RPC records and the session JSONL. This area inventories that contract — what crosses each boundary, which guarantees the UI depends on, and which parts a rewrite may replace without changing behaviour. The complete route, frame, auth and payload reference lives in [docs/API.md](../API.md); this document keeps the boundary rationale rather than duplicating it.
 
 ## Contents
 
@@ -152,6 +152,9 @@ Streaming frames are `event`, `status`, `sessions`, `footer`, `inbox`, `notice`,
 ### REST's narrow role
 
 REST is for discovery, process verbs and downloads. It never carries streaming.
+For full method/path tables, request and response shapes, status codes, auth
+rules and limits, use [docs/API.md](../API.md); the table below is the boundary
+inventory.
 
 | route                                                                                                                   | purpose                                                   |
 | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
