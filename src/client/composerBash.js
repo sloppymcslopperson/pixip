@@ -1,6 +1,7 @@
 // Bash-card lifecycle: optimistic card on submit, then replace with the hub's
 // authoritative result. Card HTML stays in render.js; state is in kernel/state.
 import { clearInput } from "./composerInput.js";
+import { rememberComposerText, resetComposerHistoryCursor } from "./composerHistoryStore.js";
 import { scrollToEnd } from "./scroll.js";
 import { bashStartCard } from "./render.js";
 import { liveBashFinish, liveBashStart } from "./activityView.js";
@@ -16,6 +17,7 @@ export function submitBash(action) {
 	if (state.policy && state.policy.bash === false) {
 		notice("bash is disabled by the command policy");
 		clearInput();
+		resetComposerHistoryCursor();
 		return;
 	}
 	if (state.bashRunning) {
@@ -29,6 +31,7 @@ export function submitBash(action) {
 	state.bash.set(id, start);
 	liveBashStart(id, start);
 	send({ t: "bash", id, command: action.command, excludeFromContext: action.excludeFromContext });
+	rememberComposerText(action.text || `!${action.command}`);
 	clearInput();
 	scrollToEnd(true);
 }

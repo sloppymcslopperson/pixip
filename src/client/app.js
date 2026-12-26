@@ -1,7 +1,18 @@
 import { looksLikeImage } from "./attachments.js";
 import { configureComposer, submit } from "./composer.js";
 import { chooseAttachment, clearPendingAttachment, setAttachMenu } from "./composerAttachments.js";
-import { installComposerEditor, insertComposerText, normalizeComposerInput } from "./composerEditor.js";
+import {
+	installComposerEditor,
+	insertComposerText,
+	normalizeComposerInput,
+	composerCaretOffset,
+} from "./composerEditor.js";
+import {
+	isComposerHistoryBrowsing,
+	leaveComposerHistory,
+	recallComposerHistory,
+	resetComposerHistoryCursor,
+} from "./composerHistoryStore.js";
 import { resize } from "./composerInput.js";
 import { bindScaleButton, readScale, setBarMenu, setScale, softRefresh } from "./controls.js";
 import { installActivityAffordance } from "./activityView.js";
@@ -207,6 +218,28 @@ ui.input.addEventListener("keydown", (event) => {
 			return;
 		}
 	}
+	if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+		if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+		if (ui.input.disabled || ui.composer.hidden || surfaceOpen() || !ui.attachMenu.hidden) return;
+		const direction = event.key === "ArrowUp" ? "up" : "down";
+		if (!isComposerHistoryBrowsing()) {
+			if (direction === "down") return;
+			const selection = window.getSelection();
+			const offset = composerCaretOffset(ui.input);
+			if (!selection?.isCollapsed || offset === null) return;
+			if (ui.input.value.slice(0, offset).includes("\n")) return;
+		}
+		const result = recallComposerHistory(direction, ui.input.value);
+		if (!result.handled) return;
+		event.preventDefault();
+		ui.input.value = result.text;
+		resize();
+		refreshSendState();
+		void updateComposerRefTags();
+		ui.input.focus();
+		ui.input.setSelectionRange(result.text.length, result.text.length);
+		return;
+	}
 	if (event.key === "Enter") {
 		event.preventDefault();
 		if (!event.shiftKey && !state.coarse) submit();
@@ -214,6 +247,7 @@ ui.input.addEventListener("keydown", (event) => {
 	}
 });
 ui.input.addEventListener("input", () => {
+	resetComposerHistoryCursor();
 	normalizeComposerInput();
 	resize();
 	renderMenu();
@@ -221,7 +255,23 @@ ui.input.addEventListener("input", () => {
 	void updateComposerRefTags();
 });
 ui.input.addEventListener("focus", renderMenu);
-ui.input.addEventListener("blur", () => closeMenu());
+let historyDraftForSend = false;
+ui.send.addEventListener("pointerdown", () => {
+	historyDraftForSend = true;
+	setTimeout(() => {
+		historyDraftForSend = false;
+	}, 0);
+});
+ui.input.addEventListener("blur", (event) => {
+	closeMenu();
+	if (historyDraftForSend || (event.relatedTarget && ui.composer.contains(event.relatedTarget))) return;
+	const left = leaveComposerHistory();
+	if (!left) return;
+	ui.input.value = left.text;
+	resize();
+	refreshSendState();
+	void updateComposerRefTags();
+});
 
 // ------------------------------------------------------------- command menu
 

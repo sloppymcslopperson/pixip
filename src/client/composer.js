@@ -7,6 +7,7 @@ import { sendReload } from "./reload.js";
 import { sendRestart } from "./restart.js";
 import { installDeps } from "./configure.js";
 import { clearInput } from "./composerInput.js";
+import { rememberComposerText, resetComposerHistoryCursor } from "./composerHistoryStore.js";
 import { scrollToEnd } from "./scroll.js";
 import { createRequestId } from "./pendingInput.js";
 import { addPendingInput } from "./pendingView.js";
@@ -139,6 +140,7 @@ export function submit() {
 				`/${action.name} is a Pi TUI-only command${action.command?.ticket ? ` (planned in ${action.command.ticket})` : ""} — use a terminal`,
 			);
 			clearInput();
+			resetComposerHistoryCursor();
 			return;
 		case "builtin": {
 			if (attachmentBlocksCommand("using a builtin command")) return;
@@ -147,8 +149,10 @@ export function submit() {
 			if (!handler) {
 				notice(`/${action.name} is not wired yet`);
 				clearInput();
+				resetComposerHistoryCursor();
 				return;
 			}
+			rememberComposerText(action.text);
 			handler(action.args);
 			clearInput();
 			return;
@@ -180,6 +184,7 @@ export function allowed(action) {
 	if (isAllowed(action.name, state.policy)) return true;
 	notice(`/${action.name} is blocked by the command policy`);
 	clearInput();
+	resetComposerHistoryCursor();
 	return false;
 }
 
@@ -200,6 +205,7 @@ export function submitSlash(text, attachment) {
 	send(slashPayload(text, attachment, busy));
 	// No optimistic user echo: an extension command may consume the prompt, and
 	// Pi's own message_start paints templates/skills when they produce a message.
+	rememberComposerText(text);
 	clearInput();
 	clearPendingAttachment();
 }
@@ -217,6 +223,7 @@ export function submitText(text, attachment) {
 		at: Date.now(),
 		content: optimisticContent(text, attachment),
 	});
+	rememberComposerText(text);
 	clearInput();
 	clearPendingAttachment();
 	scrollToEnd(true);

@@ -14,6 +14,7 @@ The composer is the one place a user puts something into a session: text, a slas
 - [Bash cards](#bash-cards)
 - [Command policy](#command-policy)
 - [Drafts and blocking panels](#drafts-and-blocking-panels)
+- [Input history](#input-history)
 - [References in the composer](#references-in-the-composer)
 - [Port-relevant technical notes](#port-relevant-technical-notes)
 - [Boundaries](#boundaries)
@@ -27,6 +28,7 @@ The composer is the one place a user puts something into a session: text, a slas
 - As a user, I want `!!` output in my transcript without becoming model context.
 - As an admin, I want to restrict a session's commands and shell escapes without touching the agent's settings.
 - As a user, I want my draft kept when an extension asks a question, and a clear refusal if I send over it.
+- As a user, I want to recall a previous sent message with `↑`/`↓` without losing my draft.
 - As a user, I want the pending queue visible and recoverable, not hidden.
 
 ## The composer row
@@ -35,7 +37,7 @@ The dock at the bottom of the session screen owns input: command menu, attachmen
 
 The row has three controls: `+`, the input and send. The input is contenteditable wearing the textarea contract: placeholder `message pi…`, a minimum tap-target height, and autosize up to 40 % of the viewport before it scrolls. Its 16 px font keeps iOS Safari from zooming on focus, and the placeholder is a class so tapping the blank field still focuses it.
 
-Send is one arrow with no mode switch. It is disabled while the session is starting, stopped, errored, restarting or compacting, while an attachment is uploading or failed, and while text is empty with no attachment. On a fine pointer Enter submits unless Shift is held (newline); on a coarse pointer Enter is a newline and the button submits. Compositions are never interrupted, and pasted text lands at the caret rather than letting clipboard HTML in.
+Send is one arrow with no mode switch. It is disabled while the session is starting, stopped, errored, restarting or compacting, while an attachment is uploading or failed, and while text is empty with no attachment. On a fine pointer Enter submits unless Shift is held (newline); on a coarse pointer Enter is a newline and the button submits. Compositions are never interrupted, and pasted text lands at the caret rather than letting clipboard HTML in. `↑` recalls the previous sent prompt and `↓` moves back toward the draft when it is on the first line and the command menu is closed; the command menu still owns arrows while open, and a multiline draft on a later line keeps normal caret movement.
 
 ## Prompting and steering
 
@@ -98,6 +100,12 @@ The shape is a `commands` object with `allow`, `deny` and `bash`, using bare nam
 A denied command produces a local notice and clears the composer without reaching the model; the menu hides it, so a user cannot discover it only to be refused. A malformed file fails the attach with its path. The policy is resolved at attach and re-resolved by a soft refresh, so editing a file does not change a running turn.
 
 `bash: false` blocks both escapes; it does not disable the agent's own tools or Pi's internal shell access, only this composer hatch.
+
+## Input history
+
+Sent composer submissions are kept per logical session, newest first and bounded to 50 entries, skipping empty and consecutive duplicate entries. Plain prompts, slash commands, bash escapes and accepted builtins are recorded; denied, blocked and notice-only lines are not. `↑` recalls the newest entry and repeats toward older ones while saving the unsent draft; `↓` walks back toward the newest and then restores the draft when moving past it. Typing after a recall ends history browsing, leaving the field while browsing restores the draft, and the command menu keeps its ArrowUp/ArrowDown navigation while open. `↑` only starts recalling when the caret is on the first line, so a multiline draft can still move between lines.
+
+History is device-local in `localStorage` keyed by logical session id (`pixip.composerHistory.<logicalId>`), never written to the daemon data dir; a reload restores the session's entries. Storage failures (private mode or quota) fall back to in-memory history for the page.
 
 ## Drafts and blocking panels
 
@@ -363,4 +371,4 @@ This area owns how input is composed, classified, attached, queued and refused. 
 
 ## Sources
 
-`src/client/composer.js`, `composerInput.js`, `composerEditor.js`, `composerAttachments.js`, `composerBash.js`, `attachments.js`, `commands.js`, `menu.js`, `menuView.js`, `queue.js`, `queueView.js`, `sendState.js`, `surfaceQueue.js`, `composer.css`, `src/attachments.ts`, `src/commands.ts`, `src/hubControl.ts`, `src/hubLive.ts`, `src/hubSession.ts`, `src/server.ts`, `src/wire.ts`, `ARCHITECTURE.md` (composer commands, attachments, wire protocol), `docs/TUI-parity.md`, and `ui_work/UI_WIDGET_BREAKDOWN.html` (composer and dock widgets).
+`src/client/composer.js`, `composerInput.js`, `composerEditor.js`, `composerAttachments.js`, `composerBash.js`, `composerHistory.js`, `composerHistoryStore.js`, `attachments.js`, `commands.js`, `menu.js`, `menuView.js`, `queue.js`, `queueView.js`, `sendState.js`, `surfaceQueue.js`, `composer.css`, `src/attachments.ts`, `src/commands.ts`, `src/hubControl.ts`, `src/hubLive.ts`, `src/hubSession.ts`, `src/server.ts`, `src/wire.ts`, `ARCHITECTURE.md` (composer commands, attachments, wire protocol), `docs/TUI-parity.md`, and `ui_work/UI_WIDGET_BREAKDOWN.html` (composer and dock widgets).

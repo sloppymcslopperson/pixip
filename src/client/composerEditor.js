@@ -78,6 +78,11 @@ export function renderComposer(input, text) {
 }
 
 /** The selection as an offset into the serialized prompt text. */
+export function composerCaretOffset(input = ui.input) {
+	return selectionOffset(input);
+}
+
+/** The selection as an offset into the serialized prompt text. */
 function selectionOffset(input) {
 	const selection = window.getSelection();
 	if (!selection?.rangeCount) return null;
