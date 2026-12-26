@@ -685,6 +685,8 @@ until Pi's user echo landed. The hub now owns the accepted prompt/steer echo:
 ## Wire protocol v1
 
 All frames are JSON text on one websocket. `v` is bumped on breaking change.
+The complete route and frame reference, with CSRF/token rules and payload
+limits, is [docs/API.md](docs/API.md).
 
 Hub → client:
 

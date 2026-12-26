@@ -1,5 +1,6 @@
 ---
 project: pixip
+grilled: true
 ---
 
 Add one complete developer-facing HTTP and WebSocket API reference under `docs/` so every route, frame, auth rule and payload limit is documented and observable, with a lightweight parity check against the server source.
@@ -18,3 +19,10 @@ The architecture and feature-inventory docs describe concepts and contain a rout
 
 ### Constraints
 Documentation plus a test only; do not change server behavior or the wire protocol. Do not bump `WIRE_VERSION` or rename frames.
+
+### Decisions
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): The single reference lives at `docs/API.md` covering REST, WebSocket frames, auth/token boundaries, limits, inbox and reports, rather than splitting across files, because the ticket asked for one developer-facing reference and the audit flags the missing route reference.
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): The parity test is `test/route-docs.test.ts`; it extracts exact `url.pathname` literal comparisons, `startsWith` prefixes and route regex literals ending in `.exec(url.pathname)`, expands optional/alternation groups, normalizes dynamic segments, and checks each shape appears in `docs/API.md`; a synthetic case proves a new undocumented route fails. This keeps the extractor tolerant of the current route construction while catching added routes.
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): Document the current code-level behavior precisely, including that requests without an `Origin` header (native clients) pass the cross-site guard without a token, and that hub domain errors without an HTTP status become generic `500` responses, rather than describing an aspirational auth model.
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): Link `docs/API.md` from `ARCHITECTURE.md` (wire protocol section) and `README.md` (Layout/reference paragraph), and add a cross-link note in `docs/feature-inventory/90-host-protocol.md` without duplicating its boundary tables.
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): No dedicated browser pass is needed because this is a documentation-plus-test change with no client asset or server behavior change; the serialized `npm run check` still runs the normal browser-check gate.

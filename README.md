@@ -588,7 +588,9 @@ Work is tracked on a strict FIT board in `fit/` (backlog holds the known gaps
 from "Not yet"). See [AGENTS.md](AGENTS.md) for the rules that apply to changes.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for invariants, the wire protocol, measured
-latency, the memory policy, and the Rust-port map.
+latency, the memory policy, and the Rust-port map. See
+[docs/API.md](docs/API.md) for the complete HTTP route and WebSocket frame
+reference, including auth boundaries, request/response shapes and limits.
 
 ## Relationship to AoE
 
