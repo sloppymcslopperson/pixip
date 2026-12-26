@@ -1,4 +1,4 @@
-// Model-facing TypeBox parameter schema for a2ui_show.
+// Model-facing TypeBox parameter schema for the merged `a2ui` tool.
 //
 // The schema documents both input shapes and every Basic-catalog component
 // property. Runtime compilation and validation live in surface.ts so semantic
@@ -275,7 +275,41 @@ export const A2UI_DISPLAY_PARAMS = Type.Union(
 	[Type.Intersect([DisplayShowUpdateBase, A2UI_SHOW_PARAMS]), DisplayDelete],
 	{
 		description:
-			"Non-blocking A2UI display surface operation by surfaceId. show/update take the same typed surface fields as a2ui_show; delete removes a surface (missing id is an idempotent success). Maximum 200 components, depth 20, 256 KiB payload, and 16 display surfaces per session.",
+			'Non-blocking A2UI display surface operation by surfaceId. show/update take the same typed surface fields as action "show"; delete removes a surface (missing id is an idempotent success). Maximum 200 components, depth 20, 256 KiB payload, and 16 display surfaces per session.',
+	},
+);
+
+const ToolShowAction = Type.Object({
+	action: Type.Literal("show", {
+		description:
+			"Blocking surface: shows one surface and waits until the user triggers a Button action, cancels, or dismisses the panel.",
+	}),
+});
+
+const ToolDisplayAction = Type.Object({
+	action: Type.Literal("display", {
+		description:
+			"Non-blocking display surface: creates/replaces, updates, or deletes one persistent surface by surfaceId and returns immediately.",
+	}),
+});
+
+export const A2UI_PARAMS = Type.Union(
+	[
+		Type.Intersect([ToolShowAction, TreeSurface], { description: "Blocking show of a nested tree surface" }),
+		Type.Intersect([ToolShowAction, FlatSurface], { description: "Blocking show of a flat A2UI-style surface" }),
+		Type.Intersect([ToolDisplayAction, DisplayShowUpdateBase, TreeSurface], {
+			description: "Non-blocking display show/update of a nested tree surface",
+		}),
+		Type.Intersect([ToolDisplayAction, DisplayShowUpdateBase, FlatSurface], {
+			description: "Non-blocking display show/update of a flat A2UI-style surface",
+		}),
+		Type.Intersect([ToolDisplayAction, DisplayDelete], {
+			description: "Non-blocking display delete by surfaceId (missing id is an idempotent success)",
+		}),
+	],
+	{
+		description:
+			'One A2UI v1.0 Basic-catalog surface tool with two modes. action:"show" (blocking) waits for the user action and returns it as this call\'s result; action:"display" (non-blocking) requires operation "show"|"update"|"delete" and surfaceId, returns immediately, and delivers Button actions later as prompt/steer messages. Both surface shapes use format "tree" with root or "a2ui" with a flat components array. Maximum 200 components, depth 20, 256 KiB serialized surface payload, and 16 display surfaces per session.',
 	},
 );
 

@@ -101,14 +101,18 @@ pi list
 pi remove /path/to/pi_questionare
 ```
 
-`extensions/pixip-a2ui` registers `a2ui_show`, which validates a typed A2UI
+`extensions/pixip-a2ui` registers one `a2ui` tool that validates a typed A2UI
 v1.0 Basic-catalog surface description (a nested tree or a flat A2UI-style
-component list) and blocks on the shared `pixip-panel` client until the user
-triggers an event action or dismisses the panel. Use it for custom interactive
-surfaces with typed inputs and action context bindings; use `questionnaire` for
-structured question sets. It registers only when a panel transport exists,
-surfaces are live-only, and the limits are 200 components, depth 20 and 256 KiB
-serialized payload. Install it the same way:
+component list). `action: "show"` blocks on the shared `pixip-panel` client
+until the user triggers an event action or dismisses the panel, and its
+surfaces are live-only. `action: "display"` shows, updates, or deletes a
+non-blocking display surface by `surfaceId` with `operation`
+`"show" | "update" | "delete"`, returning immediately while Button actions
+arrive later as prompt/steer messages. Use it for custom interactive surfaces
+with typed inputs and action context bindings; use `questionnaire` for
+structured question sets. It registers only when a panel or display transport
+exists, and the limits are 200 components, depth 20 and 256 KiB serialized
+payload (16 display surfaces per session). Install it the same way:
 
 ```bash
 pi install /path/to/pixip/extensions/pixip-a2ui

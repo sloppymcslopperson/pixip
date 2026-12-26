@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import type { PanelChannel } from "pixip-panel";
 
 import { compileSurface, type PanelPayload } from "../src/surface.ts";
-import { A2UI_TOOL_NAME, createA2uiTool, decodeActionValue, executeA2uiShow } from "../src/tool.ts";
+import { A2UI_TOOL_NAME, createA2uiTool, decodeActionValue, executeA2ui, executeA2uiShow } from "../src/tool.ts";
 import pixipA2ui from "../src/index.ts";
 
 const SURFACE = {
@@ -32,6 +32,8 @@ const ACTION = {
 	context: { name: "Ada" },
 };
 
+const SHOW = { action: "show", ...SURFACE };
+
 function channelReturning(value: unknown, seen?: { payload?: unknown; opts?: unknown }): PanelChannel {
 	return {
 		async request(payload, opts) {
@@ -44,12 +46,12 @@ function channelReturning(value: unknown, seen?: { payload?: unknown; opts?: unk
 	};
 }
 
-describe("a2ui_show tool execution", () => {
+describe("a2ui show tool execution", () => {
 	it("sends the compiled surface, forwards the signal, and returns the parsed action", async () => {
 		const seen: { payload?: unknown; opts?: unknown } = {};
-		const tool = createA2uiTool({ env: {}, channel: channelReturning(JSON.stringify(ACTION), seen) });
+		const tool = createA2uiTool({ panel: { env: {}, channel: channelReturning(JSON.stringify(ACTION), seen) } });
 		const controller = new AbortController();
-		const result = await tool.execute("call-1", SURFACE as never, controller.signal, undefined, {} as never);
+		const result = await tool.execute("call-1", SHOW as never, controller.signal, undefined, {} as never);
 		assert.equal(result.isError, undefined);
 		assert.deepEqual(result.details, ACTION);
 		assert.equal(result.content[0]?.type, "text");
@@ -63,18 +65,17 @@ describe("a2ui_show tool execution", () => {
 	});
 
 	it("accepts an already-parsed action object from the transport", async () => {
-		const tool = createA2uiTool({ env: {}, channel: channelReturning(ACTION) });
-		const result = await tool.execute("call-1", SURFACE as never, undefined, undefined, {} as never);
+		const tool = createA2uiTool({ panel: { env: {}, channel: channelReturning(ACTION) } });
+		const result = await tool.execute("call-1", SHOW as never, undefined, undefined, {} as never);
 		assert.equal(result.isError, undefined);
 		assert.deepEqual(result.details, ACTION);
 	});
 
 	it("treats an action named cancel as an error", async () => {
 		const tool = createA2uiTool({
-			env: {},
-			channel: channelReturning(JSON.stringify({ ...ACTION, name: "cancel", context: {} })),
+			panel: { env: {}, channel: channelReturning(JSON.stringify({ ...ACTION, name: "cancel", context: {} })) },
 		});
-		const result = await tool.execute("call-1", SURFACE as never, undefined, undefined, {} as never);
+		const result = await tool.execute("call-1", SHOW as never, undefined, undefined, {} as never);
 		assert.equal(result.isError, true);
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 		assert.match(text, /cancelled/i);
@@ -86,8 +87,8 @@ describe("a2ui_show tool execution", () => {
 	});
 
 	it("treats a closed panel with no message as an error", async () => {
-		const tool = createA2uiTool({ env: {}, channel: channelReturning(undefined) });
-		const result = await tool.execute("call-1", SURFACE as never, undefined, undefined, {} as never);
+		const tool = createA2uiTool({ panel: { env: {}, channel: channelReturning(undefined) } });
+		const result = await tool.execute("call-1", SHOW as never, undefined, undefined, {} as never);
 		assert.equal(result.isError, true);
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 		assert.match(text, /closed without an answer/);
@@ -102,8 +103,8 @@ describe("a2ui_show tool execution", () => {
 				});
 			},
 		};
-		const tool = createA2uiTool({ env: {}, channel });
-		const pending = tool.execute("call-1", SURFACE as never, controller.signal, undefined, {} as never);
+		const tool = createA2uiTool({ panel: { env: {}, channel } });
+		const pending = tool.execute("call-1", SHOW as never, controller.signal, undefined, {} as never);
 		controller.abort();
 		const result = await pending;
 		assert.equal(result.isError, true);
@@ -117,8 +118,8 @@ describe("a2ui_show tool execution", () => {
 				throw new Error("boom");
 			},
 		};
-		const tool = createA2uiTool({ env: {}, channel });
-		const result = await tool.execute("call-1", SURFACE as never, undefined, undefined, {} as never);
+		const tool = createA2uiTool({ panel: { env: {}, channel } });
+		const result = await tool.execute("call-1", SHOW as never, undefined, undefined, {} as never);
 		assert.equal(result.isError, true);
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 		assert.match(text, /transport failed/);
@@ -153,8 +154,8 @@ describe("a2ui_show tool execution", () => {
 	});
 
 	it("returns unavailable when no panel transport exists", async () => {
-		const tool = createA2uiTool({ env: {} });
-		const result = await tool.execute("call-1", SURFACE as never, undefined, undefined, {} as never);
+		const tool = createA2uiTool({ panel: { env: {} } });
+		const result = await tool.execute("call-1", SHOW as never, undefined, undefined, {} as never);
 		assert.equal(result.isError, true);
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 		assert.match(text, /unavailable/);
@@ -171,8 +172,8 @@ describe("a2ui_show tool execution", () => {
 				},
 			},
 		};
-		const tool = createA2uiTool({ env: {} });
-		const result = await tool.execute("call-1", SURFACE as never, undefined, undefined, ctx as never);
+		const tool = createA2uiTool({ panel: { env: {} } });
+		const result = await tool.execute("call-1", SHOW as never, undefined, undefined, ctx as never);
 		assert.equal(result.isError, undefined);
 		assert.deepEqual(result.details, ACTION);
 		assert.equal(calls.length, 1);
@@ -180,7 +181,107 @@ describe("a2ui_show tool execution", () => {
 	});
 });
 
-describe("a2ui_show registration", () => {
+describe("a2ui action dispatch", () => {
+	it("rejects a missing or unknown action without touching a transport", async () => {
+		let called = false;
+		const tool = createA2uiTool({
+			panel: {
+				env: {},
+				channel: {
+					async request() {
+						called = true;
+						return undefined;
+					},
+				},
+			},
+		});
+		for (const params of [{}, { format: "tree" }, { action: "other" }, null]) {
+			const result = await tool.execute("call-1", params as never, undefined, undefined, {} as never);
+			assert.equal(result.isError, true, JSON.stringify(params));
+			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+			assert.match(text, /action/);
+		}
+		assert.equal(called, false);
+	});
+
+	it("keeps the Button action inside a shown surface intact and rejects tool-level operation", async () => {
+		const seen: { payload?: unknown } = {};
+		const tool = createA2uiTool({
+			panel: { env: {}, channel: channelReturning(JSON.stringify(ACTION), seen) },
+		});
+		const shown = await tool.execute("call-1", SHOW as never, undefined, undefined, {} as never);
+		assert.equal(shown.isError, undefined);
+		assert.equal((seen.payload as PanelPayload).mode, "a2ui");
+
+		const mixed = await tool.execute(
+			"call-2",
+			{ action: "show", operation: "show", ...SURFACE } as never,
+			undefined,
+			undefined,
+			{} as never,
+		);
+		assert.equal(mixed.isError, true);
+		const text = mixed.content[0]?.type === "text" ? mixed.content[0].text : "";
+		assert.match(text, /operation/);
+	});
+
+	it("dispatches action display to the non-blocking surface transport", async () => {
+		const calls: unknown[] = [];
+		const tool = createA2uiTool({
+			surface: {
+				env: {},
+				channel: {
+					async request(operation, surfaceId) {
+						calls.push([operation, surfaceId]);
+					},
+				},
+			},
+		});
+		const result = await tool.execute(
+			"call-1",
+			{ action: "display", operation: "show", surfaceId: "deploy", ...SURFACE } as never,
+			undefined,
+			undefined,
+			{} as never,
+		);
+		assert.equal(result.isError, undefined);
+		assert.deepEqual(result.details, { ok: true, operation: "show", surfaceId: "deploy" });
+		assert.deepEqual(calls, [["show", "deploy"]]);
+	});
+
+	it("reports display unavailable on a panel-only host and show unavailable on a surface-only host", async () => {
+		const panelOnly = createA2uiTool({ panel: { env: {} } });
+		const display = await executeA2ui(
+			{ action: "display", operation: "show", surfaceId: "deploy", ...SURFACE },
+			undefined,
+			undefined,
+			{ panel: { env: {} }, surface: { env: {} } },
+		);
+		assert.equal(display.isError, true);
+		const displayText = display.content[0]?.type === "text" ? display.content[0].text : "";
+		assert.match(displayText, /action "display" is unavailable/);
+		assert.match(displayText, /action "show"/);
+
+		const show = await panelOnly.execute("call-1", SHOW as never, undefined, undefined, {} as never);
+		assert.equal(show.isError, true);
+
+		const surfaceOnly = createA2uiTool({
+			panel: { env: {} },
+			surface: {
+				env: {},
+				channel: {
+					async request() {},
+				},
+			},
+		});
+		const unavailableShow = await surfaceOnly.execute("call-1", SHOW as never, undefined, undefined, {} as never);
+		assert.equal(unavailableShow.isError, true);
+		const showText = unavailableShow.content[0]?.type === "text" ? unavailableShow.content[0].text : "";
+		assert.match(showText, /action "show" is unavailable/);
+	});
+});
+
+describe("a2ui registration", () => {
 	function fakePi() {
 		const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 		const tools: Array<Record<string, unknown>> = [];
@@ -211,7 +312,7 @@ describe("a2ui_show registration", () => {
 			process.env["PIXIP_DAEMON_URL"] = "http://127.0.0.1:8137/";
 			process.env["PIXIP_SESSION_TOKEN"] = "token";
 			start({ type: "session_start" }, { ui: {}, mode: "rpc" });
-			assert.equal(tools.length, 2);
+			assert.equal(tools.length, 1);
 			const tool = tools[0] as Record<string, unknown>;
 			assert.equal(tool["name"], A2UI_TOOL_NAME);
 			assert.match(String(tool["promptSnippet"] ?? ""), /A2UI/);
@@ -221,7 +322,7 @@ describe("a2ui_show registration", () => {
 			assert.ok((tool["description"] as string).includes("256 KiB"));
 
 			start({ type: "session_start" }, { ui: {}, mode: "rpc" });
-			assert.equal(tools.length, 2, "session_start does not double-register");
+			assert.equal(tools.length, 1, "session_start does not double-register");
 		} finally {
 			if (originalUrl === undefined) delete process.env["PIXIP_DAEMON_URL"];
 			else process.env["PIXIP_DAEMON_URL"] = originalUrl;

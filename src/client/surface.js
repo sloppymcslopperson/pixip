@@ -477,7 +477,7 @@ export function surfaceOpen() {
 
 /** Dev-only: open an A2UI fixture panel from `?panel=fixture`, `?panel=long`
  * (overflow fixture), `?panel=tabs` (many-tabs fixture), `?panel=questionnaire`
- * (questionnaire surface fixture) or `?panel=tool` (a2ui_show builder fixture). */
+ * (questionnaire surface fixture) or `?panel=tool` (a2ui tool builder fixture). */
 export async function openFixturePanel(search = location.search) {
 	const params = new URLSearchParams(search);
 	const panel = params.get("panel");
