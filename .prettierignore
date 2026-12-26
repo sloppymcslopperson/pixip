@@ -1,8 +1,0 @@
-fit/
-tmp/
-node_modules/
-package-lock.json
-src/client/vendor/
-*.png
-*.log
-ui_work/

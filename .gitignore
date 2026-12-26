@@ -1,4 +1,11 @@
-/node_modules/
+# Build output and local runtime state
+/pixip
+/bin/
 /tmp/
+*.test
+*.out
+coverage.txt
+
+# Logs and editor clutter
 *.log
-/dev.sh
+.DS_Store
