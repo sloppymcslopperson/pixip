@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
+import { request } from "node:http";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 
@@ -18,6 +19,59 @@ const PNG = Buffer.from(
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
 	"base64",
 );
+
+const EXPECTED_CSP: Record<string, string> = {
+	"default-src": "'none'",
+	"img-src": "'self' data:",
+	"style-src": "'self' 'unsafe-inline'",
+	"font-src": "'self' data:",
+	"script-src": "'none'",
+	"object-src": "'none'",
+	"frame-src": "'none'",
+	"form-action": "'none'",
+	"base-uri": "'none'",
+	"connect-src": "'none'",
+	"media-src": "'none'",
+};
+
+function parseCsp(header: string | null): Record<string, string> {
+	const directives: Record<string, string> = {};
+	for (const part of (header ?? "").split(";")) {
+		const trimmed = part.trim();
+		if (!trimmed) continue;
+		const [name, ...values] = trimmed.split(/\s+/);
+		if (name) directives[name] = values.join(" ");
+	}
+	return directives;
+}
+
+/** Send a raw request path without fetch/URL dot-segment normalization. */
+async function rawGet(
+	serverUrl: string,
+	path: string,
+): Promise<{ status: number; headers: Record<string, unknown>; body: string }> {
+	const url = new URL(serverUrl);
+	return await new Promise((resolve, reject) => {
+		const req = request({ hostname: url.hostname, port: url.port, path, method: "GET" }, (res) => {
+			let body = "";
+			res.setEncoding("utf8");
+			res.on("data", (chunk) => {
+				body += chunk;
+			});
+			res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+		});
+		req.on("error", reject);
+		req.end();
+	});
+}
+
+function assertReportHeaders(headers: Headers, contentType?: string): void {
+	assert.deepEqual(parseCsp(headers.get("content-security-policy")), EXPECTED_CSP);
+	assert.equal(headers.get("x-content-type-options"), "nosniff");
+	assert.equal(headers.get("referrer-policy"), "no-referrer");
+	assert.equal(headers.get("cache-control"), "no-store");
+	if (contentType) assert.equal(headers.get("content-type"), contentType);
+}
 
 function reportHtml(extra = "") {
 	return `<!doctype html><html><head><title>Report</title><link rel="stylesheet" href="style.css"><style>body{background:url(chart.png)}</style></head><body><h1>Report</h1><img src="chart.png" alt="chart">${extra}<form><input placeholder="name"><button type="button">Go</button></form><a href="https://example.com">link</a></body></html>`;
@@ -207,26 +261,47 @@ describe("report routes and inbox integration", () => {
 
 			const page = await fetch(new URL("reports/demo/", server.url));
 			assert.equal(page.status, 200);
-			assert.equal(page.headers.get("content-type"), "text/html; charset=utf-8");
-			assert.match(page.headers.get("content-security-policy") ?? "", /script-src 'none'/);
+			assertReportHeaders(page.headers, "text/html; charset=utf-8");
 			assert.match(await page.text(), /<p>hello<\/p>/);
 
 			const direct = await fetch(new URL("reports/demo/index.html", server.url));
 			assert.equal(direct.status, 200);
+			assertReportHeaders(direct.headers, "text/html; charset=utf-8");
 			assert.match(await direct.text(), /<p>hello<\/p>/);
 
 			const redirect = await fetch(new URL("reports/demo", server.url), { redirect: "manual" });
 			assert.equal(redirect.status, 301);
 			assert.equal(redirect.headers.get("location"), "/reports/demo/");
+			assert.equal(redirect.headers.get("cache-control"), "no-store");
+			const queryRedirect = await fetch(new URL("reports/demo?x=1", server.url), { redirect: "manual" });
+			assert.equal(queryRedirect.status, 301);
+			assert.equal(queryRedirect.headers.get("location"), "/reports/demo/?x=1");
 
 			const image = await fetch(new URL("reports/demo/chart.png", server.url));
 			assert.equal(image.status, 200);
-			assert.equal(image.headers.get("content-type"), "image/png");
-			assert.equal(image.headers.get("x-content-type-options"), "nosniff");
+			assertReportHeaders(image.headers, "image/png");
 
 			assert.equal((await fetch(new URL("reports/demo/nope.png", server.url))).status, 404);
 			assert.equal((await fetch(new URL("reports/nope/", server.url))).status, 404);
 			assert.equal((await fetch(new URL("reports/demo/../index.html", server.url))).status, 404);
+			assert.equal((await fetch(new URL("reports/demo/.pixip-report.json", server.url))).status, 404);
+
+			// Encoded separators and malformed UTF-8 must stay inside /reports/<name>/
+			// and answer 404 rather than a validation error or a 500.
+			for (const traversal of [
+				"/reports/demo/%2e%2e%2findex.html",
+				"/reports/demo/..%2findex.html",
+				"/reports/demo/%2e%2e%5cindex.html",
+				"/reports/demo/..%5cindex.html",
+				"/reports/demo/%2e%2e%252findex.html",
+				"/reports/demo/%2e%2e%5c..%5cindex.html",
+				"/reports/demo/%ZZ",
+				"/reports/%2e%2e%2f/",
+				"/reports/demo/extra/index.html",
+			]) {
+				const response = await rawGet(server.url, traversal);
+				assert.equal(response.status, 404, `${traversal} should be 404`);
+			}
 		} finally {
 			await server.close();
 			await hub.shutdown();
