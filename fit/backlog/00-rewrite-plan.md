@@ -1,30 +1,13 @@
-Replace the prototype with a story-driven codebase in a fresh repo: evidence, stories, features, ADRs, then architecture, a walking skeleton, and cutover, with the old app frozen but runnable as the dogfood tool. Planning artifacts live in `docs/plan/PLAN.md`, `docs/product/`, `docs/features/`, and `docs/adr/`; this ticket is the program umbrella, not an implementation unit.
-
-### Gates
-
-1. Brief + evidence: owner fills the symptom list and jobs.
-2. Stories: one file per journey, observable acceptance, no solution words.
-3. Feature map: coverage matrix, orphan features cut, ADR questions assigned.
-4. ADRs 0003-0012 accepted, each with "what this forbids".
-5. Architecture: newcomer locates any behavior in <=2 hops.
-6. Walking skeleton: top 3 stories end to end in the new repo.
-7. Cutover: new app is the daily driver, old board archived.
-
-Gate tickets are created when each phase starts; do not pre-create them.
-
-### Fixed decisions
-
-- Fresh repo, no compatibility floor (C3/C4).
-- Security and sandboxing are host-owned (ADR-0001).
-- One shell, rearranged by CSS (ADR-0002).
-- Runtime deferred to ADR-0010.
+Replace the prototype incrementally with a fresh, plugin-based codebase built core-out as a walking skeleton plus vertical slices, with the UI kept as a replaceable client and the old app runnable as the dogfood tool until cutover. The living plan is `docs/rewrite-plan.md`; the feature inventory (`docs/feature-inventory/`) is a menu, not scope, and this ticket is the program umbrella rather than an implementation unit.
 
 ### Rules
 
-- No code before its story has acceptance criteria.
-- The current module map is evidence, never a template.
-- Existing backlog tickets are re-triaged into stories and closed as superseded; they are not migrated.
+- Port observable functionality from the old app, not its module boundaries, wire frame names or client code patterns.
+- Each slice is a normal FIT ticket that goes end to end and leaves the app demoable; order in the plan is a default the owner may reorder.
+- The backend stays independent of the UI shell; UI-facing protocol/contributions are documented so the new shell can replace the reference client without backend changes.
+- Decisions happen at the last responsible moment; write short notes or an ADR only when a choice is hard to reverse.
+- Existing backlog tickets are re-triaged into slices or closed as superseded; they are not migrated wholesale.
 
 ### Verification
 
-Each gate passes only when its artifact exists and the exit criterion in `PLAN.md` is met. Phase 1 needs owner input; phases 2-5 get review at each gate.
+A slice is done when it is demoable against a real harness, its protocol contract and tests are updated, and earlier slices still work; cutover is when the new app is the preferred daily driver and the old board is archived.
