@@ -17,6 +17,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import puppeteer from "puppeteer-core";
 
@@ -240,8 +242,14 @@ async function bootFixture() {
 	await hub.inboxReport({
 		action: "write",
 		name: "browser-report",
-		html: "<!doctype html><html><body><h1>Browser report</h1><p>served safely</p></body></html>",
+		html: '<!doctype html><html><head><title>Browser report</title></head><body><h1>Browser report</h1><p>served safely</p><form><input placeholder="name"><button type="button">Go</button></form></body></html>',
 	});
+	// A probe report directory created through the hub: the browser check
+	// overwrites its index.html with hostile markup (what a tampered directory
+	// or a validator regression would leave on disk) to prove the CSP layer
+	// alone still blocks scripts, frames, remote styles and form submission.
+	await hub.inboxReport({ action: "new", name: "browser-sandbox-probe" });
+	await hub.inboxReport({ action: "write", name: "browser-sandbox-probe", html: "<p>placeholder</p>" });
 	const inbox = await hub.inboxSend({
 		subject: "browser inbox",
 		body: "This message checks the inbox sheet, filters and sender row.",
@@ -2732,6 +2740,194 @@ async function runInboxFlow(page, base) {
 	await checkNoOverflow(page, "direct inbox route");
 }
 
+async function attachPageProblems(page, { allowCspViolations = false } = {}) {
+	const problems = [];
+	const requests = [];
+	await page.setRequestInterception(true);
+	page.on("pageerror", (error) => problems.push(`pageerror: ${error.message}`));
+	page.on("console", (message) => {
+		if (message.type() !== "error") return;
+		const text = message.text();
+		if (allowCspViolations && /Content Security Policy|Refused to (?:load|execute|frame|apply|submit)/i.test(text))
+			return;
+		problems.push(`console: ${text}`);
+	});
+	page.on("request", (request) => {
+		const url = new URL(request.url());
+		if (url.protocol === "data:") {
+			void request.continue().catch(() => {});
+			return;
+		}
+		// Chrome asks for /favicon.ico on its own after a report page settles;
+		// answer it locally so a browser-only 404 does not pollute the flow.
+		if (url.pathname === "/favicon.ico") {
+			void request.respond({ status: 204, body: "" }).catch(() => {});
+			return;
+		}
+		requests.push({ url: request.url(), method: request.method(), resourceType: request.resourceType() });
+		void request.continue().catch((error) => problems.push(`request continue failed: ${error.message}`));
+	});
+	page.on("dialog", async (dialog) => {
+		problems.push(`dialog: ${dialog.message()}`);
+		await dialog.dismiss();
+	});
+	return { problems, requests };
+}
+
+async function runReportSandboxFlow(browser, base, fixture, viewport) {
+	const origin = new URL(base).origin;
+	const context = await browser.createBrowserContext();
+	try {
+		// 1. The validated report: plain HTML plus an inert form. Nothing in it may
+		// run, navigate, submit or talk to the app/origin.
+		const page = await context.newPage();
+		await page.setViewport({
+			width: viewport.width,
+			height: viewport.height,
+			deviceScaleFactor: viewport.width < 600 ? 2 : 1,
+			isMobile: viewport.width < 600,
+			hasTouch: viewport.width < 600,
+		});
+		const safe = await attachPageProblems(page);
+		await page.goto(new URL("reports/browser-report/", base).href, {
+			waitUntil: "load",
+			timeout: FLOW_TIMEOUT,
+		});
+		assert.equal(new URL(page.url()).pathname, "/reports/browser-report/", "report opens at its own URL");
+		const rendered = await page.evaluate(() => ({
+			h1: document.querySelector("h1")?.textContent ?? "",
+			scripts: document.querySelectorAll("script").length,
+			frames: document.querySelectorAll("iframe, frame, frameset, object, embed, portal").length,
+			remoteResources: [...document.querySelectorAll("[src], [data], link[href], form[action]")].map((node) => ({
+				tag: node.tagName,
+				attr:
+					node.getAttribute("src") ??
+					node.getAttribute("data") ??
+					node.getAttribute("href") ??
+					node.getAttribute("action"),
+			})),
+			eventHandlers: [...document.querySelectorAll("*")]
+				.flatMap((node) => [...node.attributes].map((attr) => attr.name))
+				.filter((name) => name.startsWith("on")),
+			forms: [...document.querySelectorAll("form")].map((form) => ({
+				action: form.getAttribute("action"),
+				method: form.getAttribute("method"),
+				target: form.getAttribute("target"),
+				enctype: form.getAttribute("enctype"),
+			})),
+			marker: window.__reportScriptRan ?? null,
+			scriptRanAttr: document.documentElement.dataset.scriptRan ?? null,
+		}));
+		assert.equal(rendered.h1, "Browser report");
+		assert.equal(rendered.scripts, 0, "validated report has no script elements");
+		assert.equal(rendered.frames, 0, "validated report has no frames/objects");
+		assert.deepEqual(rendered.remoteResources, [], "validated report has no resource attributes");
+		assert.deepEqual(rendered.eventHandlers, [], "validated report has no event handler attributes");
+		assert.deepEqual(rendered.forms, [{ action: null, method: null, target: null, enctype: null }]);
+		assert.equal(rendered.marker, null, "injected-script marker stays unset");
+		assert.equal(rendered.scriptRanAttr, null, "document marker stays unset");
+
+		const beforeUrl = page.url();
+		const beforeRequests = safe.requests.length;
+		await page.click("form button");
+		await page.click("form input");
+		await page.keyboard.type("x");
+		await delay(150);
+		assert.equal(page.url(), beforeUrl, "clicking an inert form control does not navigate");
+		assert.equal(safe.requests.length, beforeRequests, "clicking an inert form control sends no request");
+		assert.deepEqual(safe.problems, [], `${viewport.width}px report page problems`);
+		assert.deepEqual(
+			safe.requests.filter((request) => new URL(request.url).origin !== origin),
+			[],
+			"report page makes no cross-origin request",
+		);
+		assert.deepEqual(
+			safe.requests.filter((request) => new URL(request.url).pathname.startsWith("/api/")),
+			[],
+			"report page never reaches /api/",
+		);
+		for (const request of safe.requests) {
+			const url = new URL(request.url);
+			assert.equal(request.method, "GET", `report request ${request.url} is a GET`);
+			assert.equal(url.origin, origin, `report request ${request.url} stays on the daemon origin`);
+			assert.ok(
+				url.pathname === "/reports/browser-report/" || url.pathname.startsWith("/reports/browser-report/"),
+				`unexpected report request ${request.url}`,
+			);
+		}
+		await checkNoOverflow(page, "report page");
+		await page.close();
+
+		// 2. A tampered report on disk: even when validation is bypassed, the CSP
+		// must keep its script marker unset, block frames and remote styles, and
+		// stop a form submission from navigating or reaching /api/. CSP refusals
+		// are the expected console errors here; any other error, any request
+		// beyond the report document, or any hit on the reachable second origin
+		// fails.
+		const remoteHits = [];
+		const remoteServer = createServer((request, response) => {
+			remoteHits.push(request.url ?? "");
+			response.writeHead(204);
+			response.end();
+		});
+		await new Promise((resolve) => remoteServer.listen(0, "127.0.0.1", resolve));
+		try {
+			const remotePort = remoteServer.address().port;
+			await writeFile(
+				join(fixture.hub.reportStore.rootDir, "browser-sandbox-probe", "index.html"),
+				`<!doctype html><html><head><title>Sandbox probe</title><link rel="stylesheet" href="http://127.0.0.1:${remotePort}/remote.css"></head><body><h1>Sandbox probe</h1><script>window.__reportScriptRan = true; document.documentElement.dataset.scriptRan = "1";</script><iframe src="/api/inbox"></iframe><iframe src="http://127.0.0.1:${remotePort}/frame"></iframe><form action="/api/inbox" method="post"><input name="subject" value="x"><button type="submit">send</button></form></body></html>`,
+			);
+			const probe = await context.newPage();
+			await probe.setViewport({ width: viewport.width, height: viewport.height });
+			const unsafe = await attachPageProblems(probe, { allowCspViolations: true });
+			await probe.goto(new URL("reports/browser-sandbox-probe/", base).href, {
+				waitUntil: "load",
+				timeout: FLOW_TIMEOUT,
+			});
+			const probeState = await probe.evaluate(() => ({
+				h1: document.querySelector("h1")?.textContent ?? "",
+				marker: window.__reportScriptRan ?? null,
+				scriptRanAttr: document.documentElement.dataset.scriptRan ?? null,
+			}));
+			assert.equal(probeState.h1, "Sandbox probe");
+			assert.equal(probeState.marker, null, "CSP blocks an injected inline script");
+			assert.equal(probeState.scriptRanAttr, null, "injected script never mutates the document");
+			const probeUrl = probe.url();
+			const probeRequests = unsafe.requests.length;
+			await probe.click("form button");
+			await delay(250);
+			assert.equal(probe.url(), probeUrl, "or a blocked form submission never navigates");
+			assert.equal(unsafe.requests.length, probeRequests, "or sends a form request");
+			assert.deepEqual(remoteHits, [], "blocked frames/styles never reach another origin");
+			assert.deepEqual(unsafe.problems, [], `${viewport.width}px sandbox probe problems`);
+			assert.deepEqual(
+				unsafe.requests.filter((request) => new URL(request.url).origin !== origin),
+				[],
+				"sandbox probe makes no cross-origin request",
+			);
+			assert.deepEqual(
+				unsafe.requests.filter((request) => new URL(request.url).pathname.startsWith("/api/")),
+				[],
+				"sandbox probe never reaches /api/",
+			);
+			assert.deepEqual(
+				unsafe.requests.map((request) => new URL(request.url).pathname),
+				["/reports/browser-sandbox-probe/"],
+				"sandbox probe loads only its own document",
+			);
+			await probe.close();
+		} finally {
+			// Chrome keeps an idle/preconnect socket open to the second origin even
+			// when CSP blocks every frame and stylesheet; close it before waiting or
+			// server.close() waits tens of seconds for the keep-alive timeout.
+			remoteServer.closeAllConnections();
+			await new Promise((resolve) => remoteServer.close(resolve));
+		}
+	} finally {
+		await context.close();
+	}
+}
+
 async function runViewport(browser, base, fixture, viewport) {
 	const page = await browser.newPage();
 	const problems = [];
@@ -2777,6 +2973,7 @@ async function runViewport(browser, base, fixture, viewport) {
 	try {
 		await runDashboardFlow(page, base, fixture.sessionId);
 		await runInboxFlow(page, base);
+		await runReportSandboxFlow(browser, base, fixture, viewport);
 		await runWorktreeFlow(page, base, fixture);
 		await runComposerFlow(page, base, fixture.sessionId, fixture.paths, viewport);
 		await runBashAbortFlow(page, base, fixture.sessionId, fixture.paths, viewport);

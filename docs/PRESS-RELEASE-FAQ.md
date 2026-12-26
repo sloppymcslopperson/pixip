@@ -71,9 +71,12 @@ other sandbox without losing features. **[verify]** — "no special permissions"
 "exact connection parameters" against the current flag set.
 
 **Are the HTML reports safe?**
-Reports are sanitized. "Safe" needs a test: no script execution and no reach to
-the app's endpoints. Until that test exists, say "sanitized", not "safe".
-**[building]**
+Reports are sanitized and sandboxed, and a browser-level regression proves it:
+`tools/browser-check.mjs` opens a report in a fresh page and checks no scripts,
+frames or remote resources, an inert form click neither navigates nor submits,
+and no request reaches `/api/` or another origin; `test/inboxReport.test.ts`
+checks the validator, full security-header set, redirect, traversal and 404s.
+**[settled]**
 
 ## Sessions and devices
 
@@ -131,7 +134,8 @@ the rewrite re-implements proven behavior. PWA is the deliberate exception.
 1. Pi: confirm bundled-vs-system behavior, version display, and the A2UI-only gap.
 2. Platforms: Windows/macOS/Linux — current or in-ticket?
 3. Notifications: in-app or web push, and therefore PWA-dependent or not.
-4. Reports: does sanitization exist, and is the output isolated from the app origin?
+4. Reports: sanitization exists and the output is isolated from the app origin,
+   covered by `test/inboxReport.test.ts` and `tools/browser-check.mjs`.
 5. Pair-programming: is multi-user real, and is attribution enough without roles?
 6. Lock-down flag: what it actually disables.
 7. Hot reload: client assets only, or server code and extensions too.

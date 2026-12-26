@@ -481,16 +481,29 @@ async function handleHttp(
 		}
 		const reportMatch = /^\/reports\/([^/]+)(?:\/(.*))?$/.exec(url.pathname);
 		if (req.method === "GET" && reportMatch?.[1]) {
-			const name = decodeURIComponent(reportMatch[1]);
-			const rest = reportMatch[2];
+			let name: string;
+			let rest: string | undefined;
+			let asset: string | undefined;
+			try {
+				name = decodeURIComponent(reportMatch[1]);
+				rest = reportMatch[2];
+				asset = rest === undefined || rest === "" ? undefined : decodeURIComponent(rest);
+			} catch {
+				send(404, JSON.stringify({ error: "not found" }));
+				return;
+			}
+			// Reject traversal, encoded separators, reserved dotfiles and malformed
+			// names before touching the store. Nothing here may reveal a validation
+			// error or escape the report directory.
+			const safeName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name);
+			const safeAsset = asset === undefined || /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/.test(asset);
+			if (!safeName || !safeAsset) {
+				send(404, JSON.stringify({ error: "not found" }));
+				return;
+			}
 			if (rest === undefined) {
 				res.writeHead(301, { location: `${url.pathname}/${url.search}`, "cache-control": "no-store" });
 				res.end();
-				return;
-			}
-			const asset = rest === "" ? undefined : decodeURIComponent(rest);
-			if (asset && asset.includes("/")) {
-				send(404, JSON.stringify({ error: "not found" }));
 				return;
 			}
 			const file = await hub.reportStore.file(name, asset);
