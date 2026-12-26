@@ -1,0 +1,4 @@
+title = "pixip gitleaks config"
+
+[extend]
+useDefault = true

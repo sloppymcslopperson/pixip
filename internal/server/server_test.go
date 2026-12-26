@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,19 +12,25 @@ func TestHealthz(t *testing.T) {
 	ts := httptest.NewServer(New("/tmp/pixip-test"))
 	defer ts.Close()
 
-	resp, err := http.Get(ts.URL + "/healthz")
+	ctx := context.Background()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/healthz", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("close response body: %v", err)
+		}
+	}()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
-	var body struct {
-		Status string `json:"status"`
-		Data   string `json:"data"`
-	}
+	var body healthResponse
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +40,7 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestRoot(t *testing.T) {
-	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
 	w := httptest.NewRecorder()
 	New("/tmp/pixip-test").ServeHTTP(w, r)
 
