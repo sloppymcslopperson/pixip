@@ -49,9 +49,12 @@ approvals index are the record.
   own authentication, and with sandboxing the daemon, the harness children, or
   the browser. No privileged bind, no writes outside `--data-dir`, no host
   capability a sandbox would remove.
-- Harness events are forwarded verbatim on the hot path; the hub never parses
-  and re-encodes a harness record in flight to the socket. Changing the
-  protocol is allowed, but deliberate and recorded.
+- Harness dialects are normalized to the pixip event protocol inside the
+  harness driver. The hub forwards the driver's normalized event-frame bytes
+  verbatim on the hot path: it never parses and re-encodes a frame in flight to
+  the socket, and it does not know harness-specific dialects. Changing the
+  normalized protocol is allowed, but deliberate and recorded. See
+  `docs/architecture/driver-boundary.md`.
 - Latency targets (seed): prompt → harness `agent_start` under 15 ms local;
   event → wire frame in the same tick; event → paint within one rAF. Meet them
   or change them consciously and record it.
@@ -116,6 +119,21 @@ them; the shape is what matters.
 - **Host services:** asset ingest/serve, persisted presentation entries,
   pending UI requests, session spawn primitives, plugin storage, event
   subscriptions, ref resolution hooks, and a warm utility worker pool.
+
+### Harness ↔ core boundary
+
+- Drivers own the harness dialect on both sides: pixip normalized commands in,
+  pixip normalized event frames out. Core, journal, plugins, and clients never
+  parse or depend on a harness dialect.
+- Core forwards normalized event-frame bytes verbatim to sockets and the
+  journal, without parsing or re-encoding them on the hot path.
+- Driver-private session files, resume tokens, and capability details stay
+  opaque to core; the normalized protocol preserves unknown event kinds and an
+  opaque extension payload for harness-specific features.
+- Embedded media is extracted by the driver into the core asset service and
+  emitted as asset refs; growing the normalized protocol is a deliberate,
+  recorded change. The full contract lives in
+  `docs/architecture/driver-boundary.md`.
 
 ### Sessions, grouping, and spawning
 
