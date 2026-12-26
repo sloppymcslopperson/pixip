@@ -103,7 +103,7 @@ It reads the same safety gate. A busy session is never interrupted: the loop log
 
 ## Dev mode and serious mode
 
-The daemon defaults to dev mode, re-reading client assets per request, which is what makes a CSS or client-JS edit appear on the next page load without a process change. `--serious-mode` serves the startup asset snapshot instead and disables the dev panel fixture, the posture for hosting pixip as a stable service. Either mode still needs `/reload` for hub code and a restart for entry flags. This is a serving switch, not a build step: no bundler, no artifact, no framework.
+The daemon defaults to dev mode, re-reading client assets per request, which is what makes a CSS or client-JS edit appear on the next page load without a process change. `--serious-mode` serves the startup asset snapshot instead and disables the dev panel fixture, the posture for hosting pixip as a stable service. Either mode still needs `/reload` for hub code and a restart for entry flags. This is a serving switch, not a build step. The current client is plain static ES modules served as-is, with no bundler, artifact or framework in use; a build step is allowed if it emits the served assets and records the dependency and payload cost.
 
 ## The test harness
 
@@ -138,9 +138,11 @@ Static gates are cheap and catch most mistakes before any process starts; the fu
 
 ## Docs as contracts
 
-Four documents carry rules that code and tests are expected to match.
+The contract documents carry rules that code and tests are expected to match.
 
 `ARCHITECTURE.md` owns invariants, the wire protocol, the reload and restart transaction, the memory policy and the measured latency table. If a change moves a number there, it is updated in the same change. It also names the Rust-port boundary, so it is a design contract rather than a tour.
+
+`docs/API.md` is the complete HTTP and WebSocket reference: security boundaries, limits, route tables and frame shapes. `test/route-docs.test.ts` checks that the documented routes match the server's route registrations.
 
 `docs/TUI-parity.md` is the command-by-command coverage map: done, a `NN-ticket` that owns the gap, or TUI-only because there is no RPC surface. "Can I stop using the terminal yet" has one answer.
 
@@ -153,9 +155,9 @@ Four documents carry rules that code and tests are expected to match.
 These are gaps, not features:
 
 - theme tokens are not ported: the TUI uses `okhsl`, which browsers do not support without conversion;
-- input history and `@file` completion are absent from the composer;
+- `@file` completion is absent from the composer; per-session input history is implemented (`↑`/`↓` over the last 50 sent submissions, kept device-local);
 - the transcript is not virtualised, so very long sessions are bounded by the client's rendering strategy rather than a windowing layer;
-- there is no authentication of any kind; binding is loopback by default and a non-loopback bind is an explicit, warned opt-in;
+- there is no user authentication or per-user message attribution. Binding is loopback by default and a non-loopback bind is an explicit, warned opt-in; WebSocket/REST mutations use an Origin allowlist plus a per-page CSRF token, and `--inbox-token`/`PIXIP_INBOX_TOKEN` can guard the inbox API, but neither is user login;
 - a browser check silently skips without `PIXIP_CHROME`, so a green `check` on such a box proves nothing about the DOM.
 
 ## Wireframes
@@ -259,7 +261,7 @@ Pause/resume is advisory steering, not a handshake. `src/reload/pause.ts` persis
 
 `--data-dir` is the isolation contract: it owns the pid/state/log files, `sessions/`, `inbox.json`, archive/trash and uploads, and sets Pi's `--session-dir`. Tests must never point at the real session directory and never attach two processes to one live JSONL.
 
-The client is served as-is: no bundler, no build step, no framework, so `src/client` is the artifact and the browser check imports the real assets. `tools/check-client-imports.mjs` enforces the module graph with the TypeScript compiler API instead of a new dependency, and its cluster map is the only copy. `check-parallel`, `check-workspaces` and `test-run` keep the gate fast without changing what it asserts; `test-run` defines the fast/full split by suite name.
+The current client is served as-is from `src/client`: plain ES modules with no bundler, build step or framework in use, so `src/client` is the artifact and the browser check imports the real assets. A build step is allowed if it emits those assets and records the dependency and payload cost; it is a current implementation choice, not a gate. `tools/check-client-imports.mjs` enforces the module graph with the TypeScript compiler API instead of a new dependency, and its cluster map is the only copy. `check-parallel`, `check-workspaces` and `test-run` keep the gate fast without changing what it asserts; `test-run` defines the fast/full split by suite name.
 
 ### Docs that must not drift
 
@@ -271,4 +273,4 @@ This area owns reload and restart mechanics, watch mode, dev/serious serving, te
 
 ## Sources
 
-`src/reload.ts`, `src/reload/manager.ts`, `src/reload/register.ts`, `src/reload/watch.ts`, `src/reload/pause.ts`, `src/server.ts` (reload transaction and nonce), `src/hub.ts`, `src/hubControl.ts`, `bin/pixip.ts`, `src/client/reload.js`, `src/client/restart.js`, `src/client/watch.js`, `package.json`, `tools/test-run.mjs`, `tools/check-parallel.mjs`, `tools/check-client-imports.mjs`, `tools/check-workspaces.mjs`, `tools/check-timings.mjs`, `tools/browser-check.mjs`, `tools/shot.mjs`, `test/setup.ts`, `test/helpers/harness.ts`, `test/fixtures/fake-pi.mjs`, `ARCHITECTURE.md` (Reload and restart, Measured latency), `README.md` (Running as a daemon, Checking the layout, Not yet), `docs/TUI-parity.md`, `docs/reftags.md`, `ui_work/UI_WIDGET_BREAKDOWN.html`, and the closed `hotreload` and `test-time` tickets.
+`src/reload.ts`, `src/reload/manager.ts`, `src/reload/register.ts`, `src/reload/watch.ts`, `src/reload/pause.ts`, `src/server.ts` (reload transaction and nonce), `src/hub.ts`, `src/hubControl.ts`, `bin/pixip.ts`, `src/client/reload.js`, `src/client/restart.js`, `src/client/watch.js`, `package.json`, `tools/test-run.mjs`, `tools/check-parallel.mjs`, `tools/check-client-imports.mjs`, `tools/check-workspaces.mjs`, `tools/check-timings.mjs`, `tools/browser-check.mjs`, `tools/shot.mjs`, `test/setup.ts`, `test/helpers/harness.ts`, `test/fixtures/fake-pi.mjs`, `ARCHITECTURE.md` (Reload and restart, Measured latency), `README.md` (Running as a daemon, Checking the layout, Not yet), `docs/TUI-parity.md`, `docs/reftags.md`, `docs/API.md`, `ui_work/UI_WIDGET_BREAKDOWN.html`, and the closed `hotreload` and `test-time` tickets.

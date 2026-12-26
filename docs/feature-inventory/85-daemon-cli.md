@@ -44,7 +44,7 @@ A pid whose process is gone is stale, not an error: `start`, `status` and `stop`
 
 ## Starting in the foreground or as a daemon
 
-Bare `pixip` and `pixip run` serve in the foreground. The process stays attached, writes the state file anyway (so `status`, `stop`, `refresh` and `reload` work), and exits on `SIGINT` or `SIGTERM` after closing sockets and children. Client edits are re-read per request, and `SIGHUP` soft-refreshes.
+Bare `pixip` and `pixip run` serve in the foreground. The process stays attached, writes the state file anyway (so `status`, `stop`, `refresh` and `reload` work), and exits on `SIGINT` or `SIGTERM` after closing sockets and children. Client edits are re-read per request. `SIGHUP` is logged and ignored so an external signal cannot reload behind the user's back.
 
 `pixip daemon` is the detached form. It checks for an existing daemon and a free port, creates `<data-dir>/sessions`, spawns `run` with stdio appended to `pixip.log`, detaches, then polls `/health` until the new pid answers. It prints the URL and pid on success, the log tail on failure, and never reports success just because the child spawned.
 
@@ -62,7 +62,7 @@ Bare `pixip` and `pixip run` serve in the foreground. The process stays attached
 
 `pixip refresh` POSTs `/api/refresh` and prints what was reloaded. The daemon re-resolves command policy for every live session in two phases (a malformed config fails before anything swaps), re-reads `sessions.json`, drops the header cache, swaps the asset map, and pushes fresh policy and sessions frames. Live children and WebSockets are untouched, so a turn in progress never notices.
 
-`SIGHUP` does the same, so a service manager can nudge it. `/health` reports `startedAt`, a `reloads` counter and the generation. The endpoint is loopback-only (plus the exact bind address), because the UI has no authentication.
+`SIGHUP` is deliberately ignored: reloads require an explicit request. `/health` reports `startedAt`, a `reloads` counter and the generation. `POST /api/refresh` accepts local peers (loopback or the exact bind address) and also a non-local request carrying the per-page CSRF token; it mutates server state, and the UI still has no user authentication.
 
 ## In-place reload
 
@@ -100,11 +100,11 @@ Pi version compatibility lives in the capability/version layer (`src/backend.ts`
 
 The default bind is `127.0.0.1`. `--host` accepts any address, but anything other than loopback prints a warning: the browser UI has no authentication. That is a constraint of the current surface, not a feature to preserve blindly; binding wider exposes the session API to anyone who can reach the port.
 
-`POST /api/refresh` only accepts local peers (and the exact bind address) because it mutates server state. The inbox API has an optional bearer token, `--inbox-token` or `PIXIP_INBOX_TOKEN`, off by default and passed to Pi children. It does not authenticate the session or WebSocket surface. Startup must not assume a public vhost or an unauthenticated `0.0.0.0` default.
+State-changing REST calls and the WebSocket upgrade require a same-origin `Origin` (when present) plus the per-page CSRF token; native clients without `Origin` are allowed. `POST /api/refresh` accepts local peers (and the exact bind address) or a request carrying that CSRF token because it mutates server state. The inbox API has an optional bearer token, `--inbox-token` or `PIXIP_INBOX_TOKEN`, off by default and passed to Pi children. It does not authenticate the session or WebSocket surface. Startup must not assume a public vhost or an unauthenticated `0.0.0.0` default.
 
 ## The data-dir contract
 
-`--data-dir` (default `./tmp/dev`, env `PIXIP_DATA_DIR`) owns everything persisted: `pixip.pid`, `pixip.state.json`, `pixip.log`; `pixip.reload.json`, `pixip.resume.json` and `pixip.pause.json`; `sessions/` (Pi's `--session-dir`, the only place JSONL lives); `sessions.json` (pixip's index); `inbox.json`, `reports/`, `uploads/`, `pending-ui/`, `exports/`, `archive/` and `trash/`; and `pixip.json`, the per-data-dir command policy.
+`--data-dir` (default `./tmp/dev`, env `PIXIP_DATA_DIR`) owns everything persisted: `pixip.toml` (admin program defaults); `pixip.pid`, `pixip.state.json`, `pixip.log`; `pixip.reload.json`, `pixip.resume.json` and `pixip.pause.json`; `sessions/` (Pi's `--session-dir`, the only place JSONL lives); `sessions.json` (pixip's index); `inbox.json`, `agent-deliveries.json`, `reports/`, `uploads/`, `pending-ui/`, `display-surfaces/`, `queue/`, `interrupted/`, `exports/`, `archive/`, `trash/` and `run/` (the fallback `XDG_RUNTIME_DIR`); and `pixip.json`, the per-data-dir command policy.
 
 Pi is always spawned with `--session-dir <data-dir>/sessions`. Tests never read or write `~/.pi/agent/sessions`, and a scratch directory is a complete sandbox: delete it and no user session is affected. A second instance can run beside the first, and session files are never shared between two live processes.
 
@@ -112,13 +112,15 @@ Command policy is restrict-only: `<data-dir>/pixip.json` plus `<cwd>/.pixip.json
 
 ## Environment and startup configuration
 
-Serve flags that change behaviour are `--host`, `--port`, `--data-dir`, `--pi`, `--idle-ms`, the three `--pending-ui-*` timeouts (`--pending-ui-timeout-ms`, `--pending-ui-open-timeout-ms`, `--pending-ui-more-time-ms`), `--title-model`, `--public-url`, `--serious-mode`, `--watch`, `--inbox-limit`, `--inbox-token`, `--allow-command`, `--deny-command` and `--no-bash`. The pending-UI timeouts are 5 hours with no browser, 10 hours with one, and 2 minutes for a `more time?` card; `0` disables each. `--title-model`/`PIXIP_TITLE_MODEL` selects the model for automatic names. `--public-url` (or `public_url` in `<data-dir>/pixip.toml`) sets the browser-facing origin agents should mention and link to; without it the hub remembers the last browser-observed origin from `Host` plus `X-Forwarded-Proto`/`X-Forwarded-Host` (untrusted, memory only, never used for auth/CSRF), falling back to the bind URL.
+Serve flags that change behaviour are `--host`, `--port`, `--data-dir`, `--pi`, `--idle-ms`, the four `--pending-ui-*` options (`--pending-ui-timeout-ms`, `--pending-ui-open-timeout-ms`, `--pending-ui-more-time-ms`, `--pending-ui-reask-reply-ms`), `--title-model`, `--public-url`, `--serious-mode`, `--watch`, `--inbox-limit`, `--inbox-token`, `--allow-command`, `--deny-command` and `--no-bash`. The pending-UI timeouts are 5 hours with no browser, 10 hours with one, 2 minutes for a `more time?` card and 1 minute for the timeout re-ask YES/NO reply; `0` disables the timers. `--title-model`/`PIXIP_TITLE_MODEL` selects the model for automatic names. `--public-url` (or `public_url` in `<data-dir>/pixip.toml`) sets the browser-facing origin agents should mention and link to; without it the hub remembers the last browser-observed origin from `Host` plus `X-Forwarded-Proto`/`X-Forwarded-Host` (untrusted, memory only, never used for auth/CSRF), falling back to the bind URL.
 
-Startup environment: `PIXIP_DATA_DIR`, `PIXIP_PI`, `PIXIP_TITLE_MODEL` and `PIXIP_INBOX_TOKEN`. Every Pi child receives `PIXIP_SESSION_ID`, `PIXIP_SESSION_TOKEN`, `PIXIP_INSIDE=1`, `PIXIP_DAEMON_URL`, `PIXIP_PUBLIC_URL`, `PIBOLT_NO_AUTO_UPDATE=1` and, when set, `PIXIP_INBOX_TOKEN`. Child spawning strips `PI_SESSION_ID`/`PI_SESSION_FILE` (they describe whichever Pi session started the daemon) and repairs `XDG_RUNTIME_DIR` to a user-owned directory (falling back to `~/.run`) without mutating the daemon's environment. Provider auth, Pi config, `PATH` and proxy variables pass through.
+`<data-dir>/pixip.toml` holds admin program defaults and is read once at startup for `run`/`daemon`/`restart`: `host`, `port`, `idle_ms`, `title_model`, `public_url`, the optional `[pi]` pin (`bin`, `version`, `pi_version`, `sha256`), and the `[pending_ui]` table (`timeout_ms`, `open_timeout_ms`, `more_time_ms`, `reask_reply_ms`). CLI flags override file values, as does `PIXIP_TITLE_MODEL`/`PIXIP_PI`; a file-derived value is not frozen into daemon state, so a restart re-reads edits. A missing file is seeded with a commented example; a malformed file or unknown key refuses startup naming the path. `pixip.json` is separate: the per-data-dir command policy, not admin defaults.
+
+Startup environment: `PIXIP_DATA_DIR`, `PIXIP_PI`, `PIXIP_TITLE_MODEL` and `PIXIP_INBOX_TOKEN`. Every Pi child receives `PIXIP_SESSION_ID`, `PIXIP_SESSION_TOKEN`, `PIXIP_INSIDE=1`, `PIXIP_DAEMON_URL`, `PIXIP_PUBLIC_URL`, `PIBOLT_NO_AUTO_UPDATE=1` and, when set, `PIXIP_INBOX_TOKEN`. Child spawning strips `PI_SESSION_ID`/`PI_SESSION_FILE` (they describe whichever Pi session started the daemon) and repairs `XDG_RUNTIME_DIR` without mutating the daemon's environment: an owned `XDG_RUNTIME_DIR` is kept, otherwise `<data-dir>/run` is created with mode 0700 (a temp-dir fallback exists only for a caller with no data dir). It never writes to `$HOME`. Provider auth, Pi config, `PATH` and proxy variables pass through.
 
 ## Other CLI verbs
 
-`pixip worktree list|remove|prune` inspects and removes worktrees, using the daemon when one owns the data directory and reading offline otherwise. `pixip ref <tag>` resolves a copied `[pixip-ref=…]` tag without a daemon. `pixip inbox send|list|read|archive|delete` talks to `PIXIP_DAEMON_URL` when set, otherwise to the daemon for `--data-dir`. `pixip protect [<session-id>] [--off] [--json]` excludes a session from bulk archive and defaults to the caller's `PIXIP_SESSION_ID`. See [worktrees](70-worktrees.md), [refs](75-refs.md), [inbox and reports](60-inbox-reports.md) and [session control](80-session-control.md).
+`pixip worktree list|remove|merge|prune` inspects, merges and removes worktrees, using the daemon when one owns the data directory and reading offline otherwise. `pixip ref <tag>` resolves a copied `[pixip-ref=…]` tag without a daemon. `pixip inbox send|list|read|archive|delete` and `pixip agents list|send` talk to `PIXIP_DAEMON_URL` when set, otherwise to the daemon for `--data-dir`. `pixip protect [<session-id>] [--off] [--json]` excludes a session from bulk archive and defaults to the caller's `PIXIP_SESSION_ID`. See [worktrees](70-worktrees.md), [refs](75-refs.md), [inbox and reports](60-inbox-reports.md), [agent comms](97-agent-comms.md) and [session control](80-session-control.md).
 
 ## Wireframes
 
@@ -134,7 +136,7 @@ Startup environment: `PIXIP_DATA_DIR`, `PIXIP_PI`, `PIXIP_TITLE_MODEL` and `PIXI
   <text x="18" y="84" font-family="ui-monospace, monospace" font-size="9" fill="#6f6889">pid 4211, data dir ./tmp/dev, log .../pixip.log</text>
   <text x="18" y="100" font-family="ui-monospace, monospace" font-size="9" fill="#6f6889">dev mode: client assets re-read per request</text>
   <text x="18" y="124" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">state file written now, so status/stop work</text>
-  <text x="18" y="138" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">SIGHUP soft refresh · Ctrl-C shutdown ·</text>
+  <text x="18" y="138" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">SIGHUP ignored · Ctrl-C shutdown ·</text>
   <text x="18" y="152" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">second start refuses while this owns the dir</text>
   <line x1="18" y1="170" x2="336" y2="170" stroke="#322b45"/>
   <text x="18" y="192" font-family="ui-monospace, monospace" font-size="10" fill="#6f6889">DETACHED</text>
@@ -233,8 +235,8 @@ Startup environment: `PIXIP_DATA_DIR`, `PIXIP_PI`, `PIXIP_TITLE_MODEL` and `PIXI
   <text x="380" y="282" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">inbox token optional, off by default</text>
   <line x1="380" y1="298" x2="702" y2="298" stroke="#322b45"/>
   <text x="380" y="318" font-family="ui-monospace, monospace" font-size="9" fill="#e7e3f2">--data-dir is the isolation boundary</text>
-  <text x="380" y="334" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">pid · state · log · sessions · sessions.json</text>
-  <text x="380" y="348" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">inbox · reports · uploads · pending-ui · archive</text>
+  <text x="380" y="334" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">pixip.toml · pid · state · log · sessions · sessions.json</text>
+  <text x="380" y="348" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">inbox · reports · uploads · pending-ui · display-surfaces · archive</text>
   <text x="380" y="362" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">Pi gets --session-dir &lt;data-dir&gt;/sessions</text>
 </svg>
 ```
@@ -243,7 +245,7 @@ Startup environment: `PIXIP_DATA_DIR`, `PIXIP_PI`, `PIXIP_TITLE_MODEL` and `PIXI
 
 ### Supervision files and signals
 
-`src/daemon.ts` owns pid/state/log paths, detached start, health polling, soft refresh, the busy/restart decision and the resume set. State is atomic (temp plus rename) and records the actual port, serve args and extra environment. `runningDaemon` removes a dead pid or a pid without state; `stopDaemon` signals, polls `pidAlive`, escalates to `SIGKILL` and clears state. `SIGINT`/`SIGTERM` close watch, server and hub; `SIGHUP` soft-refreshes; `SIGUSR1` reloads; `SIGUSR2` announces the restart and shuts down for the helper.
+`src/daemon.ts` owns pid/state/log paths, detached start, health polling, soft refresh, the busy/restart decision and the resume set. State is atomic (temp plus rename) and records the actual port, serve args and extra environment. `runningDaemon` removes a dead pid or a pid without state; `stopDaemon` signals, polls `pidAlive`, escalates to `SIGKILL` and clears state. `SIGINT`/`SIGTERM` close watch, server and hub; `SIGHUP` is logged and ignored; `SIGUSR1` reloads; `SIGUSR2` announces the restart and shuts down for the helper.
 
 ### The restart transaction
 
@@ -255,11 +257,11 @@ Startup environment: `PIXIP_DATA_DIR`, `PIXIP_PI`, `PIXIP_TITLE_MODEL` and `PIXI
 
 ### Backend and env seam
 
-`src/backend.ts` is the single spawn seam: `piRpcBackend.create` returns the RPC child for the configured Pi/Pi-Bolt executable. Startup validates that executable or the `[pi]` pin and fails rather than falling back. `src/spawnEnv.ts` drops `PI_SESSION_ID`/`PI_SESSION_FILE`, repairs `XDG_RUNTIME_DIR` without touching `process.env`, and lets explicit per-child values win. The hub adds `PIXIP_SESSION_ID`, `PIXIP_INSIDE`, `PIXIP_DAEMON_URL` and `PIXIP_PUBLIC_URL`.
+`src/backend.ts` is the single spawn seam: `piRpcBackend.create` returns the RPC child for the configured Pi/Pi-Bolt executable. Startup validates that executable or the `[pi]` pin and fails rather than falling back. `src/spawnEnv.ts` drops `PI_SESSION_ID`/`PI_SESSION_FILE`, repairs `XDG_RUNTIME_DIR` to an owned `XDG_RUNTIME_DIR` or `<data-dir>/run` (temp only without a data dir) without touching `process.env`, and lets explicit per-child values win. The hub adds `PIXIP_SESSION_ID`, `PIXIP_INSIDE`, `PIXIP_DAEMON_URL` and `PIXIP_PUBLIC_URL`.
 
 ### Data-dir, port and auth boundary
 
-`--data-dir` is passed as `--session-dir <data-dir>/sessions` to Pi, and every persistent file joins the same root. The daemon binds `--host`/`--port`, defaults to `127.0.0.1:8137`, warns on non-loopback, and exposes `/health` and the session API without authentication; `POST /api/refresh` rejects non-local peers. The contract is supervision, one owner per data dir, JSONL truth and the loopback default.
+`--data-dir` is passed as `--session-dir <data-dir>/sessions` to Pi, and every persistent file joins the same root. The daemon binds `--host`/`--port`, defaults to `127.0.0.1:8137`, warns on non-loopback, and exposes `/health` and the session API without user authentication; REST mutations and the WebSocket upgrade require the same-origin/CSRF guard, and `POST /api/refresh` rejects non-local peers unless they carry the CSRF token. The contract is supervision, one owner per data dir, JSONL truth and the loopback default.
 
 ## Boundaries
 
@@ -267,4 +269,4 @@ Dashboard discovery, grouping, stop/wake, archive and trash belong to [dashboard
 
 ## Sources
 
-`bin/pixip.ts`, `src/daemon.ts`, `src/reload/manager.ts`, `src/reload/pause.ts`, `src/reload/register.ts`, `src/reload/watch.ts`, `src/spawnEnv.ts`, `src/backend.ts`, `src/modelsCompat.ts`, `src/hubLive.ts` (idle/stop/reattach), `src/hubControl.ts` (reload gate, restart blockers, stopped-session window), `src/server.ts` (`/health`, `/api/refresh`), `src/dirs.ts`, `test/daemon.test.ts`, `test/reload.test.ts`, `README.md` (running as a daemon, backends), and `ARCHITECTURE.md` (reload and restart, backend and port boundary, isolation, environment seam).
+`bin/pixip.ts`, `src/daemon.ts`, `src/optionsFile.ts`, `src/publicUrl.ts`, `src/reload/manager.ts`, `src/reload/pause.ts`, `src/reload/register.ts`, `src/reload/watch.ts`, `src/spawnEnv.ts`, `src/backend.ts`, `src/modelsCompat.ts`, `src/hubLive.ts` (idle/stop/reattach), `src/hubControl.ts` (reload gate, restart blockers, stopped-session window), `src/server.ts` (`/health`, `/api/refresh`, CSRF/origin guard), `src/dirs.ts`, `test/daemon.test.ts`, `test/reload.test.ts`, `test/options-file.test.ts`, `README.md` (running as a daemon, options file, backends), and `ARCHITECTURE.md` (reload and restart, backend and port boundary, isolation, environment seam).

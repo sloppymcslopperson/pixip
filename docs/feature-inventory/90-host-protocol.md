@@ -54,7 +54,7 @@ The hub never builds a conversation model. It reads a bounded tail of the JSONL 
 
 ### The system Pi child
 
-Every child is a user-provided system Pi or Pi-Bolt executable spawned as `pi --mode rpc` (or the configured distribution's equivalent). There is no embedded Pi SDK and no `pixip-pi-host` package. Configure the executable with `--pi`, `PIXIP_PI`, or a `[pi].bin` pin in `<data-dir>/pixip.toml`; with none configured, startup fails with an install/configuration hint instead of silently resolving a global `pi` from `PATH`.
+Every child is a user-provided system Pi or Pi-Bolt executable spawned as `pi --mode rpc` (or the configured distribution's equivalent). There is no embedded Pi SDK or custom host package. Configure the executable with `--pi`, `PIXIP_PI`, or a `[pi].bin` pin in `<data-dir>/pixip.toml`; with none configured, startup fails with an install/configuration hint instead of silently resolving a global `pi` from `PATH`.
 
 Spawn arguments are the Pi CLI flags pixip uses: `--mode rpc`, `--session-dir <p>`, `--session <p>`, and `--name <p>`. `process.cwd()` is the session cwd. One-shot `--print` mode supplies automatic session titles, and `--version` supplies the cached version probe used by diagnostics and the version-aware `models.json` guard.
 
@@ -81,10 +81,12 @@ Hub → client:
 | frame           | fields                                                                                                             | purpose                                             | kind                |
 | --------------- | ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------- | ------------------- |
 | `hello`         | `v`, `sessions`, `defaultCwd`, `home`                                                                              | first frame on a session-less socket                | stream start        |
-| `sessions`      | `sessions`                                                                                                         | dashboard list refresh                              | stream              |
+| `sessions`      | `v`, `sessions`                                                                                                    | dashboard list refresh                              | stream              |
 | `snapshot`      | `session`, `entries`, `leafId`, `more`, `resume?`, `replace?`                                                      | place or append the transcript window               | stream / answer     |
 | `entry`         | `id`, `entry` or `error`                                                                                           | one lazily expanded full entry                      | answer              |
 | `history`       | `entries`, `more`                                                                                                  | older window answering `earlier`                    | answer              |
+| `search`        | `requestId`, search payload                                                                                        | full-history search snippets                        | answer              |
+| `search_entry`  | `requestId`, `id`, `entry`, `error?`                                                                               | one search-hit preview                              | answer              |
 | `status`        | `session`                                                                                                          | state, name or model changed                        | stream              |
 | `event`         | `ev`                                                                                                               | **verbatim** Pi record                              | stream              |
 | `opened`        | `session`, `rekey?`                                                                                                | reply to `create`; re-key notice                    | answer / stream     |
@@ -92,6 +94,8 @@ Hub → client:
 | `policy`        | `policy` (`allow`, `deny`, `bash`)                                                                                 | effective command policy for this session           | stream on attach    |
 | `commands`      | `commands` (`name`, `description?`, `source`)                                                                      | live `/` menu entries                               | stream on attach    |
 | `queue`         | `steering`, `followUp`                                                                                             | texts removed by `clear_queue`                      | answer              |
+| `queue_state`   | `steering`, `followUp`                                                                                             | hub-owned queue cache replayed on attach/resume     | stream on attach    |
+| `pending_input` | `op`, `id?`, `session`, `text?`, `kind?`, `at?`, `inputs?`                                                         | accepted prompt/steer echo; reset on reconnect     | stream              |
 | `tree`          | `tree`, `leafId`                                                                                                   | read-only session tree                              | answer              |
 | `fork`          | `text`, `cancelled`                                                                                                | fork result; the new session arrives as `opened`    | answer              |
 | `clone`         | `cancelled`                                                                                                        | clone result; same re-key path                      | answer              |
@@ -106,6 +110,12 @@ Hub → client:
 | `ui_need_time`  | `id`, `method`, `title`, `timeoutMs`                                                                               | ask whether to keep a dialog alive                  | stream              |
 | `panel_draft`   | `id`, `draft`                                                                                                      | restore a shelved panel draft                       | stream on attach    |
 | `ui_timeout`    | `id`                                                                                                               | drop the surface without answering it               | stream              |
+| `ui_withdraw`   | `id`                                                                                                               | drop a withdrawn/direct request silently            | stream              |
+| `display_reset` | `surfaces`, `activeId`                                                                                             | authoritative display-surface cache replay          | stream on attach    |
+| `display_show`  | `surface`, `activeId`                                                                                              | one display surface shown or updated                | stream              |
+| `display_delete`| `surfaceId`, `activeId`                                                                                            | one display surface deleted                         | stream              |
+| `display_active`| `surfaceId`                                                                                                        | active display surface switched                     | stream              |
+| `display_state` | `surfaceId`, `state`                                                                                               | synced data-model state for one display surface     | stream              |
 | `reasks`        | `requests`                                                                                                         | timed-out dialogs offered as re-ask cards           | stream on attach    |
 | `notice`        | `text`, reload/restart/pause/watch fields                                                                          | ephemeral local notice, never a Pi record           | stream              |
 | `restarting`    | —                                                                                                                  | old daemon is being replaced                        | stream              |
@@ -115,21 +125,25 @@ Client → hub:
 
 | frame                                    | fields                                | maps to                                                   |
 | ---------------------------------------- | ------------------------------------- | --------------------------------------------------------- |
-| `create`                                 | `cwd`, `name?`, `worktree?`           | spawn a new session                                       |
-| `stop`                                   | —                                     | detach the child, keep the JSONL                          |
-| `reload`                                 | `nonce`, `pause?`                     | daemon-wide asset/policy/code reload                      |
-| `restart`                                | `nonce`, `force?`, `pause?`           | replace the daemon process                                |
+| `create`                                 | `cwd?`, `name?`, `worktree?`          | spawn a new session; answer `opened`                      |
+| `stop`                                   | —                                     | detach the child, keep the JSONL; answer `status`         |
+| `reload`                                 | `nonce`, `pause?`                     | daemon-wide asset/policy/code reload; requires nonce      |
+| `restart`                                | `nonce`, `force?`, `pause?`, `now?`   | replace the daemon; requires nonce                        |
 | `watch_cancel`                           | —                                     | drop a deferred `--watch` reload                          |
-| `pause_cancel`                           | `resume?`                             | cancel or resume a timed-out pause plan                   |
-| `prompt`                                 | `text`, `streamingBehavior?`          | Pi `prompt`                                               |
-| `steer`                                  | `text`, images                        | `prompt` with `streamingBehavior: "steer"`                |
+| `pause_cancel`                           | `nonce`, `mode?: "resume"|"keep"`     | cancel or resume a timed-out pause plan                   |
+| `prompt`                                 | `text`, `streamingBehavior?`, `requestId?`, `images?` | Pi `prompt`; idle or explicit steer/followUp |
+| `steer`                                  | `text`, `requestId?`, `images?`       | `prompt` with `streamingBehavior: "steer"`                |
 | `clear_queue`                            | —                                     | Pi `clear_queue`, answered with `queue`                   |
-| `bash`                                   | `id`, `command`, `excludeFromContext` | Pi `bash`; id is repeated on streamed updates             |
+| `bash`                                   | `id`, `command`, `excludeFromContext?` | Pi `bash`; id is repeated on streamed updates            |
 | `abort`                                  | —                                     | Pi `abort`                                                |
+| `abort_bash`                             | —                                     | abort a running bash command                              |
+| `continue`                               | —                                     | user-gated continuation of an interrupted turn            |
 | `entry`                                  | `id`                                  | read one full entry from the JSONL                        |
 | `earlier`                                | `before`                              | read the preceding window from the JSONL                  |
+| `search`                                 | `requestId`, `options`                | full-history search; answer `search`                      |
+| `search_entry`                           | `requestId`, `id`                     | one search-hit entry; answer `search_entry`               |
 | `models` / `thinking`                    | —                                     | Pi `get_available_models` / levels                        |
-| `set_model` / `set_thinking`             | `provider`, `id` / `level`            | set directly                                              |
+| `set_model` / `set_thinking`             | `provider`, `modelId` / `level`       | set directly                                              |
 | `set_model_query` / `set_thinking_query` | `query`                               | resolve exact, then unique suffix/prefix, then set        |
 | `compact`                                | `instructions?`                       | Pi `compact`                                              |
 | `set_session_name`                       | `name`                                | Pi `set_session_name`                                     |
@@ -141,13 +155,17 @@ Client → hub:
 | `import`                                 | `path`                                | copy JSONL into the session dir, `switch_session`, re-key |
 | `export`                                 | —                                     | `export_html`, answer with download URLs                  |
 | `resnapshot`                             | —                                     | full snapshot with `replace: true`                        |
-| `ui`                                     | `id`, `value`/`confirmed`/`cancelled` | `extension_ui_response`                                   |
-| `ui_more_time`                           | `id`, `more`, `draft`                 | extend or shelve a pending dialog                         |
-| `reask`                                  | `id`, `action`                        | ask the agent to re-issue a timed-out dialog              |
+| `display_action`                         | `surfaceId`, `value`                  | forward a display-surface action to the session          |
+| `display_select`                         | `surfaceId`                           | switch active cached display surface                      |
+| `display_draft`                          | `surfaceId`, `draft`                  | persist in-progress display-surface draft                 |
+| `ui`                                     | `id`, `value`/`confirmed`/`cancelled` | `extension_ui_response` or held direct-panel response     |
+| `ui_draft`                               | `id`, `draft`                         | keep a panel draft without answering it                   |
+| `ui_more_time`                           | `id`, `more`, `draft?`                | extend or shelve a pending dialog                         |
+| `reask`                                  | `id`, `action` (`ask` default)        | ask the agent to re-issue a timed-out dialog              |
 | `park`                                   | —                                     | keep the socket, drop the session subscription            |
 | `resume`                                 | `since?`                              | re-subscribe and resume from the cursor                   |
 
-Streaming frames are `event`, `status`, `sessions`, `footer`, `inbox`, `notice`, `restarting`, `policy`, `commands`, `live_thinking` and the pending-UI notices. Everything else is a direct answer to one client frame. `snapshot` is both: it is the attach response and the place where a streaming window is established.
+Streaming frames are `event`, `status`, `sessions`, `footer`, `inbox`, `queue_state`, `pending_input`, `notice`, `restarting`, `policy`, `commands`, `live_thinking`, the display-surface frames and the pending-UI notices. Everything else is a direct answer to one client frame unless noted. `snapshot` is both: it is the attach response and the place where a streaming window is established.
 
 ### REST's narrow role
 
@@ -160,11 +178,14 @@ inventory.
 | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
 | `GET /health`                                                                                                           | pid, startedAt, reloads, generation                       |
 | `POST /api/refresh`                                                                                                     | soft refresh of assets/policy/index                       |
-| `GET /api/info`                                                                                                         | daemon and home/cwd defaults                              |
+| `POST /api/extension/ui`                                                                                                | direct extension panel/display channel                    |
+| `GET /api/info`                                                                                                         | daemon and home/cwd defaults, publicUrl                   |
 | `GET /api/sessions`                                                                                                     | session list                                              |
 | `POST /api/sessions`                                                                                                    | create a session                                          |
 | `GET /api/dirs?path=`, `POST /api/dirs`                                                                                 | directory browse and create                               |
 | `GET /api/worktrees?cwd=`, `DELETE /api/worktrees`                                                                      | worktree discovery and removal                            |
+| `POST /api/worktrees/merge`                                                                                             | safe merge of a worktree branch into the main checkout    |
+| `GET /api/agents`, `POST /api/agents/:target/messages`                                                                  | agent discovery and messaging                             |
 | `POST /api/sessions/:id/stop`                                                                                           | detach                                                    |
 | `POST /api/sessions/:id/archive`, `POST /api/sessions/archive-inactive`                                                 | archive one or many; optional `olderThanMs` age filter    |
 | `POST /api/sessions/:id/protect`                                                                                        | exclude from bulk archive                                 |
@@ -179,7 +200,7 @@ inventory.
 | `GET /reports/<name>/`, `/reports/<name>/<asset>`                                                                       | sandboxed HTML reports                                    |
 | `GET /api/dev/panel-fixture`                                                                                            | dev-only A2UI fixture                                     |
 
-The UI itself is served as static assets; there is no bundler and no build step. Uploads are the one place binary data enters over HTTP rather than the websocket.
+The UI itself is served as static assets. The current client is plain ES modules with no bundler or build step in use; a build step is allowed if it emits the served assets. Uploads are the one place binary data enters over HTTP rather than the websocket.
 
 `POST /api/sessions/archive-inactive` takes an optional JSON body `{ ids?: string[], olderThanMs?: number }`. `olderThanMs` is a non-negative finite millisecond age compared inclusively against each stopped session's `lastActivity` (missing or invalid activity counts as stale). Omit the body or `olderThanMs` to keep the original all-inactive behavior; malformed JSON, non-string `ids`, or an invalid `olderThanMs` returns 400 without archiving.
 
@@ -203,11 +224,11 @@ Older history never comes from Pi. `earlier` reads the preceding 200-entry windo
 
 ### Extension panels and replay
 
-A blocking extension request reaches the pending-UI path either as a normal Pi `extension_ui_request` record (dialogs, or a legacy host panel) or as a synthetic `panel` frame created by `POST /api/extension/ui` for a direct extension panel. The hub forwards it as an `event`, caches it on the live session, and starts a lifetime timer: 5 hours with no browser attached and 10 hours while one is attached (`--pending-ui-timeout-ms`, `--pending-ui-open-timeout-ms`, `0` disables). On attach, every unanswered request replays before the snapshot's history is usable, so a question survives a page reload.
+A blocking extension request reaches the pending-UI path either as a normal Pi `extension_ui_request` record (dialogs) or as a synthetic `panel` frame created by `POST /api/extension/ui` for a direct extension panel. The hub forwards it as an `event`, caches it on the live session, and starts a lifetime timer: 5 hours with no browser attached and 10 hours while one is attached (`--pending-ui-timeout-ms`, `--pending-ui-open-timeout-ms`, `0` disables). On attach, every unanswered request replays before the snapshot's history is usable, so a question survives a page reload.
 
 The client renders it in the inline surface between transcript and composer, not as a modal. History stays scrollable, the composer is hidden, and a second blocking request queues behind a Replace banner. `ui` sends the answer back as `extension_ui_response` for Pi-origin requests, or resolves the held HTTP response for direct panels. A2UI panels are just a `panel` method with `mode: "a2ui"` and an opaque payload; the hub does not parse A2UI or any panel schema.
 
-On timeout the hub sends a cancellation and asks the agent whether the request should be offered again, waiting 60 s for YES/NO (default yes). It records the raw request under `<data-dir>/pending-ui/<logical-id>.json`. Reopening shows a read-only re-ask card; `reask` asks the agent to issue the same call again. A live request or a recorded re-ask sets `awaitingUser`, which drives the header and dashboard dot.
+On timeout the hub sends a cancellation and asks the agent whether the request should be offered again, waiting 60 s by default for YES/NO (`--pending-ui-reask-reply-ms`/`pending_ui.reask_reply_ms`, default yes). It records the raw request under `<data-dir>/pending-ui/<logical-id>.json`. Reopening shows a read-only re-ask card; `reask` asks the agent to issue the same call again. A live request or a recorded re-ask sets `awaitingUser`, which drives the header and dashboard dot.
 
 ### Re-key and replacement windows
 
@@ -410,7 +431,7 @@ Budget constraints the new design must meet or consciously change: prompt → `a
 
 ## Sources
 
-`src/rpc.ts`, `src/wire.ts`, `src/server.ts`, `src/hub.ts`, `src/hubLive.ts`, `src/hubControl.ts`, `src/hubSession.ts`, `src/backend.ts`, `src/modelsCompat.ts`, `src/pendingReask.ts`, `src/liveThinking.ts`, `ARCHITECTURE.md` (invariants, system Pi backend boundary, wire protocol, Rust port map, measured latency).
+`src/rpc.ts`, `src/wire.ts`, `src/server.ts`, `src/hub.ts`, `src/hubLive.ts`, `src/hubControl.ts`, `src/hubSession.ts`, `src/backend.ts`, `src/modelsCompat.ts`, `src/pendingReask.ts`, `src/liveThinking.ts`, `src/displaySurfaces.ts`, `docs/API.md`, `ARCHITECTURE.md` (invariants, system Pi backend boundary, wire protocol, Rust port map, measured latency).
 
 ## Boundaries and open items
 
