@@ -346,19 +346,19 @@ children; it is off by default. Every child gets `PIXIP_DAEMON_URL` regardless.
 
 An agent can attach an HTML report to a message. Reports are agent-only (there is
 no CLI command) and live in hub-owned directories under `<data-dir>/reports/`.
-The `inbox_report` tool is the only editing surface:
+The `inbox` tool's `report` action is the only editing surface:
 
 ```text
-inbox_report({action:"new", name:"migration"})
-inbox_report({action:"add_asset", name:"migration", path:"/tmp/chart.png"})
-inbox_report({action:"write", name:"migration", html:"<!doctype html>…"})
-inbox_send({subject:"Migration report", body:"The staging run is green.", purpose:"deliverable", reportName:"migration"})
+inbox({action:"report", reportAction:"new", name:"migration"})
+inbox({action:"report", reportAction:"add_asset", name:"migration", path:"/tmp/chart.png"})
+inbox({action:"report", reportAction:"write", name:"migration", html:"<!doctype html>…"})
+inbox({action:"send", subject:"Migration report", body:"The staging run is green.", purpose:"deliverable", reportName:"migration"})
 ```
 
-`write` validates the whole document and requires `existingHtml` (the exact
-current HTML from `action:"show"`) when overwriting. `add_asset` copies a local
-PNG/JPEG/GIF/WebP/SVG/CSS/font into the top level of the report and returns the
-filename to reference. Local images are capped at 1 MiB each, `index.html` at
+`reportAction:"write"` validates the whole document and requires `existingHtml`
+(the exact current HTML from `reportAction:"show"`) when overwriting.
+`reportAction:"add_asset"` copies a local PNG/JPEG/GIF/WebP/SVG/CSS/font into
+the top level of the report and returns the filename to reference. Local images are capped at 1 MiB each, `index.html` at
 1 MiB and the whole report at 10 MiB. No JavaScript, iframes, objects/embeds,
 event handlers, external resource loads or form submission; form markup is
 allowed for style demos, and external `<a href>` navigation is allowed. Use
@@ -371,13 +371,17 @@ attached to more than one message; deleting or evicting the last message that
 references it removes the directory. Unattached drafts older than 24 hours are
 swept.
 
-`extensions/pixip-inbox` is the opt-in agent face: `inbox_send({subject, body,
-purpose, reportName?})` and `inbox_report({action, …})` post to the same
-endpoint, send `PIXIP_INBOX_TOKEN` only when it is set, and return a tool error
-(daemon down, wrong token, validation failure) instead of crashing. Calling
-`inbox_report` with no arguments prints its help text. On load the extension
-announces itself (best-effort, failures ignored), which is what makes the empty
-inbox bar appear.
+`extensions/pixip-inbox` is the opt-in agent face: one `inbox` tool with
+`send`, `report`, `list` and `read` actions posts to the same endpoints, sends
+`PIXIP_INBOX_TOKEN` only when it is set, and returns a tool error (daemon down,
+wrong token, validation failure) instead of crashing. `list` returns summaries
+without marking anything read, and `read` takes a `[pixip-ref=inbox/<id>]` tag
+or bare id (unique prefix allowed), returning metadata and the body capped at
+4 KB; it is non-mutating unless `markRead: true`. Outside a running daemon,
+`pixip ref` remains the offline resolver against `--data-dir`. Calling `inbox`
+with no action, or with `action:"report"` and no `reportAction`, prints help
+text. On load the extension announces itself (best-effort, failures ignored),
+which is what makes the empty inbox bar appear.
 
 ```bash
 pi install /path/to/pixip/extensions/pixip-inbox
@@ -445,7 +449,9 @@ History output names the session, role, entry, time, cwd and branch, then the
 entry text capped at 4 KB (with an explicit truncation note). Inbox output names
 the subject, purpose, sender and creation time, then the body. `--json` emits
 the same data as a stable object for extensions. Unknown, archived-away and
-deleted refs exit `2`; a malformed tag or wrong flag exits `1`.
+deleted refs exit `2`; a malformed tag or wrong flag exits `1`. Inside a pixip
+session the `pixip-inbox` extension's `inbox({action:"read", ref})` action
+resolves inbox refs through the daemon with the same outcomes.
 
 ## Worktrees
 

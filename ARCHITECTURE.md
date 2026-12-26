@@ -1248,8 +1248,9 @@ original. That route streams one regular image file (magic-byte checked,
 An inbox message may carry `reportName`, a hub-owned directory at
 `<data-dir>/reports/<name>/` with `index.html` plus top-level assets. The agent
 never edits those files directly: `extensions/pixip-inbox` exposes one
-`inbox_report` tool with `new`, `write`, `add_asset`, `remove_asset` and `show`
-actions. Each write is validated before the previous state is replaced, so the
+`inbox` tool whose `report` action takes `reportAction` values `new`, `write`,
+`add_asset`, `remove_asset` and `show` (and whose other actions send, list and
+read messages). Each write is validated before the previous state is replaced, so the
 serving path does no parsing. `write` requires the exact previous HTML in
 `existingHtml` when overwriting, which makes edits optimistic-concurrency-safe;
 `add_asset` copies and validates one local file and returns its top-level

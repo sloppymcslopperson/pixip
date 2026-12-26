@@ -82,16 +82,18 @@ export async function inboxAnnounce(this: any): Promise<boolean> {
 }
 
 export async function inboxList(this: any, filter: InboxFilter = {}): Promise<InboxList> {
-	const [messages, all, map] = await Promise.all([
+	const [messages, all, map, deleted] = await Promise.all([
 		this.inboxStore.snapshot(filter),
 		this.inboxStore.all(),
 		statusMap.call(this),
+		filter.all ? this.inboxStore.tombstones() : Promise.resolve(undefined),
 	]);
 	return {
 		messages: messages.map((message: InboxMessage) => view(message, map)),
 		unread: all.filter((message: InboxMessage) => message.readAt === null && message.archivedAt === null).length,
 		total: all.length,
 		limit: this.inboxStore.limit,
+		...(deleted ? { deleted: deleted.map((item: { id: string; deletedAt: string }) => ({ ...item })) } : {}),
 	};
 }
 

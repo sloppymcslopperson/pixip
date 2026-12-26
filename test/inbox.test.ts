@@ -286,8 +286,18 @@ describe("inbox routes", () => {
 
 			const deleted = await fetch(new URL(`api/inbox/${created.message.id}`, server.url), { method: "DELETE" });
 			assert.equal(deleted.status, 200);
-			const empty = (await (await fetch(new URL("api/inbox", server.url))).json()) as { total: number };
+			const empty = (await (await fetch(new URL("api/inbox", server.url))).json()) as {
+				total: number;
+				deleted?: unknown[];
+			};
 			assert.equal(empty.total, 0);
+			assert.equal(empty.deleted, undefined);
+			const withDeleted = (await (await fetch(new URL("api/inbox?all=1&filter=all", server.url))).json()) as {
+				messages: unknown[];
+				deleted?: Array<{ id: string }>;
+			};
+			assert.equal(withDeleted.messages.length, 0);
+			assert.equal(withDeleted.deleted?.[0]?.id, created.message.id);
 		} finally {
 			await server.close();
 			await hub.shutdown();

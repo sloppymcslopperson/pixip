@@ -30,11 +30,11 @@ The inbox is where an agent leaves something for the user without keeping a sess
 
 ## How a message reaches the inbox
 
-An agent posts with `inbox_send`; a shell can post with `pixip inbox send`. Both go to the hub, which owns the inbox file and attributes the message to the calling session (`PIXIP_SESSION_ID`) or labels it `local shell`. The message then belongs to the data directory, not to that session: closing or deleting the sender leaves it readable.
+An agent posts with `inbox({action:"send", …})`; a shell can post with `pixip inbox send`. Both go to the hub, which owns the inbox file and attributes the message to the calling session (`PIXIP_SESSION_ID`) or labels it `local shell`. The message then belongs to the data directory, not to that session: closing or deleting the sender leaves it readable.
 
 Every message has a subject, a body, a creation time, a sender snapshot (name, cwd, branch, Pi id) and one of four purposes: `attention-needed`, `deliverable`, `extra-info`, `no-rush`. Subjects cap at 200 characters and bodies at 8 KB. Messages do not expire; the store holds at most 200, evicting archived first, then read, then the oldest unread.
 
-Sender *status* is not stored. It is resolved from the dashboard's live sessions and archive on each read, so a message says `running`, `idle`, `stopped`, `archived` or `deleted`. The posting tool and its error strings are the bundled extension's surface, not this one.
+Sender _status_ is not stored. It is resolved from the dashboard's live sessions and archive on each read, so a message says `running`, `idle`, `stopped`, `archived` or `deleted`. The posting tool and its error strings are the bundled extension's surface, not this one.
 
 ## The dashboard bar
 
@@ -78,7 +78,7 @@ On a phone the report owns the viewport: no pixip chrome, no transcript text-siz
 
 ## Writing a report
 
-Reports are agent-only: no CLI command and no browser editor. `inbox_report` is the only writing path, with `new`, `write`, `add_asset`, `remove_asset` and `show`.
+Reports are agent-only: no CLI command and no browser editor. The `inbox` tool's `report` action is the only writing path, with `reportAction` set to `new`, `write`, `add_asset`, `remove_asset` or `show`.
 
 `new` creates a directory under `<data-dir>/reports/`; `add_asset` copies one absolute local path in and returns the top-level filename; `write` validates the whole document before replacing `index.html`; `show` returns the exact current HTML, assets, attachment state and URL; `remove_asset` refuses while HTML or CSS still references the file. A report must be written before it can be sent, and a message references it by `reportName`.
 
@@ -251,7 +251,7 @@ One tap on the bar opens the page; the badge is the unread count, and the bar is
   <text x="18" y="24" font-family="ui-monospace, monospace" font-size="10" fill="#6f6889">ONE MESSAGE, ONE QUIET PATH</text>
   <rect x="18" y="40" width="128" height="44" rx="7" fill="#1d1a29" stroke="#322b45"/>
   <text x="26" y="58" font-family="ui-monospace, monospace" font-size="9" fill="#e7e3f2">agent posts</text>
-  <text x="26" y="72" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">inbox_send</text>
+  <text x="26" y="72" font-family="ui-monospace, monospace" font-size="8" fill="#6f6889">inbox send</text>
   <line x1="146" y1="62" x2="172" y2="62" stroke="#6f6889"/>
   <rect x="172" y="40" width="146" height="44" rx="7" fill="#1d1a29" stroke="#322b45"/>
   <text x="180" y="58" font-family="ui-monospace, monospace" font-size="9" fill="#7aa2f7">bar: subject + badge</text>
@@ -314,7 +314,7 @@ Port notes only; the rules above are the contract.
 
 ### Routes and client state
 
-`GET /api/inbox` takes `archived`, `all`, `filter` (`all`/`unread`/`read`) and `purpose`; mutations are `POST /api/inbox/read-all`, `POST /api/inbox/:id/read|archive|restore`, `DELETE /api/inbox/:id`, plus `POST /api/inbox` (send) and `POST /api/inbox/reports` (report actions). `--inbox-token`/`PIXIP_INBOX_TOKEN` adds an optional bearer check on the whole `/api/inbox` prefix, off by default.
+`GET /api/inbox` takes `archived`, `all`, `filter` (`all`/`unread`/`read`) and `purpose`; when `all=1` the response also carries `deleted` tombstones so a caller can tell a deleted id from an unknown one; mutations are `POST /api/inbox/read-all`, `POST /api/inbox/:id/read|archive|restore`, `DELETE /api/inbox/:id`, plus `POST /api/inbox` (send) and `POST /api/inbox/reports` (report actions). `--inbox-token`/`PIXIP_INBOX_TOKEN` adds an optional bearer check on the whole `/api/inbox` prefix, off by default.
 
 The page is a route (`#inbox` → `showInboxPage`), not a sheet; it attaches the session-less dashboard socket, but paints from its own `viewState` and reloads only on navigation or mutation. `inboxModel.js` is pure and unit-tested: bar visibility, preview flattening, badge cap, capacity level and thresholds, filters, archived count, sender status, reply resolution and the `[inbox <8>] ` prefix. `inbox.js` is the DOM painter and uses `textContent` for every message field, so a body is never interpreted as HTML.
 
@@ -328,7 +328,7 @@ The bar is fixed with `--safe-b` padding and a 760 px content cap, hidden with t
 
 ## Boundaries
 
-Sending is the agent-facing side: the `inbox_send`/`inbox_report` tools, their help text and error strings belong to the bundled extensions. Message-to-session reference tags and their jump behaviour belong to the refs area; the card only copies the tag. The dashboard owns the list, the route and the bar's placement; the session view owns the composer that a reply prefills. Archived-session and trash management are dashboard concerns, not inbox states.
+Sending is the agent-facing side: the `inbox` tool (`send`, `report`, `list`, `read`), its help text and error strings belong to the bundled extensions. Message-to-session reference tags and their jump behaviour belong to the refs area; the card only copies the tag. The dashboard owns the list, the route and the bar's placement; the session view owns the composer that a reply prefills. Archived-session and trash management are dashboard concerns, not inbox states.
 
 ## Sources
 
