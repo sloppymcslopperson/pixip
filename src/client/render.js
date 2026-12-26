@@ -283,6 +283,46 @@ function formatClock(value) {
 	return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
+/**
+ * Local message timestamp: `HH:mm` today, `YYYY-MM-DD HH:mm` on any other day.
+ * Missing, non-positive numeric or unparsable values render nothing.
+ */
+export function formatMessageTime(value, now = Date.now()) {
+	if (typeof value === "number") {
+		if (!Number.isFinite(value) || value <= 0) return "";
+	} else if (typeof value !== "string" || !value.trim()) return "";
+	const date = new Date(value);
+	if (Number.isNaN(date.getTime())) return "";
+	const current = new Date(now);
+	if (Number.isNaN(current.getTime())) return "";
+	const hh = String(date.getHours()).padStart(2, "0");
+	const mm = String(date.getMinutes()).padStart(2, "0");
+	const sameDay =
+		date.getFullYear() === current.getFullYear() &&
+		date.getMonth() === current.getMonth() &&
+		date.getDate() === current.getDate();
+	if (sameDay) return `${hh}:${mm}`;
+	const year = String(date.getFullYear()).padStart(4, "0");
+	const month = String(date.getMonth() + 1).padStart(2, "0");
+	const day = String(date.getDate()).padStart(2, "0");
+	return `${year}-${month}-${day} ${hh}:${mm}`;
+}
+
+/** `<time>` element for a message timestamp, or empty when there is no valid time. */
+export function messageTimeHtml(value, now = Date.now()) {
+	const text = formatMessageTime(value, now);
+	if (!text) return "";
+	const date = new Date(value);
+	const datetime = Number.isNaN(date.getTime()) ? "" : ` datetime="${escapeHtml(date.toISOString())}"`;
+	return `<time class="msg-time"${datetime}>${escapeHtml(text)}</time>`;
+}
+
+/** Message byline; a timestamp sits on the right, before any action buttons. */
+export function bylineHtml(contentHtml, timestamp, now = Date.now()) {
+	const time = messageTimeHtml(timestamp, now);
+	if (!time) return `<div class="who">${contentHtml}</div>`;
+	return `<div class="who has-time"><span class="who-text">${contentHtml}</span>${time}</div>`;
+}
 /** Live status line while Pi is summarizing the context. */
 export function compactionStatusText(reason, elapsedMs, hasDraft = false) {
 	const phase = typeof reason === "string" && reason ? reason : "manual";
@@ -335,7 +375,10 @@ export function renderEntry(entry, context) {
 		return `<section class="block meta"><div class="meta-head">branch summary</div><div class="meta-body">${summary}</div></section>`;
 	}
 	if (entry.type !== "message") return "";
-	return renderMessage(entry.message, entry.id, context);
+	return renderMessage(entry.message, entry.id, {
+		...context,
+		timestamp: entry.message?.timestamp ?? entry.timestamp,
+	});
 }
 
 /** The one tool whose image blocks are intentional display, not tool output. */
@@ -470,9 +513,15 @@ export function renderUserBody(message, bodyText = textOf(message?.content), emp
  * live and snapshot paths cannot drift.
  */
 export function renderUserContent(message, context = {}) {
+	const timestamp = message?.timestamp ?? context.timestamp;
+	const now = context.now ?? Date.now();
 	const parsed = parseAgentMessage(textOf(message?.content));
 	if (!parsed) {
-		return { agent: false, className: "user", html: `<div class="who">you</div>${renderUserBody(message)}` };
+		return {
+			agent: false,
+			className: "user",
+			html: `${bylineHtml("you", timestamp, now)}${renderUserBody(message)}`,
+		};
 	}
 	const sender = resolveAgentSender(parsed.senderId, context.sessions);
 	const name = escapeHtml(sender.name);
@@ -484,7 +533,7 @@ export function renderUserContent(message, context = {}) {
 	return {
 		agent: true,
 		className: "user agent-message",
-		html: `<div class="who">Agent ${senderHtml} sent a message</div>${renderUserBody(message, parsed.body, emptyHtml)}`,
+		html: `${bylineHtml(`Agent ${senderHtml} sent a message`, timestamp, now)}${renderUserBody(message, parsed.body, emptyHtml)}`,
 	};
 }
 
@@ -512,27 +561,32 @@ export function assistantErrorText(message) {
 }
 
 /** Inside of the error block (no `<section>`), for the live transcript path. */
-export function assistantErrorBodyHtml(message) {
+export function assistantErrorBodyHtml(message, options = {}) {
 	const text = assistantErrorText(message);
 	if (!text) return "";
-	return `<div class="who">pi</div><div class="text">${escapeHtml(text)}</div>`;
+	const timestamp = message?.timestamp ?? options.timestamp;
+	return `${bylineHtml("pi", timestamp, options.now)}<div class="text">${escapeHtml(text)}</div>`;
 }
 
-export function assistantErrorHtml(message) {
-	const body = assistantErrorBodyHtml(message);
+export function assistantErrorHtml(message, options = {}) {
+	const body = assistantErrorBodyHtml(message, options);
 	return body ? `<section class="block assistant error">${body}</section>` : "";
 }
 
 export function renderMessage(message, entryId, context = {}) {
 	if (!message || typeof message !== "object") return "";
+	const timestamp = message.timestamp ?? context.timestamp;
+	const now = context.now ?? Date.now();
 	if (message.role === "user") {
 		// Fork and copy actions are attached by reftagActions.js; snapshot entries
 		// carry their id there, live blocks derive the msg: key instead.
-		const content = renderUserContent(message, context);
+		const content = renderUserContent(message, { ...context, timestamp, now });
 		return `<section class="block ${content.className}">${content.html}</section>`;
 	}
 	if (message.role === "assistant") {
-		return renderAssistant(message.content ?? []) + assistantErrorHtml(message);
+		return (
+			renderAssistant(message.content ?? [], true, { timestamp, now }) + assistantErrorHtml(message, { timestamp, now })
+		);
 	}
 	if (message.role === "toolResult") {
 		const { output, image } = toolResultParts(message, context.sessionId);
@@ -636,7 +690,9 @@ export function thinkingBoxHtml(text, options = {}) {
 export function renderAssistant(content, includeTools = true, options = {}) {
 	const thought = thinkingBoxHtml(thoughtTextOf(content), { open: options.openThinking === true });
 	const body = renderAssistantBody(content, includeTools);
-	const answer = body ? `<section class="block assistant"><div class="who">pi</div>${body}</section>` : "";
+	const answer = body
+		? `<section class="block assistant">${bylineHtml("pi", options.timestamp, options.now)}${body}</section>`
+		: "";
 	return `${thought}${answer}`;
 }
 

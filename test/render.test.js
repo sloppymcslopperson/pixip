@@ -13,6 +13,7 @@ import {
 	compactionStatusText,
 	escapeHtml,
 	formatDuration,
+	formatMessageTime,
 	pendingErrorHtml,
 	pendingSessionHtml,
 	renderAssistant,
@@ -57,6 +58,51 @@ describe("ansi", () => {
 });
 
 describe("rendering", () => {
+	it("formats message time as local HH:mm today and YYYY-MM-DD HH:mm on other days", () => {
+		const now = new Date(2026, 10, 21, 18, 0, 0).getTime();
+		assert.equal(formatMessageTime(new Date(2026, 10, 21, 14, 3).getTime(), now), "14:03");
+		assert.equal(formatMessageTime(new Date(2026, 10, 20, 9, 7).getTime(), now), "2026-11-20 09:07");
+		assert.equal(formatMessageTime(new Date(2025, 0, 2, 3, 4).getTime(), now), "2025-01-02 03:04");
+		for (const bad of [undefined, null, "", "   ", "not-a-date", 0, -1, Number.NaN])
+			assert.equal(formatMessageTime(bad, now), "", String(bad));
+	});
+
+	it("shows user and assistant byline timestamps without changing untimed markup", () => {
+		const now = new Date(2026, 10, 21, 18, 0, 0).getTime();
+		const today = new Date(2026, 10, 21, 14, 3).getTime();
+		const older = new Date(2026, 10, 20, 9, 7).getTime();
+		const user = renderMessage({ role: "user", timestamp: today, content: [{ type: "text", text: "hi" }] }, "u1", {
+			now,
+		});
+		assert.match(user, /<div class="who has-time"><span class="who-text">you<\/span><time class="msg-time"/);
+		assert.match(user, />14:03<\/time>/);
+		const assistant = renderMessage(
+			{ role: "assistant", timestamp: older, content: [{ type: "text", text: "hello" }] },
+			"a1",
+			{ now },
+		);
+		assert.match(assistant, /<span class="who-text">pi<\/span><time class="msg-time"/);
+		assert.match(assistant, />2026-11-20 09:07<\/time>/);
+		const untimed = renderMessage({ role: "user", content: [{ type: "text", text: "hi" }] }, "u2", { now });
+		assert.match(untimed, /<div class="who">you<\/div>/);
+		assert.equal(untimed.includes("msg-time"), false);
+	});
+
+	it("falls back to the snapshot entry timestamp when the message has none", () => {
+		const now = new Date(2026, 10, 21, 18, 0, 0).getTime();
+		const html = renderEntry(
+			{
+				id: "e1",
+				type: "message",
+				timestamp: new Date(2026, 10, 20, 9, 7).getTime(),
+				message: { role: "user", content: [{ type: "text", text: "old" }] },
+			},
+			{ now },
+		);
+		assert.match(html, /<time class="msg-time"/);
+		assert.match(html, />2026-11-20 09:07<\/time>/);
+	});
+
 	it("summarizes a tool call to one line", () => {
 		assert.equal(summarizeArgs("bash", { command: "ls   -la\n  /tmp" }), "ls -la /tmp");
 		assert.equal(summarizeArgs("read", { path: "/a/b" }), "/a/b");

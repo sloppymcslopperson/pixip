@@ -35,6 +35,7 @@ import {
 	activityTrailingHtml,
 	assistantErrorBodyHtml,
 	assistantErrorHtml,
+	bylineHtml,
 	escapeHtml,
 	renderAssistantBody,
 	renderEntry,
@@ -264,10 +265,13 @@ export function htmlOf(entries, calls, model = null, options = {}) {
 	const blocks = [];
 	for (const entry of entries) {
 		if (entry?.type === "message" && entry.message?.role === "assistant") {
-			const body = renderAssistantBody(entry.message.content ?? [], false);
-			const failure = assistantErrorHtml(entry.message);
+			const message = entry.message;
+			const body = renderAssistantBody(message.content ?? [], false);
+			const timestamp = message.timestamp ?? entry.timestamp;
+			const failure = assistantErrorHtml(message, { timestamp, now: context.now });
 			const inner =
-				(body ? `<section class="block assistant"><div class="who">pi</div>${body}</section>` : "") + failure;
+				(body ? `<section class="block assistant">${bylineHtml("pi", timestamp, context.now)}${body}</section>` : "") +
+				failure;
 			if (inner) {
 				blocks.push(tagAssistantEntry(inner, entry));
 			}
@@ -647,11 +651,12 @@ export function handleEvent(event) {
 				state.streaming = null;
 				let answer = null;
 				if (body) {
+					const byline = bylineHtml("pi", message.timestamp);
 					if (section) {
-						section.innerHTML = `<div class="who">pi</div>${body}`;
+						section.innerHTML = `${byline}${body}`;
 						answer = section;
 					} else {
-						answer = appendBlock("assistant", `<div class="who">pi</div>${body}`, true);
+						answer = appendBlock("assistant", `${byline}${body}`, true);
 					}
 					stampRef(answer, tagForLiveMessage(message));
 				} else if (section) {

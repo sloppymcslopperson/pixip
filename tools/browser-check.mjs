@@ -877,7 +877,7 @@ async function runAgentMessageFlow(page, base, sessionId, peerLogicalId) {
 		return {
 			count: blocks.length,
 			text: first?.textContent ?? "",
-			header: first?.querySelector(".who")?.textContent ?? "",
+			header: first?.querySelector(".who-text")?.textContent ?? "",
 			route: first?.querySelector(".agent-sender")?.dataset.route ?? "",
 			senderTag: first?.querySelector(".agent-sender")?.tagName ?? "",
 			emptyText: empty?.textContent ?? "missing",
@@ -1703,6 +1703,14 @@ async function runCompactionFlow(page, base, sessionId, hub) {
 async function runHistoryFlow(page, base, sessionId) {
 	await page.goto(`${base}?flow=history#s=${sessionId}`, { waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
 	await waitForSession(page);
+	const stamps = await page.evaluate(() => ({
+		user: [...document.querySelectorAll("#log .block.user .msg-time")].map((node) => node.textContent ?? ""),
+		assistant: [...document.querySelectorAll("#log .block.assistant .msg-time")].map((node) => node.textContent ?? ""),
+	}));
+	assert.ok(stamps.user.length > 0, "snapshot user messages show a timestamp");
+	assert.ok(stamps.assistant.length > 0, "snapshot assistant messages show a timestamp");
+	for (const stamp of [...stamps.user, ...stamps.assistant])
+		assert.match(stamp, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/, "older snapshot message uses the dated clock");
 	const earlier = await page.waitForSelector("#log button.earlier", { timeout: FLOW_TIMEOUT });
 	assert.ok(earlier, "load earlier is offered for a 320-entry session");
 
