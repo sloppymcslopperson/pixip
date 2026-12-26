@@ -388,7 +388,7 @@ describe("project cards", () => {
 		]);
 	});
 
-	it("shows one red dot for any error, else one pink dot for any waiting", () => {
+	it("shows one red dot for any error, else one blue dot for any waiting", () => {
 		const group = {
 			key: "plain",
 			kind: "plain",

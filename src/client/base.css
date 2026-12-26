@@ -12,7 +12,7 @@
 	--ok: #9ece6a;
 	--warn: #e0af68;
 	--err: #f7768e;
-	--waiting: #ff9ecb;
+	--waiting: var(--user);
 	--mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
 	--pad: 12px;
 	--safe-b: env(safe-area-inset-bottom, 0px);

@@ -98,7 +98,7 @@ dashboard's meaning:
 | Dot | Meaning |
 | --- | --- |
 | red `error` | The child failed; outranks all else. |
-| pink-red `waiting` | A blocking question or recorded re-ask needs the user. |
+| blue `waiting` | A blocking question or recorded re-ask needs the user. |
 | green `idle` | A live child is attached and ready. |
 | pulsing accent `busy` | The agent is working. |
 | grey `stopped` | No child; the file survives and can be woken. |
