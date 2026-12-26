@@ -1,5 +1,6 @@
 ---
 project: pixip
+grilled: true
 ---
 
 Replace the dashboard's single `archive inactive` bulk action with a dropdown/menu for stale sessions offering `1 day`, `5 days`, `14 days`, `1 month`, and `all` (inactive), so bulk archiving can be filtered by age while keeping the existing newest-inactive-per-group and protection rules intact.
@@ -26,3 +27,11 @@ Replace the dashboard's single `archive inactive` bulk action with a dropdown/me
 - Tests cover boundary ages around 1 day, 5 days, 14 days, and 1 month, missing `lastActivity`, protected/active sessions, and invalid API parameters.
 - Real browser pass at 390x844 and 1280x900 verifies the dropdown opens, selects, confirms, and `document.documentElement.scrollWidth <= innerWidth`.
 - Full `npm run check` green; no daemon restart or reload behavior changes.
+
+### Decisions
+
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): Staleness is measured from `SessionInfo.lastActivity` (epoch milliseconds; the JSONL header timestamp on disk, the live clock while attached, and index `createdAt` as the existing fallback) against `Date.now()` at request/render time. The boundary is inclusive (`now - lastActivity >= olderThanMs`). The ranges are `1 day` = 24 h, `5 days` = 5×24 h, `14 days` = 14×24 h, `1 month` = 30 days, and `all` = no age filter. This uses the field the dashboard already displays/sorts by and lets the shared pure predicate be tested around exact millisecond boundaries.
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): A missing, null, zero, negative or non-finite `lastActivity` counts as stale for every finite range, so undated stopped sessions are not stranded as unarchivable except via `all`; a valid timestamp in the future has negative age and counts as fresh. `all` includes all stopped, unprotected sessions exactly as the old bulk action did.
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): The additive API parameter is an optional JSON body field `olderThanMs`, a non-negative finite number of milliseconds. Omitting the body or `olderThanMs` preserves the old `all` behavior; when both `ids` and `olderThanMs` are present the hub applies both filters. Malformed JSON, a non-object body, non-string/non-array `ids`, or an invalid `olderThanMs` (string, negative, null, boolean, object, non-finite) returns 400 before any hub work.
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): The client computes each range's targets with the same pure `staleArchive.js` policy and the existing newest-inactive-per-group/active/protected rules, then sends both the selected `ids` and `olderThanMs`; the hub filters again. This keeps group visibility policy client-side as before, makes `all` identical to the old selection, and ensures a stale request cannot archive a newer session via a race.
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): The `archive stale` trigger appears when any stopped unprotected session exists; its menu always lists all five ranges with target counts, disables zero-target options, and shows the chosen range plus count in the confirmation sheet and result toast (`archived N · range <label>`). The menu is left-aligned with a viewport-bounded width so 390 px phones cannot overflow horizontally.

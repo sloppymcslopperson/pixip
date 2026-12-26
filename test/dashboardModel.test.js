@@ -9,8 +9,10 @@ import {
 	inactiveSessions,
 	pickerPlan,
 	projectSummary,
+	staleArchiveOptions,
 	storedSheetModel,
 } from "../src/client/dashboardModel.js";
+import { DAY_MS, STALE_RANGES, isStaleSession } from "../src/client/staleArchive.js";
 
 describe("draftInputValue", () => {
 	it("keeps an in-progress draft, including an empty string", () => {
@@ -81,6 +83,96 @@ describe("bulkArchiveTargets", () => {
 			["mid", "old"],
 		);
 		assert.deepEqual(bulkArchiveTargets([sessions[0]]), []);
+	});
+
+	it("keeps the newest row of an all-stopped group even when it is stale", () => {
+		const now = 10 * DAY_MS;
+		const sessions = [
+			{ id: "keep-newer", cwd: "/a", state: "stopped", lastActivity: now - 6 * DAY_MS },
+			{ id: "older", cwd: "/a", state: "stopped", lastActivity: now - 40 * DAY_MS },
+		];
+		assert.deepEqual(
+			bulkArchiveTargets(sessions, 5 * DAY_MS, now).map((session) => session.id),
+			["older"],
+		);
+		assert.deepEqual(
+			bulkArchiveTargets(sessions, DAY_MS, now).map((session) => session.id),
+			["older"],
+		);
+	});
+});
+
+describe("archive stale ranges", () => {
+	const now = 20 * 30 * DAY_MS;
+	const guard = { id: "guard", cwd: "/g", state: "idle", lastActivity: now };
+
+	it("exposes the five requested ranges in menu order", () => {
+		assert.deepEqual(
+			STALE_RANGES.map((range) => range.label),
+			["1 day", "5 days", "14 days", "1 month", "all"],
+		);
+	});
+
+	it("uses an inclusive age boundary for every finite range", () => {
+		for (const range of STALE_RANGES.filter((entry) => entry.olderThanMs !== null)) {
+			const exact = { id: "exact", cwd: "/g", state: "stopped", lastActivity: now - range.olderThanMs };
+			const fresh = {
+				id: "fresh",
+				cwd: "/g",
+				state: "stopped",
+				lastActivity: now - range.olderThanMs + 1,
+			};
+			assert.equal(isStaleSession(exact, range.olderThanMs, now), true, `${range.label} exact boundary`);
+			assert.equal(isStaleSession(fresh, range.olderThanMs, now), false, `${range.label} just newer`);
+			assert.deepEqual(
+				bulkArchiveTargets([guard, fresh, exact], range.olderThanMs, now).map((session) => session.id),
+				["exact"],
+			);
+		}
+	});
+
+	it("treats missing or invalid lastActivity as stale for every finite range", () => {
+		const missing = [
+			{ id: "undefined", cwd: "/g", state: "stopped" },
+			{ id: "null", cwd: "/g", state: "stopped", lastActivity: null },
+			{ id: "zero", cwd: "/g", state: "stopped", lastActivity: 0 },
+			{ id: "nan", cwd: "/g", state: "stopped", lastActivity: Number.NaN },
+		];
+		for (const range of STALE_RANGES) {
+			assert.deepEqual(
+				bulkArchiveTargets([guard, ...missing], range.olderThanMs, now).map((session) => session.id),
+				["nan", "null", "undefined", "zero"],
+				`${range.label} includes missing lastActivity`,
+			);
+		}
+	});
+
+	it("computes per-range targets with counts and keeps all equal to the old bulk set", () => {
+		const sessions = [
+			{ id: "a-new", cwd: "/a", state: "stopped", lastActivity: now - 60_000 },
+			{ id: "a-mid", cwd: "/a", state: "stopped", lastActivity: now - 3 * DAY_MS },
+			{ id: "a-old", cwd: "/a", state: "stopped", lastActivity: now - 40 * DAY_MS },
+			{ id: "b-live", cwd: "/b", state: "idle", lastActivity: now },
+			{ id: "b-5d", cwd: "/b", state: "stopped", lastActivity: now - 5 * DAY_MS },
+			{ id: "b-protected", cwd: "/b", state: "stopped", protected: true, lastActivity: now - 90 * DAY_MS },
+			{ id: "b-busy", cwd: "/b", state: "busy", lastActivity: now - 90 * DAY_MS },
+		];
+		const options = staleArchiveOptions(sessions, now);
+		const targets = Object.fromEntries(
+			options.map((option) => [option.key, option.targets.map((session) => session.id)]),
+		);
+		assert.deepEqual(targets, {
+			"1d": ["b-5d", "a-mid", "a-old"],
+			"5d": ["b-5d", "a-old"],
+			"14d": ["a-old"],
+			"1mo": ["a-old"],
+			all: ["b-5d", "a-mid", "a-old"],
+		});
+		assert.deepEqual(
+			options.map((option) => option.count),
+			[3, 2, 1, 1, 3],
+		);
+		assert.deepEqual(options.find((option) => option.key === "all")?.targets, bulkArchiveTargets(sessions));
 	});
 });
 

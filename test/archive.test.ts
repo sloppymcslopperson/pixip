@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { after, describe, it } from "node:test";
 
 import type { Hub } from "../src/hub.ts";
+import { DAY_MS, STALE_RANGES } from "../src/client/staleArchive.js";
 import { startServer, type RunningServer } from "../src/server.ts";
 import {
 	cleanupRoots,
@@ -10,6 +13,7 @@ import {
 	fixtureRoot,
 	hubFor as harnessHubFor,
 	infoEntry,
+	records,
 	sessionFile,
 	waitFor,
 	type TestPaths,
@@ -19,9 +23,35 @@ function hubFor(paths: TestPaths, env: Record<string, string> = {}, trashGraceMs
 	return harnessHubFor(paths, { trashGraceMs }, env);
 }
 
-async function writeSession(paths: TestPaths, id: string, name: string): Promise<string> {
-	const { path } = await sessionFile(paths, [infoEntry(name)], { id, cwd: paths.dir });
+async function writeSession(paths: TestPaths, id: string, name: string, timestamp?: string): Promise<string> {
+	const { path } = await sessionFile(paths, [infoEntry(name)], {
+		id,
+		cwd: paths.dir,
+		...(timestamp ? { timestamp } : {}),
+	});
 	return path;
+}
+
+async function writeTimestamplessSession(paths: TestPaths, id: string, name: string): Promise<string> {
+	const path = join(paths.sessionsDir, `2026-11-21T00-00-00-000Z_${id}.jsonl`);
+	// An unparseable header timestamp becomes lastActivity 0 in the hub list,
+	// the same missing-activity value the client sees for an undated session.
+	const header = { type: "session", version: 3, id, cwd: paths.dir, timestamp: "not-a-date" };
+	await writeFile(path, `${JSON.stringify(header)}\n${infoEntry(name)}\n`);
+	return path;
+}
+
+/** Create a stopped session whose JSONL header is `ageMs` behind now. */
+async function writeStoppedAged(
+	paths: TestPaths,
+	hub: Hub,
+	name: string,
+	ageMs: number,
+): Promise<{ id: string; logicalId?: string }> {
+	const created = await hub.create(paths.dir, name);
+	await writeSession(paths, created.id, name, new Date(Date.now() - ageMs).toISOString());
+	await hub.stop(created.id);
+	return created;
 }
 
 after(async () => {
@@ -210,6 +240,146 @@ describe("archive and trash", () => {
 	});
 });
 
+describe("archive stale age filter", () => {
+	it("archives only sessions at or past each age threshold", async () => {
+		for (const range of STALE_RANGES) {
+			if (range.olderThanMs === null) continue;
+			const threshold = range.olderThanMs;
+			const paths = await fixtureRoot("pixip-archive-age-");
+			const hub = hubFor(paths);
+			const fresh = await writeStoppedAged(paths, hub, `fresh ${range.label}`, threshold - 60_000);
+			const stale = await writeStoppedAged(paths, hub, `stale ${range.label}`, threshold + 60_000);
+			const result = await hub.archiveInactive(undefined, threshold);
+			assert.deepEqual(
+				result.archived.map((session) => session.id),
+				[stale.id],
+				`${range.label} keeps a session just newer than the boundary`,
+			);
+			const listed = await hub.list();
+			assert.equal(
+				listed.some((session) => session.id === fresh.id),
+				true,
+			);
+			assert.equal(
+				listed.some((session) => session.id === stale.id),
+				false,
+			);
+			await hub.shutdown();
+		}
+	});
+
+	it("treats a missing header timestamp as stale for a finite range", async () => {
+		const paths = await fixtureRoot("pixip-archive-age-");
+		const hub = hubFor(paths);
+		const created = await hub.create(paths.dir, "no timestamp");
+		const missingId = created.id;
+		await writeTimestamplessSession(paths, missingId, "no timestamp");
+		await hub.stop(missingId);
+		const fresh = await writeStoppedAged(paths, hub, "fresh", 60_000);
+
+		const bounded = await hub.archiveInactive(undefined, 30 * DAY_MS);
+		assert.deepEqual(
+			bounded.archived.map((session) => session.id),
+			[missingId],
+		);
+		assert.equal(
+			(await hub.list()).some((session) => session.id === fresh.id),
+			true,
+		);
+		await hub.shutdown();
+	});
+
+	it("keeps protected and active sessions out of a filtered archive", async () => {
+		const paths = await fixtureRoot("pixip-archive-age-");
+		const hub = hubFor(paths);
+		const live = await hub.create(paths.dir, "live");
+		const pinned = await writeStoppedAged(paths, hub, "pinned", 90 * DAY_MS);
+		await hub.setProtected(pinned.id, true);
+		const target = await writeStoppedAged(paths, hub, "target", 90 * DAY_MS);
+		const fresh = await writeStoppedAged(paths, hub, "fresh", 60_000);
+
+		const result = await hub.archiveInactive(undefined, DAY_MS);
+		assert.deepEqual(
+			result.archived.map((session) => session.id),
+			[target.id],
+		);
+		const listed = await hub.list();
+		for (const kept of [live.id, pinned.id, fresh.id]) {
+			assert.equal(
+				listed.some((session) => session.id === kept),
+				true,
+			);
+		}
+		await hub.shutdown();
+	});
+
+	it("protects a raw-JSONL indexless session and excludes it from every archive range", async () => {
+		for (const range of STALE_RANGES) {
+			const paths = await fixtureRoot("pixip-archive-protected-");
+			const hub = hubFor(paths);
+			const protectedRawId = "05a1fb3f-1111-7664-b952-f6673a2c7a8c";
+			const otherRawId = "05a1fb3f-2222-7664-b952-f6673a2c7a8c";
+			const timestamp = new Date(Date.now() - 40 * DAY_MS).toISOString();
+			await sessionFile(paths, [infoEntry("protected raw")], {
+				id: protectedRawId,
+				cwd: paths.dir,
+				timestamp,
+			});
+
+			// An indexless raw JSONL session has no persisted record yet; toggling
+			// protection resolves the synthetic record and writes protected into it.
+			const protectedInfo = await hub.setProtected(protectedRawId, true);
+			assert.equal(protectedInfo.protected, true);
+			assert.equal((await hub.list()).find((session) => session.id === protectedRawId)?.protected, true);
+			const index = await records(paths);
+			assert.equal(
+				index.find((record) => record["piId"] === protectedRawId)?.["protected"],
+				true,
+				"protected flag is stored on the raw session's index record",
+			);
+
+			await sessionFile(paths, [infoEntry("other raw")], {
+				id: otherRawId,
+				cwd: paths.dir,
+				timestamp,
+			});
+			const result =
+				range.olderThanMs === null
+					? await hub.archiveInactive()
+					: await hub.archiveInactive(undefined, range.olderThanMs);
+			assert.deepEqual(
+				result.archived.map((session) => session.id),
+				[otherRawId],
+				`${range.label} archives the unprotected raw session only`,
+			);
+			const listed = await hub.list();
+			assert.equal(
+				listed.some((session) => session.id === protectedRawId),
+				true,
+				`${range.label} keeps the protected raw session`,
+			);
+			assert.equal(
+				listed.some((session) => session.id === otherRawId),
+				false,
+			);
+			await hub.shutdown();
+		}
+	});
+
+	it("keeps the old all behavior when no threshold is given", async () => {
+		const paths = await fixtureRoot("pixip-archive-age-");
+		const hub = hubFor(paths);
+		const fresh = await writeStoppedAged(paths, hub, "fresh", 1_000);
+		const result = await hub.archiveInactive();
+		assert.deepEqual(
+			result.archived.map((session) => session.id),
+			[fresh.id],
+		);
+		await assert.rejects(hub.archiveInactive(undefined, -1), /olderThanMs/);
+		await hub.shutdown();
+	});
+});
+
 describe("archive REST routes", () => {
 	it("toggles bulk-archive protection over HTTP", async () => {
 		const paths = await fixtureRoot("pixip-archive-");
@@ -306,6 +476,68 @@ describe("archive REST routes", () => {
 			assert.equal(bulk.archived, 1);
 			assert.equal(((await get("api/sessions")) as unknown[]).length, 0);
 			assert.equal(((await get("api/archived")) as unknown[]).length, 2);
+		} finally {
+			await server?.close();
+			await hub.shutdown();
+		}
+	});
+
+	it("filters by olderThanMs and rejects invalid parameters", async () => {
+		const paths = await fixtureRoot("pixip-archive-");
+		const hub = hubFor(paths);
+		let server: RunningServer | undefined;
+		try {
+			server = await startServer({
+				host: "127.0.0.1",
+				port: 0,
+				hub,
+				clientDir: paths.clientDir,
+				log: () => {},
+			});
+			const base = server.url;
+			const fresh = await writeStoppedAged(paths, hub, "fresh", 60_000);
+			const stale = await writeStoppedAged(paths, hub, "stale", 40 * DAY_MS);
+			const endpoint = new URL("api/sessions/archive-inactive", base);
+			const send = (body: string) =>
+				fetch(endpoint, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body,
+				});
+
+			const invalid = [
+				"{",
+				"[]",
+				JSON.stringify({ olderThanMs: "3600000" }),
+				JSON.stringify({ olderThanMs: -1 }),
+				JSON.stringify({ olderThanMs: null }),
+				JSON.stringify({ olderThanMs: true }),
+				JSON.stringify({ olderThanMs: {} }),
+				JSON.stringify({ ids: "not-an-array" }),
+				JSON.stringify({ ids: [1] }),
+			];
+			for (const body of invalid) {
+				const response = await send(body);
+				assert.equal(response.status, 400, `rejects ${body}`);
+				const parsed = (await response.json()) as { error?: string };
+				assert.equal(typeof parsed.error, "string");
+			}
+			assert.equal((await hub.list()).length, 2, "invalid requests archive nothing");
+
+			const filtered = (await (await send(JSON.stringify({ olderThanMs: DAY_MS }))).json()) as { archived: number };
+			assert.equal(filtered.archived, 1);
+			const remaining = await hub.list();
+			assert.deepEqual(
+				remaining.map((session) => session.id),
+				[fresh.id],
+			);
+			assert.equal(
+				remaining.some((session) => session.id === stale.id),
+				false,
+			);
+
+			const all = (await (await fetch(endpoint, { method: "POST" })).json()) as { archived: number };
+			assert.equal(all.archived, 1, "a no-body request still archives the rest");
 		} finally {
 			await server?.close();
 			await hub.shutdown();

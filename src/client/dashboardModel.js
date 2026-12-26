@@ -2,6 +2,7 @@
 // (dashboardList, dashboardPicker, dashboardSettings) call these and paint.
 import { filterDirEntries, parentDirectory } from "./directoryPicker.js";
 import { relativeTime } from "./render.js";
+import { STALE_RANGES, isStaleSession } from "./staleArchive.js";
 import { displayState } from "./sessionInfo.js";
 import {
 	countLabel,
@@ -28,17 +29,30 @@ export function inactiveSessions(sessions) {
  * Stop the bulk action from emptying a cwd group. A group with an active
  * session can lose every stopped row; a group with only stopped sessions keeps
  * its newest row so the group itself stays visible. Protected sessions are
- * never targets, regardless of the group rule.
+ * never targets, regardless of the group rule. An optional `olderThanMs`
+ * additionally keeps only sessions at least that old; omitted means all.
  */
-export function bulkArchiveTargets(sessions) {
+export function bulkArchiveTargets(sessions, olderThanMs = undefined, now = Date.now()) {
 	const targets = [];
 	for (const group of groupSessions(sessions)) {
 		const inactive = group.sessions.filter((session) => session.state === "stopped" && !session.protected);
 		if (inactive.length === 0) continue;
 		const keep = inactive.length === group.sessions.length ? inactive[0] : undefined;
-		for (const session of inactive) if (session !== keep) targets.push(session);
+		for (const session of inactive) {
+			if (session === keep) continue;
+			if (!isStaleSession(session, olderThanMs, now)) continue;
+			targets.push(session);
+		}
 	}
 	return targets;
+}
+
+/** One archive-stale menu entry per range with its matching target set/count. */
+export function staleArchiveOptions(sessions, now = Date.now()) {
+	return STALE_RANGES.map((range) => {
+		const targets = bulkArchiveTargets(sessions, range.olderThanMs, now);
+		return { ...range, targets, count: targets.length };
+	});
 }
 
 /** Collapse state plus whether a toggle would actually hide a row. */

@@ -24,7 +24,8 @@ import puppeteer from "puppeteer-core";
 
 import { startServer } from "../src/server.ts";
 import { formatRefTag } from "../src/client/reftags.js";
-import { cleanupRoots, fixtureRoot, hubFor, sessionFile, spawns, waitFor } from "../test/helpers/harness.ts";
+import { DAY_MS } from "../src/client/staleArchive.js";
+import { cleanupRoots, fixtureRoot, hubFor, infoEntry, sessionFile, spawns, waitFor } from "../test/helpers/harness.ts";
 import { fileURLToPath } from "node:url";
 
 const executablePath = process.env["PIXIP_CHROME"];
@@ -238,6 +239,27 @@ async function bootFixture() {
 	const main = await hub.create(repo, "repo main");
 	const peer = await hub.create(repo, "repo peer");
 	const worktree = await hub.create(repo, "worktree agent", { branch: "ui-check" });
+	// Two all-stopped cwd groups for the archive-stale menu: each keeps its
+	// newest row, so only the aged row is a target for its matching range.
+	const staleNow = Date.now();
+	const staleGroups = [
+		{ key: "stale-a", oldAgeMs: 40 * DAY_MS },
+		{ key: "stale-b", oldAgeMs: 20 * DAY_MS },
+	];
+	for (const group of staleGroups) {
+		const cwd = `${paths.dir}/${group.key}`;
+		await mkdir(cwd, { recursive: true });
+		await sessionFile(paths, [infoEntry(`${group.key} recent`)], {
+			id: `03a1fb3f-${group.key}-7664-b952-f6673a2c7a8c`,
+			cwd,
+			timestamp: new Date(staleNow - 60 * 60 * 1000).toISOString(),
+		});
+		await sessionFile(paths, [infoEntry(`${group.key} old`)], {
+			id: `03a1fb3f-${group.key}-7664-b952-f6673a2c7a8d`,
+			cwd,
+			timestamp: new Date(staleNow - group.oldAgeMs).toISOString(),
+		});
+	}
 	await hub.inboxReport({ action: "new", name: "browser-report" });
 	await hub.inboxReport({
 		action: "write",
@@ -891,6 +913,63 @@ async function runAgentMessageFlow(page, base, sessionId, peerLogicalId) {
 		peerLogicalId,
 	);
 	await checkNoOverflow(page, "agent sender route");
+}
+
+async function runStaleArchiveFlow(page, base, viewport) {
+	await page.goto(base, { waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
+	await page.waitForSelector("#list .bulk-archive.stale-trigger", { timeout: FLOW_TIMEOUT });
+	await checkNoOverflow(page, "stale archive control");
+	await page.evaluate(() => document.querySelector("#list .stale-trigger")?.click());
+	await page.waitForSelector("#list .stale-menu:not([hidden])", { timeout: FLOW_TIMEOUT });
+	const options = await page.evaluate(() =>
+		[...document.querySelectorAll("#list .stale-menu .stale-option")].map((button) => ({
+			range: button.dataset.range,
+			label: button.querySelector(".stale-option-label")?.textContent ?? "",
+			count: Number(button.querySelector(".stale-option-count")?.textContent ?? "0"),
+			disabled: button.disabled,
+		})),
+	);
+	assert.deepEqual(
+		options.map((option) => option.label),
+		["1 day", "5 days", "14 days", "1 month", "all"],
+		"stale archive menu exposes the five ranges",
+	);
+	// 390 archives the 40-day row with `1 month`; 1280 then archives the
+	// remaining 20-day row with `14 days`, and `1 month` is zero/disabled.
+	const key = viewport.width === 390 ? "1mo" : "14d";
+	const chosen = options.find((option) => option.range === key);
+	assert.ok(chosen, `stale archive option ${key} exists`);
+	assert.equal(chosen.disabled, false, `${chosen.label} has a target`);
+	assert.equal(chosen.count, 1, `${chosen.label} targets the aged row`);
+	if (viewport.width !== 390) {
+		const month = options.find((option) => option.range === "1mo");
+		assert.equal(month?.count, 0, "1 month has no target after the first pass");
+		assert.equal(month?.disabled, true, "zero-target options are disabled");
+	}
+	await checkNoOverflow(page, "stale archive menu open");
+	await page.evaluate((key) => {
+		document.querySelector(`#list .stale-menu .stale-option[data-range="${key}"]`)?.click();
+	}, key);
+	await page.waitForSelector("#sheet:not([hidden]) .sheet-text", { timeout: FLOW_TIMEOUT });
+	const confirmation = await page.evaluate(() => ({
+		title: document.querySelector("#sheet .sheet-title")?.textContent ?? "",
+		text: document.querySelector("#sheet .sheet-text")?.textContent ?? "",
+	}));
+	assert.match(confirmation.title, /archive stale/);
+	assert.match(confirmation.text, new RegExp(`range: ${chosen.label}`));
+	assert.match(confirmation.text, new RegExp(`${chosen.count} session`));
+	await checkNoOverflow(page, "stale archive confirmation");
+	await page.evaluate(() => document.querySelector("#sheet .sheet-actions .danger")?.click());
+	await page.waitForFunction(
+		(label, count) => {
+			const text = document.querySelector("#toast")?.textContent ?? "";
+			return text.includes(`archived ${count}`) && text.includes(`range ${label}`);
+		},
+		{ timeout: FLOW_TIMEOUT },
+		chosen.label,
+		chosen.count,
+	);
+	await checkNoOverflow(page, "stale archive result");
 }
 
 async function runDashboardFlow(page, base, sessionId) {
@@ -2972,6 +3051,7 @@ async function runViewport(browser, base, fixture, viewport) {
 	});
 	try {
 		await runDashboardFlow(page, base, fixture.sessionId);
+		await runStaleArchiveFlow(page, base, viewport);
 		await runInboxFlow(page, base);
 		await runReportSandboxFlow(browser, base, fixture, viewport);
 		await runWorktreeFlow(page, base, fixture);

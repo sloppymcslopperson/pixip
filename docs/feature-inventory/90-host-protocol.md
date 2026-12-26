@@ -166,7 +166,7 @@ inventory.
 | `GET /api/dirs?path=`, `POST /api/dirs`                                                                                 | directory browse and create                               |
 | `GET /api/worktrees?cwd=`, `DELETE /api/worktrees`                                                                      | worktree discovery and removal                            |
 | `POST /api/sessions/:id/stop`                                                                                           | detach                                                    |
-| `POST /api/sessions/:id/archive`, `POST /api/sessions/archive-inactive`                                                 | archive one or many                                       |
+| `POST /api/sessions/:id/archive`, `POST /api/sessions/archive-inactive`                                                 | archive one or many; optional `olderThanMs` age filter    |
 | `POST /api/sessions/:id/protect`                                                                                        | exclude from bulk archive                                 |
 | `DELETE /api/sessions/:id`                                                                                              | move to trash with an undo token                          |
 | `GET /api/archived`, `POST /api/archived/:id/restore`, `DELETE /api/archived/:id`                                       | archive sheet                                             |
@@ -180,6 +180,8 @@ inventory.
 | `GET /api/dev/panel-fixture`                                                                                            | dev-only A2UI fixture                                     |
 
 The UI itself is served as static assets; there is no bundler and no build step. Uploads are the one place binary data enters over HTTP rather than the websocket.
+
+`POST /api/sessions/archive-inactive` takes an optional JSON body `{ ids?: string[], olderThanMs?: number }`. `olderThanMs` is a non-negative finite millisecond age compared inclusively against each stopped session's `lastActivity` (missing or invalid activity counts as stale). Omit the body or `olderThanMs` to keep the original all-inactive behavior; malformed JSON, non-string `ids`, or an invalid `olderThanMs` returns 400 without archiving.
 
 ### Opening a session and sending a prompt
 
