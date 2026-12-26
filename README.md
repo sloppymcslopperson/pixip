@@ -289,6 +289,45 @@ pause sessions first. `--when-idle` waits up to `--timeout` seconds (default
 300, exit 2). `SIGHUP` is logged and ignored, and no reload or restart happens
 unless the user explicitly asks.
 
+## Install as a phone app (PWA)
+
+pixip ships a web app manifest, Home Screen icons and a registration-only
+service worker, so the already-HTTPS tailnet origin installs like an app:
+
+- **iPhone/iPad (Safari):** open `https://pixip.ro.nin.run` (over the tailnet /
+  headscale connection), tap Share → **Add to Home Screen**, then confirm
+  **Add**. The Home Screen icon is `/apple-touch-icon.png` and opens pixip in
+  standalone mode with the dark status bar and title `pixip`.
+- **Android (Chrome):** open the same HTTPS origin and choose **Install app** /
+  **Add to Home screen** from the menu (Chrome may also offer an install chip).
+- **Desktop Chrome/Edge:** use the install icon in the address bar or
+  **Cast, save and share → Install page as app**.
+
+The manifest (`/manifest.webmanifest`) declares `name`/`short_name` `pixip`,
+`start_url` and `scope` `/`, `display: "standalone"`, dark
+`theme_color`/`background_color` `#16141f`, and 192×192 + 512×512 PNG icons
+(`/icon-192.png`, `/icon-512.png`). The PNGs are committed and reproducible with
+`node tools/generate-pwa-icons.mjs` (pure Node `zlib`, no image dependency).
+
+Limits and design choices:
+
+- Installability on Chrome/Android requires a **secure context** (HTTPS, or
+  `localhost`); the Tailscale/headscale HTTPS proxy `https://pixip.ro.nin.run`
+  provides that. Plain-HTTP tailnet binds still work as a browser page but are
+  not installable as a PWA.
+- **There is no offline shell by design.** `/sw.js` has no `fetch` handler and
+  does no caching; it only exists so the origin can be installed and so old
+  service-worker lifecycle updates settle. Every reload still goes straight to
+  the daemon's `cache-control: no-store` assets, which keeps `pixip refresh` and
+  the header reload immediate and predictable.
+- Registration never asks for notification permission. Web push / notification
+  handlers are deliberately not part of this shell (tracked in
+  `backlog/90-web-push-notifications.md`).
+- Icons are served with `image/png` and the manifest with
+  `application/manifest+json` in both dev mode and `--serious-mode`.
+- The 360–390 px phone layout is unchanged; the new meta tags and icons add no
+  DOM or layout surface.
+
 ## Options file
 
 `<data-dir>/pixip.toml` sets program defaults for that data dir: `host`, `port`,
