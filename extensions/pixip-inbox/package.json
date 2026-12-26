@@ -2,7 +2,7 @@
 	"name": "pixip-inbox",
 	"version": "0.1.0",
 	"private": true,
-	"description": "inbox_send: let a Pi agent leave a durable message in the pixip dashboard inbox",
+	"description": "inbox: let a Pi agent send, list and read durable messages and manage HTML reports in the pixip dashboard inbox",
 	"type": "module",
 	"license": "Unlicense",
 	"keywords": [

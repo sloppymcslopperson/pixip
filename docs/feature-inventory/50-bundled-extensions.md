@@ -28,11 +28,11 @@ pixip ships three optional Pi extensions and one built-in surface for extension 
 
 ## What ships
 
-| Package | Tool | What the user sees |
-| --- | --- | --- |
-| `pixip-questionnaire` | `questionnaire` | An inline A2UI panel in pixip, a tabbed TUI widget, or sequential dialogs |
-| `pixip-show-image` | `show_image_to_user` | A thumbnail on the tool card, or a `file://` link in a plain TUI |
-| `pixip-inbox` | `inbox_send`, `inbox_report` | A message in the dashboard inbox; the inbox page is a separate area |
+| Package               | Tool                                       | What the user sees                                                        |
+| --------------------- | ------------------------------------------ | ------------------------------------------------------------------------- |
+| `pixip-questionnaire` | `questionnaire`                            | An inline A2UI panel in pixip, a tabbed TUI widget, or sequential dialogs |
+| `pixip-show-image`    | `show_image_to_user`                       | A thumbnail on the tool card, or a `file://` link in a plain TUI          |
+| `pixip-inbox`         | `inbox` (`send`, `report`, `list`, `read`) | A message in the dashboard inbox; the inbox page is a separate area       |
 
 The extensions are ordinary Pi packages. pixip registers none of them itself: it spawns the real `pi` binary and shares the user's extension set, so a tool exists in a session exactly when that session loads the package.
 
@@ -80,7 +80,7 @@ The result carries `details: {path, caption?, bytes, thumbnail, overSourceLimit,
 
 Extensions can decorate the footer with Pi's fire-and-forget UI requests, `setStatus` and `setWidget`. They are not dialogs: nothing blocks, nothing waits for an answer, and the agent does not see them.
 
-A status is a keyed string. pixip shows the current statuses joined into one dim footer line in first-seen order, using ` · ` between entries; updating an existing key replaces it in place, and an empty or missing string removes that key. No keys means the line is hidden entirely, so a session with no such extension looks exactly like it always did. Status text may contain ANSI styling, escaped before it becomes HTML.
+A status is a keyed string. pixip shows the current statuses joined into one dim footer line in first-seen order, using `·` between entries; updating an existing key replaces it in place, and an empty or missing string removes that key. No keys means the line is hidden entirely, so a session with no such extension looks exactly like it always did. Status text may contain ANSI styling, escaped before it becomes HTML.
 
 A widget is a keyed block of plain text lines with a placement of above or below the footer. Above-widgets sit above the status line and below-widgets below it, each in first-seen key order. Lines preserve newlines and wrap; a widget taller than about nine lines scrolls inside its own box rather than pushing the footer off-screen. An empty line array removes the key.
 
@@ -102,7 +102,7 @@ pi install /path/to/pixip/extensions/pixip-inbox
 
 `pixip-questionnaire` replaces the older `pi_questionare`, but installing it does not touch the old package. The documented migration is install, try the new tool in a pixip session, then `pi list`, then `pi remove /path/to/pi_questionare`. Removal changes that user's Pi settings only (or the project settings for a `-l` install). Keeping both installed is not dangerous; it just leaves two similar tools visible to the model.
 
-The no-shim rule is what makes this safe. pixip does not wrap Pi's extension API, intercept a tool call or translate an extension's UI request into something private. `show_image_to_user` returns a normal Pi tool result, `questionnaire` uses the shared `pixip-panel` client then normal Pi custom/dialog calls, and `inbox_send` is a normal POST to the daemon. An extension that predates pixip keeps working because pixip never asks it to know about pixip.
+The no-shim rule is what makes this safe. pixip does not wrap Pi's extension API, intercept a tool call or translate an extension's UI request into something private. `show_image_to_user` returns a normal Pi tool result, `questionnaire` uses the shared `pixip-panel` client then normal Pi custom/dialog calls, and `inbox` is a normal POST/GET to the daemon. An extension that predates pixip keeps working because pixip never asks it to know about pixip.
 
 ## Wireframes
 
@@ -261,11 +261,11 @@ The TUI path is `ctx.ui.custom` from `@earendil-works/pi-tui`; the dialog path u
 
 ### Inbox tool seam
 
-`inbox_send` and `inbox_report` POST to `${PIXIP_DAEMON_URL}/api/inbox[ /reports]`, with `Authorization: Bearer ${PIXIP_INBOX_TOKEN}` only when the token is set. The hub injects both variables into each child and owns `inbox.json` and `reports/`; the extension never guesses an address and never writes files. Failures (missing daemon, bad token, validation, oversize) come back as tool error text. `announceInbox()` is a best-effort `POST /api/inbox/extension` with a 5 s timeout whose failure is ignored. `REPORT_ACTIONS` and `INBOX_PURPOSES` are the single source for schema enum and runtime checks.
+One `inbox` tool registers `send`, `report`, `list` and `read` actions. `send` and `report` POST to `${PIXIP_DAEMON_URL}/api/inbox` and `/api/inbox/reports`; `list` GETs `/api/inbox`; `read` GETs `/api/inbox?all=1&filter=all` (which also carries deleted tombstones), accepts a full `[pixip-ref=inbox/<id>]` tag, bare id or unique prefix via the shared ref grammar, and optionally POSTs `/api/inbox/:id/read` when `markRead: true`. All requests send `Authorization: Bearer ${PIXIP_INBOX_TOKEN}` only when the token is set. The hub injects `PIXIP_DAEMON_URL` and the token into each child and owns `inbox.json` and `reports/`; the extension never guesses an address, never reads or writes `inbox.json`, and requires the daemon (offline resolution is `pixip ref`). Failures (missing daemon, bad token, validation, oversize, unknown action/fields) come back as tool error text. `announceInbox()` is a best-effort `POST /api/inbox/extension` with a 5 s timeout whose failure is ignored. `REPORT_ACTIONS`, `INBOX_ACTIONS`, `INBOX_LIST_FILTERS` and `INBOX_PURPOSES` are the single source for schema enum and runtime checks.
 
 ### No-shim invariant
 
-The three tools are registered with `pi.registerTool`. Inline panels use the shared `pixip-panel` client and the direct extension-to-hub channel, which rides the existing `panel` pending-UI frame; stock Pi and Pi-Bolt both work. Nothing in the hub parses A2UI, rewrites a tool result or special-cases a package, so an existing Pi extension behaves identically inside and outside pixip.
+The bundled tools are registered with `pi.registerTool`. Inline panels use the shared `pixip-panel` client and the direct extension-to-hub channel, which rides the existing `panel` pending-UI frame; stock Pi and Pi-Bolt both work. Nothing in the hub parses A2UI, rewrites a tool result or special-cases a package, so an existing Pi extension behaves identically inside and outside pixip.
 
 ## Boundaries
 

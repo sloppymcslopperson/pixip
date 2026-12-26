@@ -62,6 +62,8 @@ export interface InboxList {
 	unread: number;
 	total: number;
 	limit: number;
+	/** Present only when `filter.all` is set: deleted ids so callers can tell "deleted" from "unknown". */
+	deleted?: InboxTombstone[];
 }
 
 export interface InboxFilter {

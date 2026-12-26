@@ -1,5 +1,5 @@
 ---
-grilled: false
+grilled: true
 project: pixip
 ---
 
@@ -26,3 +26,11 @@ Collapse `inbox_send` and `inbox_report` into one `inbox` tool with an `action` 
 
 ### Constraints
 No new private Pi extension API; keep the hub-transparent REST/CLI boundary and the `PIXIP_INBOX_TOKEN` bearer handling. Do not change the inbox data model unless a route genuinely needs it; prefer reusing existing `GET /api/inbox` and the shared ref grammar in `src/reftags.ts`.
+
+### Decisions
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): One tool named `inbox` with a required `action` of `send` | `report` | `list` | `read`; the legacy `INBOX_SEND_TOOL`/`REPORT_TOOL` constants remain exported for callers. Follows the merged `agents` tool convention.
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): The nested report action field is `reportAction` (top-level fields `name`, `html`, `existingHtml`, `path`, `filename`, `asset` stay flat) so it never collides with the tool `action`. Per-action field ownership is validated (`action "list" does not accept ref`); unrecognized extra fields are ignored. `inbox({})` prints the tool help and `inbox({action:"report"})` prints the report help, preserving the old report tool's no-argument help behaviour.
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): `list` exposes `filter` (`all` default, `unread`, `read`), `archived` (boolean, lists archived instead of active) and `purpose`, mirroring `GET /api/inbox`. It returns summaries without bodies in `details` (body stripped) and performs only GETs, so it never marks anything read.
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): `read` parses `ref` with the shared `parseRefTag` grammar from `src/reftags.ts` (full tag, bare id, or unique id prefix), returns metadata plus the body capped at 4096 chars with the same truncation note as `pixip ref`, and is non-mutating by default; `markRead: true` is the opt-in POST to `/api/inbox/:id/read`. Deleted, unknown and ambiguous refs return clear tool errors matching `pixip ref`.
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): Offline story — the extension stays a pure REST client that requires `PIXIP_DAEMON_URL` and never reads `inbox.json` or guesses a data dir; with the daemon down it returns an actionable error pointing at the offline `pixip ref` CLI, which is documented as the offline path.
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): To distinguish deleted from unknown refs through REST without changing the inbox data model, `GET /api/inbox` with `all=1` also returns `deleted` tombstones (from the existing store); the extension's `read` reuses that one route for archived and deleted lookup.

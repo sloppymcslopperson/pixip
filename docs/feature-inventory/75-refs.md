@@ -30,11 +30,11 @@ A reference is a stable textual pointer to one message: a sent user message, a l
 
 ## What a reference points at
 
-| Kind | Shape | Example |
-| --- | --- | --- |
-| history entry | `history/<logicalSessionId>/<entryId>` | `[pixip-ref=history/7c1e9a2b/3f9a1c]` |
+| Kind                 | Shape                                               | Example                                                    |
+| -------------------- | --------------------------------------------------- | ---------------------------------------------------------- |
+| history entry        | `history/<logicalSessionId>/<entryId>`              | `[pixip-ref=history/7c1e9a2b/3f9a1c]`                      |
 | history live message | `history/<logicalSessionId>/msg:<role>:<timestamp>` | `[pixip-ref=history/7c1e9a2b/msg:assistant:1735689600123]` |
-| inbox message | `inbox/<inboxMessageId>` | `[pixip-ref=inbox/6f1c2b3a-4d5e-6f70-8192-a3b4c5d6e7f8]` |
+| inbox message        | `inbox/<inboxMessageId>`                            | `[pixip-ref=inbox/6f1c2b3a-4d5e-6f70-8192-a3b4c5d6e7f8]`   |
 
 A **history** ref addresses one transcript entry. The preferred form uses Pi's entry id, stable in the JSONL and carried by a snapshot block. The `msg:` form exists for a live-painted block before Pi assigns an entry id; it uses the same coverage key the hub derives for user and assistant messages. The entry id is the durable pointer once persisted.
 
@@ -94,19 +94,19 @@ For a history tag it finds the logical session in the active index or archive/tr
 
 For an inbox tag it reads `inbox.json`, including archived messages, and prints subject, purpose, sender and creation time before the body, also capped at 4 KB. `--json` emits a stable object with kind, tag, role, time, session summary, entry id, message key, text, truncation flag, subject, purpose and sender.
 
-A valid but unresolved target — unknown session or entry, deleted session, unknown or deleted inbox message — exits `2`. A malformed tag, missing argument or wrong flag is a usage error and exits `1`. The CLI and UI share grammar and address but resolve from different sources: the UI uses live sessions, loaded windows and the inbox API, while the CLI uses the data directory alone and must understand archive and trash layouts. A target the UI cannot label yet may still resolve with the CLI, and vice versa.
+Inside a pixip session the `pixip-inbox` extension exposes the same inbox lookup to an agent through `inbox({action:"read", ref})`: it takes the full `[pixip-ref=inbox/<id>]` tag, a bare id or a unique id prefix, resolves through the daemon REST API, and returns the same metadata and 4 KB-capped body; deleted, unknown and ambiguous refs are clear tool errors. It marks nothing read unless `markRead: true`. Offline with the daemon stopped, `pixip ref` remains the resolver. A malformed tag, missing argument or wrong flag is a usage error and exits `1`. The CLI and UI share grammar and address but resolve from different sources: the UI uses live sessions, loaded windows and the inbox API, while the CLI uses the data directory alone and must understand archive and trash layouts. A target the UI cannot label yet may still resolve with the CLI, and vice versa.
 
 ## Failure paths
 
-| Situation | Transcript | Composer | CLI |
-| --- | --- | --- | --- |
-| Malformed or non-ref text | escaped prose | plain text | usage error, exit 1 |
-| Target not loaded yet | literal tag | `unresolved` chip | resolves from JSONL |
-| Unknown session or entry | literal tag | `unresolved` chip, still sends | exit 2, unknown |
-| Archived session | resolves with name | resolves with name | resolves, `(archived)` |
-| Deleted session | literal tag | `unresolved` chip | exit 2, was deleted |
-| Inbox archived | resolves | resolves | resolves |
-| Inbox deleted | literal tag | `unresolved` chip | exit 2, was deleted |
+| Situation                 | Transcript         | Composer                       | CLI                    |
+| ------------------------- | ------------------ | ------------------------------ | ---------------------- |
+| Malformed or non-ref text | escaped prose      | plain text                     | usage error, exit 1    |
+| Target not loaded yet     | literal tag        | `unresolved` chip              | resolves from JSONL    |
+| Unknown session or entry  | literal tag        | `unresolved` chip, still sends | exit 2, unknown        |
+| Archived session          | resolves with name | resolves with name             | resolves, `(archived)` |
+| Deleted session           | literal tag        | `unresolved` chip              | exit 2, was deleted    |
+| Inbox archived            | resolves           | resolves                       | resolves               |
+| Inbox deleted             | literal tag        | `unresolved` chip              | exit 2, was deleted    |
 
 A ref from another pixip data directory is unknown: the address is local, not a global URL. A session in another repository still resolves if it is in the same data directory; output names its cwd and branch. Archive keeps the JSONL and metadata for restore or lookup. Delete leaves the active set and a bounded tombstone, so a copied ref produces a clear refusal instead of looking like a typo.
 

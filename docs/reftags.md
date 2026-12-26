@@ -57,4 +57,11 @@ For an agent without pixip, resolve a history tag from `sessions.json` plus the
 JSONL: find the logical session, pick the JSONL file that contains the entry id
 (or the message with the covering role/timestamp), and read that entry. Inbox
 tags resolve from `<data-dir>/inbox.json`. Ticket 40 adds `pixip ref` for the
-same lookup with `--json`.
+same lookup with `--json`, and it is the offline path when the daemon is down.
+
+Inside a pixip session the opt-in `pixip-inbox` extension registers an `inbox`
+tool whose `read` action takes the full `[pixip-ref=inbox/<id>]` tag, a bare id
+or a unique id prefix. It resolves through the daemon's REST API (not
+`inbox.json` directly) and returns the same subject, purpose, sender, time and
+4 KB-capped body; deleted, unknown and ambiguous refs come back as clear tool
+errors matching `pixip ref`. Use `pixip ref` when no daemon is running.
