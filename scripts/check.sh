@@ -4,6 +4,16 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# Tools installed by scripts/install-tools.sh live in GOBIN or GOPATH/bin.
+if command -v go >/dev/null 2>&1; then
+  tool_bin="$(go env GOBIN)"
+  if [ -z "$tool_bin" ]; then
+    tool_bin="$(go env GOPATH)/bin"
+  fi
+  PATH="$tool_bin:$PATH"
+  export PATH
+fi
+
 missing=0
 for tool in go gofmt golangci-lint gosec govulncheck gitleaks; do
   if ! command -v "$tool" >/dev/null 2>&1; then

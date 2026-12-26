@@ -2,6 +2,16 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+# Tools installed by scripts/install-tools.sh live in GOBIN or GOPATH/bin.
+if command -v go >/dev/null 2>&1; then
+  tool_bin="$(go env GOBIN)"
+  if [ -z "$tool_bin" ]; then
+    tool_bin="$(go env GOPATH)/bin"
+  fi
+  PATH="$tool_bin:$PATH"
+  export PATH
+fi
+
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "error: gitleaks not found on PATH; run ./scripts/install-tools.sh" >&2
   exit 1
