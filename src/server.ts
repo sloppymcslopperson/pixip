@@ -1439,6 +1439,9 @@ async function handleCommand(
 			case "abort":
 				await hub.abort(sessionId);
 				break;
+			case "abort_bash":
+				await hub.abortBash(sessionId);
+				break;
 			case "continue":
 				// Exactly one continuation prompt; the hub refuses a second one because
 				// the first clears the interrupted marker synchronously.

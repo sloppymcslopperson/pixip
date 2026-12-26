@@ -649,3 +649,10 @@ export async function abort(this: any, id: string): Promise<void> {
 	const live = this.require(id);
 	await live.proc.command({ type: "abort" });
 }
+
+/** Cancel only the running `!`/`!!` bash command (Pi RPC `abort_bash`). */
+export async function abortBash(this: any, id: string): Promise<void> {
+	const live = this.require(id);
+	if (!live.bashId) return;
+	await live.proc.command({ type: "abort_bash" });
+}

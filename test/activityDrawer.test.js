@@ -149,6 +149,16 @@ describe("activity drawer entries", () => {
 		assert.match(bash, /bash · exit 0/);
 		assert.match(bash, /npm test/);
 		assert.match(bash, /all green/);
+		assert.doesNotMatch(bash, /bash-abort/);
+
+		const runningBash = activityItemHtml({
+			id: "live:bash:b2",
+			kind: "bash",
+			bashId: "b2",
+			message: { command: "sleep 30", output: "", running: true },
+		});
+		assert.match(runningBash, /bash · running…/);
+		assert.match(runningBash, /class="bash-abort"/);
 	});
 
 	it("renders the complete call arguments from a drawer item", () => {

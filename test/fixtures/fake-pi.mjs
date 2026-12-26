@@ -149,6 +149,9 @@ let duringSent = false;
 // A delayed compaction keeps its command id so `abort` can cancel it and answer
 // the still-pending `compact` the way Pi does (an error response, no boundary).
 let pendingCompaction = null;
+// A delayed bash keeps its respond closure so `abort_bash` can settle it as
+// cancelled (the RPC contract real Pi provides) instead of firing later.
+let pendingBash = null;
 
 function handle(line) {
 	let command;
@@ -427,17 +430,36 @@ function handle(line) {
 			});
 			const chunks = env.FAKE_PI_BASH_DELTA ? [env.FAKE_PI_BASH_DELTA] : ["out-1\n", "out-2\n"];
 			for (const delta of chunks) send({ type: "bash_execution_update", id: command.id, delta });
-			const respond = () =>
+			const respond = (aborted = false) => {
+				const cancelled = aborted || env.FAKE_PI_BASH_CANCELLED === "1";
 				ok(command.id, "bash", {
 					output: env.FAKE_PI_BASH_OUTPUT ?? chunks.join(""),
-					exitCode: Number(env.FAKE_PI_BASH_EXIT ?? 0),
-					cancelled: env.FAKE_PI_BASH_CANCELLED === "1",
+					...(cancelled ? {} : { exitCode: Number(env.FAKE_PI_BASH_EXIT ?? 0) }),
+					cancelled,
 					truncated: env.FAKE_PI_BASH_TRUNCATED === "1",
 					...(env.FAKE_PI_BASH_FULL_OUTPUT ? { fullOutputPath: env.FAKE_PI_BASH_FULL_OUTPUT } : {}),
 				});
+			};
 			const bashDelay = Number(env.FAKE_PI_BASH_DELAY_MS ?? 0);
-			if (bashDelay > 0) return void setTimeout(respond, bashDelay);
-			return respond();
+			if (bashDelay > 0) {
+				const timer = setTimeout(() => {
+					pendingBash = null;
+					respond(false);
+				}, bashDelay);
+				pendingBash = { id: command.id, timer, respond };
+				return;
+			}
+			return respond(false);
+		}
+		case "abort_bash": {
+			logRecord({ type: "abort_bash", id: command.id });
+			if (pendingBash) {
+				clearTimeout(pendingBash.timer);
+				const { respond } = pendingBash;
+				pendingBash = null;
+				respond(true);
+			}
+			return ok(command.id, "abort_bash", {});
 		}
 		default:
 			return ok(command.id, command.type, {});

@@ -220,7 +220,11 @@ async function bootFixture() {
 	await run("git", ["-C", repo, "add", "file.txt"], { env: gitEnv });
 	await run("git", ["-C", repo, "commit", "-m", "init"], { env: gitEnv });
 
-	const hub = hubFor(paths, {}, { FAKE_PI_ENTRIES: JSON.stringify(entries), FAKE_PI_COMPACTION_DURATION_MS: "1200" });
+	const hub = hubFor(
+		paths,
+		{},
+		{ FAKE_PI_ENTRIES: JSON.stringify(entries), FAKE_PI_COMPACTION_DURATION_MS: "1200", FAKE_PI_BASH_DELAY_MS: "4000" },
+	);
 	const server = await startServer({
 		host: "127.0.0.1",
 		port: 0,
@@ -931,6 +935,39 @@ async function runComposerFlow(page, base, sessionId, paths, viewport) {
 	);
 	await logHas(paths, (record) => record.type === "prompt" && record.text === text, `prompt ${text}`);
 	await checkNoOverflow(page, "composer submit");
+}
+
+async function runBashAbortFlow(page, base, sessionId, paths, viewport) {
+	await page.goto(`${base}?flow=bash#s=${sessionId}`, { waitUntil: "domcontentloaded", timeout: FLOW_TIMEOUT });
+	await waitForSession(page);
+	await setComposer(page, `!sleep 30 # ${viewport.width}`);
+	await page.click("#send");
+	await page.waitForSelector('#log .activity-row[data-activity-live="1"] .activity-chip.bash', {
+		timeout: FLOW_TIMEOUT,
+	});
+	await page.click('#log .activity-row[data-activity-live="1"] .activity-chip.bash');
+	await page.waitForSelector("#activity-drawer:not([hidden]) .bash-entry .bash-abort", {
+		timeout: FLOW_TIMEOUT,
+	});
+	await page.evaluate(() => {
+		const details = document.querySelector("#activity-drawer .bash-entry details");
+		details?.setAttribute("open", "");
+	});
+	await checkNoOverflow(page, "running bash abort card");
+	await page.click("#activity-drawer .bash-abort");
+	await page.waitForFunction(
+		() => {
+			const entry = document.querySelector("#activity-drawer .bash-entry");
+			return entry?.textContent?.includes("bash · cancelled") === true && !entry.querySelector(".bash-abort");
+		},
+		{ timeout: FLOW_TIMEOUT },
+	);
+	await logHas(paths, (record) => record.type === "abort_bash", "abort_bash RPC");
+	await checkNoOverflow(page, "aborted bash card");
+	await page.click("#activity-drawer .activity-drawer-close");
+	await page.waitForFunction(() => document.querySelector("#activity-drawer")?.hidden === true, {
+		timeout: FLOW_TIMEOUT,
+	});
 }
 
 function selectRequest(id) {
@@ -2655,6 +2692,7 @@ async function runViewport(browser, base, fixture, viewport) {
 		await runInboxFlow(page, base);
 		await runWorktreeFlow(page, base, fixture);
 		await runComposerFlow(page, base, fixture.sessionId, fixture.paths, viewport);
+		await runBashAbortFlow(page, base, fixture.sessionId, fixture.paths, viewport);
 		await runRefTagChipsFlow(page, base, fixture.sessionId, fixture);
 		await runRefCopyFlow(page, base, fixture.sessionId, fixture.hub, fixture.paths);
 		await runRefChipNavigationFlow(page, base, fixture.sessionId, fixture);
