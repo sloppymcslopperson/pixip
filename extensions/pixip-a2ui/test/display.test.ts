@@ -3,14 +3,9 @@ import { describe, it } from "node:test";
 
 import { PanelTransportError, type SurfaceChannel, type SurfaceOperation } from "pixip-panel";
 
-import {
-	A2UI_DISPLAY_TOOL_NAME,
-	createA2uiDisplayTool,
-	executeA2uiDisplay,
-	type A2uiDisplaySuccess,
-} from "../src/display.ts";
-import { A2UI_TOOL_NAME } from "../src/tool.ts";
-import { A2UI_DISPLAY_PARAMS } from "../src/schema.ts";
+import { executeA2uiDisplay, type A2uiDisplaySuccess } from "../src/display.ts";
+import { A2UI_TOOL_NAME, createA2uiTool } from "../src/tool.ts";
+import { A2UI_PARAMS } from "../src/schema.ts";
 import type { PanelPayload } from "../src/surface.ts";
 import pixipA2ui from "../src/index.ts";
 
@@ -53,15 +48,22 @@ function recordingChannel(onRequest?: (operation: SurfaceOperation, surfaceId: s
 	return { channel, calls };
 }
 
-function resultText(result: Awaited<ReturnType<typeof executeA2uiDisplay>>): string {
-	return result.content[0]?.type === "text" ? result.content[0].text : "";
+function resultText(result: { content?: Array<{ type?: string; text?: string }> }): string {
+	const first = result.content?.[0];
+	return first?.type === "text" ? (first.text ?? "") : "";
 }
 
-describe("a2ui_display show/update/delete", () => {
+describe("a2ui action display show/update/delete", () => {
 	it("shows a compiled surface by surfaceId and returns structured details immediately", async () => {
 		const { channel, calls } = recordingChannel();
-		const tool = createA2uiDisplayTool({ env: {}, channel });
-		const result = await tool.execute("call-1", SURFACE as never, undefined, undefined, {} as never);
+		const tool = createA2uiTool({ surface: { env: {}, channel } });
+		const result = await tool.execute(
+			"call-1",
+			{ action: "display", ...SURFACE } as never,
+			undefined,
+			undefined,
+			{} as never,
+		);
 		assert.equal(result.isError, undefined);
 		const expected: A2uiDisplaySuccess = { ok: true, operation: "show", surfaceId: "deploy" };
 		assert.deepEqual(result.details, expected);
@@ -144,7 +146,7 @@ describe("a2ui_display show/update/delete", () => {
 	});
 });
 
-describe("a2ui_display validation and limits", () => {
+describe("a2ui action display validation and limits", () => {
 	it("rejects invalid operations and missing surfaceIds before touching the transport", async () => {
 		const { channel, calls } = recordingChannel();
 		const cases: unknown[] = [
@@ -223,29 +225,39 @@ describe("a2ui_display validation and limits", () => {
 		assert.equal(calls.length, 0);
 	});
 
-	it("documents the limits in the tool description and prompt guidelines", () => {
-		const tool = createA2uiDisplayTool({ env: {} });
+	it("documents the limits and blocking/display distinction in the tool description and prompt guidelines", () => {
+		const tool = createA2uiTool({ surface: { env: {} } });
 		const description = String(tool.description);
 		assert.match(description, /200 components/);
 		assert.match(description, /depth 20/);
 		assert.match(description, /256 KiB/);
 		assert.match(description, /16 display surfaces/);
-		assert.equal(tool.name, A2UI_DISPLAY_TOOL_NAME);
-		assert.equal(tool.parameters, A2UI_DISPLAY_PARAMS);
+		assert.match(description, /action:"show" \(blocking\)/);
+		assert.match(description, /action:"display" \(non-blocking\)/);
+		assert.equal(tool.name, A2UI_TOOL_NAME);
+		assert.equal(tool.parameters, A2UI_PARAMS);
 		const guidelines = tool.promptGuidelines as string[];
 		assert.ok(guidelines.some((line) => line.includes("non-blocking")));
 		assert.ok(guidelines.some((line) => line.includes("prompt/steer")));
+		assert.ok(guidelines.some((line) => line.includes('action:"show"') && line.includes("blocking")));
 	});
 });
 
-describe("a2ui_display transport failures and unavailable transports", () => {
+describe("a2ui action display transport failures and unavailable transports", () => {
 	it("returns unavailable when no surface transport exists", async () => {
-		const tool = createA2uiDisplayTool({ env: {} });
-		const result = await tool.execute("call-1", SURFACE as never, undefined, undefined, {} as never);
+		const tool = createA2uiTool({ surface: { env: {} } });
+		const result = await tool.execute(
+			"call-1",
+			{ action: "display", ...SURFACE } as never,
+			undefined,
+			undefined,
+			{} as never,
+		);
 		assert.equal(result.isError, true);
 		const text = resultText(result);
 		assert.match(text, /unavailable/i);
-		assert.match(text, /a2ui_show/);
+		assert.match(text, /action "display"/);
+		assert.match(text, /action "show"/);
 	});
 
 	it("does not fall back to legacy ctx.ui.panel", async () => {
@@ -258,8 +270,14 @@ describe("a2ui_display transport failures and unavailable transports", () => {
 				},
 			},
 		};
-		const tool = createA2uiDisplayTool({ env: {} });
-		const result = await tool.execute("call-1", SURFACE as never, undefined, undefined, ctx as never);
+		const tool = createA2uiTool({ surface: { env: {} } });
+		const result = await tool.execute(
+			"call-1",
+			{ action: "display", ...SURFACE } as never,
+			undefined,
+			undefined,
+			ctx as never,
+		);
 		assert.equal(result.isError, true);
 		assert.match(resultText(result), /unavailable/i);
 		assert.equal(legacyCalled, false);
@@ -283,7 +301,7 @@ describe("a2ui_display transport failures and unavailable transports", () => {
 		assert.equal(result.isError, true);
 		const text = resultText(result);
 		assert.match(text, /status 404/);
-		assert.match(text, /use show/);
+		assert.match(text, /use operation "show"/);
 	});
 
 	it("reports an aborted call before touching the transport", async () => {
@@ -297,7 +315,7 @@ describe("a2ui_display transport failures and unavailable transports", () => {
 	});
 });
 
-describe("a2ui_display registration", () => {
+describe("a2ui registration", () => {
 	function fakePi() {
 		const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 		const tools: Array<Record<string, unknown>> = [];
@@ -329,7 +347,7 @@ describe("a2ui_display registration", () => {
 		}
 	}
 
-	it("registers both tools once when direct surface credentials exist", () => {
+	it("registers the merged tool once when direct surface credentials exist", () => {
 		withEnv({ PIXIP_DAEMON_URL: "http://127.0.0.1:8137/", PIXIP_SESSION_TOKEN: "token" }, () => {
 			const { pi, handlers, tools } = fakePi();
 			pixipA2ui(pi as never);
@@ -338,14 +356,14 @@ describe("a2ui_display registration", () => {
 			start({ type: "session_start" }, { ui: {}, mode: "rpc" });
 			assert.deepEqual(
 				tools.map((tool) => tool["name"]),
-				[A2UI_TOOL_NAME, A2UI_DISPLAY_TOOL_NAME],
+				[A2UI_TOOL_NAME],
 			);
 			start({ type: "session_start" }, { ui: {}, mode: "rpc" });
-			assert.equal(tools.length, 2, "session_start does not double-register");
+			assert.equal(tools.length, 1, "session_start does not double-register");
 		});
 	});
 
-	it("does not register a2ui_display for a host with only legacy ctx.ui.panel", () => {
+	it("registers the merged tool for a host with only legacy ctx.ui.panel", () => {
 		withEnv({}, () => {
 			const { pi, handlers, tools } = fakePi();
 			pixipA2ui(pi as never);

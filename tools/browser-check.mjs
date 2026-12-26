@@ -1485,7 +1485,7 @@ async function runPanelFlow(page, base, sessionId) {
 				),
 			FLOW_TIMEOUT,
 		).catch(() => {
-			throw new Error("a2ui_show fixture Approve did not send the resolved action context");
+			throw new Error("a2ui tool fixture Approve did not send the resolved action context");
 		});
 		await checkNoOverflow(page, "A2UI tool fixture");
 
