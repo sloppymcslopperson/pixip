@@ -278,7 +278,7 @@ unless the user explicitly asks.
 ## Options file
 
 `<data-dir>/pixip.toml` sets program defaults for that data dir: `host`, `port`,
-`idle_ms`, `title_model`, the optional `[pi]` pin (`bin`, `version`,
+`idle_ms`, `title_model`, `public_url`, the optional `[pi]` pin (`bin`, `version`,
 `pi_version`, `sha256`), and the `[pending_ui]` timeouts (`timeout_ms`,
 `open_timeout_ms`, `more_time_ms`, `reask_reply_ms`). It is unrelated to
 `pixip.json`, the per-session command policy. The file is read once at startup
@@ -286,6 +286,18 @@ unless the user explicitly asks.
 always win. A missing file is created with a commented example; a malformed file
 or an unknown key refuses startup and names the path instead of quietly using
 different defaults.
+
+`public_url` (or `--public-url`) is the optional browser-facing origin agents
+should mention and link to, for example `https://pixip.ro.nin.run`; it must be
+an absolute `http://` or `https://` origin with no path, query or userinfo.
+When it is unset the hub remembers the last origin a browser reached it through
+from `Host` plus `X-Forwarded-Proto`/`X-Forwarded-Host` (live, no restart), and
+before any browser request it falls back to the bind URL. Those proxy headers
+are untrusted informational input only: they never affect authentication, the
+`Origin` check or the CSRF guard, and the observed origin is kept in memory
+only, never written to disk. `PIXIP_DAEMON_URL` remains the child's working RPC
+base; children also receive `PIXIP_PUBLIC_URL` for the resolved public origin,
+and `GET /api/info` exposes it as `publicUrl`.
 
 `pixip protect` marks one session as excluded from the dashboard's bulk archive
 (the protected row shows a purple dot). With no id it uses the caller's
@@ -340,7 +352,8 @@ inbox is empty, the dashboard bar stays hidden instead of showing dead chrome.
 The flag lives in daemon memory, so a restart re-learns it from the next Pi child
 that loads the extension. `--inbox-token` (or `PIXIP_INBOX_TOKEN`) turns on the
 `Authorization: Bearer` seam for the API and passes the same token to Pi
-children; it is off by default. Every child gets `PIXIP_DAEMON_URL` regardless.
+children; it is off by default. Every child gets `PIXIP_DAEMON_URL` and
+`PIXIP_PUBLIC_URL` regardless.
 
 ### HTML reports
 
@@ -403,8 +416,15 @@ pixip agents send <target> <message> [--json]
 
 Each row has the current Pi id, stable logical id, name, state, cwd, repo,
 branch/worktree, `awaitingUser`, `lastActivity`, `isSelf` and an absolute URL
-like `http://127.0.0.1:8137/#s=<id>` that opens that session. The calling
-session (`PIXIP_SESSION_ID`) is marked and sorted first. `--all` adds archived
+such as `http://127.0.0.1:8137/#s=<id>` or `https://pixip.ro.nin.run/#s=<id>`
+that opens that session. Links use the watch's browser-facing origin:
+configured `public_url` wins, then the last browser-observed `Host` plus
+`X-Forwarded-Proto`/`X-Forwarded-Host`, then the current request's origin, then
+the bind URL (`PIXIP_DAEMON_URL` fallback); direct plain-HTTP requests keep
+working. The same resolved origin is `publicUrl` in the `GET /api/agents`
+envelope and in `/api/info`, and is injected as `PIXIP_PUBLIC_URL` on every Pi
+child. The calling session (`PIXIP_SESSION_ID`) is marked and sorted first.
+`--all` adds archived
 and trash sessions, marked `archive` or `trash`; without it only active board
 sessions are returned. `--cwd` and `--repo` match exact resolved paths,
 `--state` is one of `starting`, `idle`, `busy`, `stopped`, `error`, and
@@ -418,7 +438,8 @@ id prefix. Archived and trash sessions require an explicit id. A stopped target
 is attached, an archived/trash target is restored, and a busy target is
 steered; the prompt is prefixed with `[pixip-agent=<sender>]`. The response is
 the delivery acknowledgement, including the target URL, and `GET /api/agents`
-returns `{"agents":[...],"count":N}` with active `lastDelivery` rows. The
+returns `{"agents":[...],"count":N,"publicUrl":"..."}` with active
+`lastDelivery` rows. The
 extension `extensions/pixip-agents` is the agent face:
 
 ```bash

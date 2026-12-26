@@ -45,6 +45,7 @@ describe("options file parsing", () => {
 				"port = 9000",
 				"idle_ms = 1234",
 				'title_model = "p/cheap"',
+				'public_url = "https://pixip.example/"',
 				"[pi]",
 				'bin = "/opt/pi-bolt/pi"',
 				'version = "1.6.0"',
@@ -63,6 +64,7 @@ describe("options file parsing", () => {
 			port: 9000,
 			idleMs: 1234,
 			titleModel: "p/cheap",
+			publicUrl: "https://pixip.example",
 			pi: { bin: "/opt/pi-bolt/pi", version: "1.6.0", piVersion: "1.10.0", sha256: "abc" },
 			pendingUiTimeoutMs: 111,
 			pendingUiOpenTimeoutMs: 222,
@@ -110,6 +112,15 @@ describe("options file parsing", () => {
 			/"pending_ui\.timeout_ms" must be a number/,
 		);
 		assert.throws(() => parseOptionsFile("[pi]\nversion = 6\n", "/x/pixip.toml"), /"pi\.version" must be a string/);
+		assert.throws(() => parseOptionsFile("public_url = 5", "/x/pixip.toml"), /"public_url" must be a string/);
+		assert.throws(
+			() => parseOptionsFile('public_url = "ftp://pixip.example"', "/x/pixip.toml"),
+			/"public_url": must use http:\/\/ or https:\/\//,
+		);
+		assert.throws(
+			() => parseOptionsFile('public_url = "https://pixip.example/sub"', "/x/pixip.toml"),
+			/"public_url": must be an origin without a path/,
+		);
 	});
 });
 
@@ -173,6 +184,52 @@ describe("precedence", () => {
 		} finally {
 			await stopDaemon(dataDir);
 		}
+	});
+
+	it("applies public_url from pixip.toml and lets --public-url override it", async () => {
+		const dataDir = await tempRoot("pixip-options-public-url-");
+		await writeFile(
+			optionsFilePath(dataDir),
+			`public_url = "https://file.example/"\n[pi]\nbin = ${JSON.stringify(FIXTURE)}\n`,
+		);
+		const started = await cli(["daemon", "--data-dir", dataDir, "--port", "0"]);
+		assert.equal(started.code, 0, started.stderr);
+		try {
+			const first = await readDaemonState(dataDir);
+			assert.ok(first);
+			const info = (await (await fetch(new URL("api/info", first.url))).json()) as { publicUrl?: string };
+			assert.equal(info.publicUrl, "https://file.example");
+		} finally {
+			await stopDaemon(dataDir);
+		}
+
+		const flagged = await cli([
+			"daemon",
+			"--data-dir",
+			dataDir,
+			"--port",
+			"0",
+			"--public-url",
+			"https://flag.example/",
+		]);
+		assert.equal(flagged.code, 0, flagged.stderr);
+		try {
+			const second = await readDaemonState(dataDir);
+			assert.ok(second);
+			assert.ok(second.args.includes("--public-url"));
+			assert.ok(second.args.includes("https://flag.example"));
+			const info = (await (await fetch(new URL("api/info", second.url))).json()) as { publicUrl?: string };
+			assert.equal(info.publicUrl, "https://flag.example");
+		} finally {
+			await stopDaemon(dataDir);
+		}
+	});
+
+	it("rejects a malformed --public-url", async () => {
+		const dataDir = await tempRoot("pixip-options-public-url-bad-");
+		const result = await cli(["run", "--data-dir", dataDir, "--public-url", "ftp://pixip.example"]);
+		assert.equal(result.code, 1);
+		assert.match(result.stderr, /--public-url: must use http:\/\/ or https:\/\//);
 	});
 
 	it("fails the daemon start on a malformed file, naming the path", async () => {

@@ -41,6 +41,7 @@ import { resolveFilterPath } from "../src/agents.ts";
 import { frameNotice, type SessionInfo } from "../src/wire.ts";
 import type { InboxList, InboxView } from "../src/inbox.ts";
 import { OPTION_DEFAULTS, loadOptionsFile, withOptionsFile } from "../src/optionsFile.ts";
+import { normalizePublicOrigin } from "../src/publicUrl.ts";
 import { RefResolutionError, formatRef, parseRefArg, resolveRef } from "../src/refResolve.ts";
 import { spawnEnv } from "../src/spawnEnv.ts";
 import { PiPinMonitor, assertExecutable, type PiPinConfig } from "../src/piPin.ts";
@@ -112,6 +113,8 @@ interface Options {
 	/** How long the timeout re-ask prompt waits for YES/NO. */
 	reaskReplyMs: number;
 	titleModel: string;
+	/** Configured browser-facing origin; empty means observed headers or bind fallback. */
+	publicUrl: string;
 	dev: boolean;
 	/** `--watch`: reload after a debounced change in src/ or extensions/. */
 	watch: boolean;
@@ -216,6 +219,7 @@ function parseArgs(argv: string[], serve = false): Options {
 				pendingUiMoreTimeMs: OPTION_DEFAULTS.pendingUiMoreTimeMs,
 				reaskReplyMs: OPTION_DEFAULTS.reaskReplyMs,
 				titleModel: OPTION_DEFAULTS.titleModel,
+				publicUrl: OPTION_DEFAULTS.publicUrl,
 				dev: true,
 				watch: false,
 				allowCommands: [],
@@ -292,6 +296,9 @@ function parseArgs(argv: string[], serve = false): Options {
 				break;
 			case "--title-model":
 				options.titleModel = next();
+				break;
+			case "--public-url":
+				options.publicUrl = next();
 				break;
 			case "--serious-mode":
 				options.dev = false;
@@ -403,6 +410,7 @@ function parseArgs(argv: string[], serve = false): Options {
 	}
 	if (!Number.isInteger(options.lines) || options.lines < 1) throw new Error("--lines must be 1 or more");
 	if (!Number.isFinite(options.timeoutS) || options.timeoutS < 0) throw new Error("--timeout must be 0 or more");
+	options.publicUrl = options.publicUrl.trim() ? normalizePublicOrigin(options.publicUrl, "--public-url") : "";
 	if (!Number.isInteger(options.inboxLimit) || options.inboxLimit < 1) {
 		throw new Error("--inbox-limit must be an integer of 1 or more");
 	}
@@ -461,6 +469,11 @@ function printHelp(): void {
                       (default 60000 = 1m)
   --title-model <p/id> model for the automatic 3-5 word session label
                       (default: the session's current model; env: PIXIP_TITLE_MODEL)
+  --public-url <origin>
+                      browser-facing origin agents should mention and link to
+                      (default: the last browser-observed Host plus
+                      X-Forwarded-Proto/X-Forwarded-Host, then the bind URL;
+                      also pixip.toml public_url)
   --serious-mode      host pixip as a stable service: serve client assets from
                       the startup snapshot and disable the dev panel fixture.
                       Dev mode (per-request asset reads) is the default
@@ -641,6 +654,7 @@ function serveArgs(options: Options): string[] {
 	flag("--pending-ui-more-time-ms", String(options.pendingUiMoreTimeMs));
 	flag("--pending-ui-reask-reply-ms", String(options.reaskReplyMs));
 	flag("--title-model", options.titleModel);
+	flag("--public-url", options.publicUrl);
 	args.push("--inbox-limit", String(options.inboxLimit));
 	if (options.inboxToken) args.push("--inbox-token", options.inboxToken);
 	// A path from pixip.toml is left file-backed so a restart re-reads it.
@@ -775,6 +789,7 @@ async function serve(options: Options): Promise<void> {
 		pendingUiMoreTimeMs: options.pendingUiMoreTimeMs,
 		reaskReplyMs: options.reaskReplyMs,
 		titleModel: options.titleModel,
+		...(options.publicUrl ? { publicUrl: options.publicUrl } : {}),
 		inboxLimit: options.inboxLimit,
 		...(options.inboxToken ? { inboxToken: options.inboxToken } : {}),
 		extraPiArgs: [],

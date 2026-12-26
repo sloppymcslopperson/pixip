@@ -112,9 +112,9 @@ Command policy is restrict-only: `<data-dir>/pixip.json` plus `<cwd>/.pixip.json
 
 ## Environment and startup configuration
 
-Serve flags that change behaviour are `--host`, `--port`, `--data-dir`, `--pi`, `--idle-ms`, the three `--pending-ui-*` timeouts (`--pending-ui-timeout-ms`, `--pending-ui-open-timeout-ms`, `--pending-ui-more-time-ms`), `--title-model`, `--serious-mode`, `--watch`, `--inbox-limit`, `--inbox-token`, `--allow-command`, `--deny-command` and `--no-bash`. The pending-UI timeouts are 5 hours with no browser, 10 hours with one, and 2 minutes for a `more time?` card; `0` disables each. `--title-model`/`PIXIP_TITLE_MODEL` selects the model for automatic names.
+Serve flags that change behaviour are `--host`, `--port`, `--data-dir`, `--pi`, `--idle-ms`, the three `--pending-ui-*` timeouts (`--pending-ui-timeout-ms`, `--pending-ui-open-timeout-ms`, `--pending-ui-more-time-ms`), `--title-model`, `--public-url`, `--serious-mode`, `--watch`, `--inbox-limit`, `--inbox-token`, `--allow-command`, `--deny-command` and `--no-bash`. The pending-UI timeouts are 5 hours with no browser, 10 hours with one, and 2 minutes for a `more time?` card; `0` disables each. `--title-model`/`PIXIP_TITLE_MODEL` selects the model for automatic names. `--public-url` (or `public_url` in `<data-dir>/pixip.toml`) sets the browser-facing origin agents should mention and link to; without it the hub remembers the last browser-observed origin from `Host` plus `X-Forwarded-Proto`/`X-Forwarded-Host` (untrusted, memory only, never used for auth/CSRF), falling back to the bind URL.
 
-Startup environment: `PIXIP_DATA_DIR`, `PIXIP_PI`, `PIXIP_TITLE_MODEL` and `PIXIP_INBOX_TOKEN`. Every Pi child receives `PIXIP_SESSION_ID`, `PIXIP_SESSION_TOKEN`, `PIXIP_INSIDE=1`, `PIXIP_DAEMON_URL`, `PIBOLT_NO_AUTO_UPDATE=1` and, when set, `PIXIP_INBOX_TOKEN`. Child spawning strips `PI_SESSION_ID`/`PI_SESSION_FILE` (they describe whichever Pi session started the daemon) and repairs `XDG_RUNTIME_DIR` to a user-owned directory (falling back to `~/.run`) without mutating the daemon's environment. Provider auth, Pi config, `PATH` and proxy variables pass through.
+Startup environment: `PIXIP_DATA_DIR`, `PIXIP_PI`, `PIXIP_TITLE_MODEL` and `PIXIP_INBOX_TOKEN`. Every Pi child receives `PIXIP_SESSION_ID`, `PIXIP_SESSION_TOKEN`, `PIXIP_INSIDE=1`, `PIXIP_DAEMON_URL`, `PIXIP_PUBLIC_URL`, `PIBOLT_NO_AUTO_UPDATE=1` and, when set, `PIXIP_INBOX_TOKEN`. Child spawning strips `PI_SESSION_ID`/`PI_SESSION_FILE` (they describe whichever Pi session started the daemon) and repairs `XDG_RUNTIME_DIR` to a user-owned directory (falling back to `~/.run`) without mutating the daemon's environment. Provider auth, Pi config, `PATH` and proxy variables pass through.
 
 ## Other CLI verbs
 
@@ -255,7 +255,7 @@ Startup environment: `PIXIP_DATA_DIR`, `PIXIP_PI`, `PIXIP_TITLE_MODEL` and `PIXI
 
 ### Backend and env seam
 
-`src/backend.ts` is the single spawn seam: `piRpcBackend.create` returns the RPC child for the configured Pi/Pi-Bolt executable. Startup validates that executable or the `[pi]` pin and fails rather than falling back. `src/spawnEnv.ts` drops `PI_SESSION_ID`/`PI_SESSION_FILE`, repairs `XDG_RUNTIME_DIR` without touching `process.env`, and lets explicit per-child values win. The hub adds `PIXIP_SESSION_ID`, `PIXIP_INSIDE` and `PIXIP_DAEMON_URL`.
+`src/backend.ts` is the single spawn seam: `piRpcBackend.create` returns the RPC child for the configured Pi/Pi-Bolt executable. Startup validates that executable or the `[pi]` pin and fails rather than falling back. `src/spawnEnv.ts` drops `PI_SESSION_ID`/`PI_SESSION_FILE`, repairs `XDG_RUNTIME_DIR` without touching `process.env`, and lets explicit per-child values win. The hub adds `PIXIP_SESSION_ID`, `PIXIP_INSIDE`, `PIXIP_DAEMON_URL` and `PIXIP_PUBLIC_URL`.
 
 ### Data-dir, port and auth boundary
 

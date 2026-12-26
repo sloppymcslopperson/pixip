@@ -1094,6 +1094,7 @@ export async function spawn(
 			PIXIP_INSIDE: "1",
 			...(this.options.dataDir ? { PIXIP_DATA_DIR: this.options.dataDir } : {}),
 			...(this.childDaemonUrl ? { PIXIP_DAEMON_URL: this.childDaemonUrl } : {}),
+			PIXIP_PUBLIC_URL: this.publicUrl,
 			...(this.inboxToken ? { PIXIP_INBOX_TOKEN: this.inboxToken } : {}),
 		},
 		dataDir: this.options.dataDir,

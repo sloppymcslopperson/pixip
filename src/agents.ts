@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 import type { AgentDeliveryReceipt } from "./agentDeliveries.ts";
+import { resolvePublicOrigin, type PublicOriginHeaders } from "./publicUrl.ts";
 import type { StoredSessionInfo } from "./sessionIndex.ts";
 import type { SessionInfo, SessionState, WorktreeInfo } from "./wire.ts";
 
@@ -32,7 +33,7 @@ export interface AgentInfo {
 	awaitingUser: boolean;
 	lastActivity: number;
 	isSelf: boolean;
-	/** Absolute dashboard URL, `http://host:port/#s=<routeId>`. */
+	/** Absolute dashboard URL, `<public origin>/#s=<routeId>`. */
 	url: string;
 	/** Present only when the row came from archive or trash. */
 	stored?: AgentStored;
@@ -55,6 +56,8 @@ export interface AgentFilters {
 export interface AgentList {
 	agents: AgentInfo[];
 	count: number;
+	/** Browser-facing origin used for every row URL (no trailing slash). */
+	publicUrl: string;
 }
 
 export interface AgentSource {
@@ -163,30 +166,30 @@ export function resolveFilterPath(value: string, base = process.cwd()): string {
 	return resolve(base, expanded);
 }
 
+export interface AgentBaseOptions {
+	/** Configured `public_url` / `--public-url`; always wins. */
+	configured?: string;
+	/** Last browser-observed origin remembered by the hub. */
+	observed?: string;
+	/** Bind/daemon URL fallback when nothing else is known. */
+	fallback?: string;
+}
+
 /**
- * Use the host the caller actually reached, so a wildcard bind still produces a
- * usable link. Fall back to the daemon URL when a test or proxy omits `Host`.
+ * Use the browser-facing origin for links: configured, then last observed,
+ * then the current request's `Host` plus `X-Forwarded-Proto`/
+ * `X-Forwarded-Host`, then the bind/daemon URL. Always returns a trailing `/`.
  */
-export function agentBaseUrl(hostHeader: string | undefined, fallback: string | undefined): string {
-	const host = hostHeader?.trim();
-	if (host) {
-		try {
-			const parsed = new URL(`http://${host}`);
-			if (parsed.host) return `http://${parsed.host}/`;
-		} catch {
-			// Ignore malformed Host and use the daemon URL below.
-		}
-	}
-	const base = fallback?.trim();
-	if (base) {
-		try {
-			const parsed = new URL(base);
-			return `${parsed.protocol}//${parsed.host}/`;
-		} catch {
-			// Ignore malformed fallback and use loopback.
-		}
-	}
-	return "http://127.0.0.1/";
+export function agentBaseUrl(
+	headersOrHost: PublicOriginHeaders | string | undefined,
+	fallbackOrOptions?: string | AgentBaseOptions,
+): string {
+	const request = typeof headersOrHost === "string" ? { host: headersOrHost } : headersOrHost;
+	const options: AgentBaseOptions =
+		typeof fallbackOrOptions === "object" && fallbackOrOptions !== null
+			? fallbackOrOptions
+			: { fallback: fallbackOrOptions };
+	return `${resolvePublicOrigin({ ...options, request })}/`;
 }
 
 /** Build the absolute dashboard link for one agent. */
@@ -283,7 +286,11 @@ export async function listAgents(
 		}
 	}
 	const selected = agents.filter((agent) => matches(agent, filters)).sort(compareAgents);
-	return { agents: selected, count: selected.length };
+	return {
+		agents: selected,
+		count: selected.length,
+		publicUrl: baseUrl.replace(/\/$/, ""),
+	};
 }
 
 function candidate(info: SessionInfo | StoredSessionInfo, stored?: AgentStored): AgentCandidate {

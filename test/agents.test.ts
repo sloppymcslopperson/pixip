@@ -101,6 +101,7 @@ describe("GET /api/agents", () => {
 			assert.equal(agent.stored, undefined);
 			const host = new URL(server.url).host;
 			assert.equal(agent.url, `http://${host}/#s=${encodeURIComponent(first.id)}`);
+			assert.equal(result.publicUrl, `http://${host}`);
 			assert.equal(result.agents[1]?.isSelf, false);
 		} finally {
 			await server.close();
@@ -197,7 +198,7 @@ describe("GET /api/agents", () => {
 				["id-new"],
 			);
 			const empty = list((await get(server, "api/agents?query=no-such-agent")).body);
-			assert.deepEqual(empty, { agents: [], count: 0 });
+			assert.deepEqual(empty, { agents: [], count: 0, publicUrl: new URL(server.url).origin });
 		} finally {
 			await server.close();
 			await hub.shutdown();
