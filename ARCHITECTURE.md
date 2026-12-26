@@ -51,7 +51,7 @@ remote terminal.
    read-only re-ask card; the button prompts the agent to issue the same call
    again. A live pending request or a recorded re-ask (even for a stopped
    session) sets `SessionInfo.awaitingUser`; the header subtitle says
-   `waiting for you` with a pink-red dot, and dashboard rows use the same dot.
+   `waiting for you` with a blue dot, and dashboard rows use the same dot.
    `error` outranks waiting, which outranks `idle`, `busy`, `stopped` and
    `starting`; both status and sessions frames are refreshed when it changes.
    The client renders active requests in a collapsible inline surface

@@ -218,7 +218,7 @@ is removed and the reissued panel inherits the shelf-time draft. Dismiss removes
 the record without prompting. Either way the card cannot be replayed twice.
 
 A live pending request, or any recorded re-ask for the session, sets
-`awaitingUser`. The session header then reads `waiting for you` with a pink-red
+`awaitingUser`. The session header then reads `waiting for you` with a blue
 dot, and the dashboard row shows the same dot; precedence is `error`, then
 `waiting`, then `idle`/`busy`/`stopped`/`starting`. A stopped session can still
 read as waiting, because the recorded request outlives the child process. Both
