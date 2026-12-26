@@ -45,7 +45,10 @@ per session:
   and the state;
 - `cwd`, repository, branch and worktree;
 - `awaitingUser`, `lastActivity`, and whether this row is the caller (`isSelf`);
-- an absolute dashboard URL of the form `http://<host>/#s=<id>`.
+- an absolute dashboard URL of the form `<public origin>/#s=<id>`: the
+  configured `public_url` wins, otherwise the last browser-observed
+  `Host`/`X-Forwarded-Proto`/`X-Forwarded-Host` origin, otherwise the request
+  origin or bind URL.
 
 Rows cover live, attached and stopped sessions by default. Archived and trash
 sessions are hidden unless the caller asks for them (`--all` or
@@ -125,7 +128,8 @@ The feature is deliberately one contract with three thin faces:
 
 - **CLI** — `pixip agents list` and `pixip agents send`, with the same filters
   and the same target rules. It works from any shell and needs only
-  `PIXIP_DAEMON_URL`.
+  `PIXIP_DAEMON_URL`; `PIXIP_PUBLIC_URL` carries the resolved browser-facing
+  origin, and `GET /api/info`/`GET /api/agents` expose it as `publicUrl`.
 - **Extension** — the opt-in `pixip-agents` package registers one `agents`
   tool with `list` and `send` actions, so an agent can coordinate from inside
   its turn. pixip does not
@@ -247,7 +251,8 @@ crash.
 ## Technical notes (port-relevant)
 
 **Contract.** Discovery is `GET /api/agents` with `all`, `cwd`, `repo`, `state`,
-`query` and `self` parameters, returning `{"agents":[...],"count":N}`. Sending
+`query` and `self` parameters, returning
+`{"agents":[...],"count":N,"publicUrl":"…"}`. Sending
 is `POST /api/agents/:target/messages` with `{message, sender}`, returning the
 acknowledgement. Both are ordinary REST on the hub; no new websocket frame is
 involved, and the target's transcript only ever sees a normal prompt.
@@ -257,6 +262,11 @@ The session index owns names, ids and stored state. The delivery log is hub
 state, bounded (newest 200), persisted as `<data-dir>/agent-deliveries.json`,
 and only read to decorate discovery rows with `lastDelivery`. The message body is never copied
 into that log; the target's JSONL remains the only transcript.
+
+**Public origin.** Configured `public_url`/`--public-url` outranks the last
+browser-observed origin; observed proxy headers are untrusted, used only for
+informational links, kept in memory, and never feed auth/`Origin`/CSRF checks.
+`PIXIP_PUBLIC_URL` and the `publicUrl` fields expose the same origin to agents.
 
 **Sender identity.** `PIXIP_SESSION_ID` is injected into every Pi child, so the
 extension and the CLI agree on who sent a message. The marker line

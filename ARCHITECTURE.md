@@ -92,7 +92,9 @@ traffic:
   browsers always send `Origin` on cross-site requests, so an absent `Origin`
   cannot be cross-site browser traffic.
 - Refusal happens before any hub work and returns 403; the token is never
-  logged.
+  logged. `X-Forwarded-Proto`/`X-Forwarded-Host` are never consulted by this
+  guard: they only feed the informational public-origin display described under
+  Agent discovery, and are kept in memory, never written to disk.
 
 This is not authentication. It is the floor that makes "no auth" survivable on
 loopback, and the place a real scheme plugs in (bind, Origin/CSRF checks,
@@ -140,12 +142,12 @@ Nothing on the hub or spawn path may require a capability a sandbox removes:
 the command policy file (`pixip.json`): that one is per-session and restrict-only.
 `src/optionsFile.ts` parses the file with `smol-toml` and validates every key.
 
-- Supported keys: `host`, `port`, `idle_ms`, `title_model`, and the
+- Supported keys: `host`, `port`, `idle_ms`, `title_model`, `public_url`, and the
   `[pending_ui]` table (`timeout_ms`, `open_timeout_ms`, `more_time_ms`,
   `reask_reply_ms`).
 - Read once at startup/restart (`run`, `daemon`, `restart`); no hot reload.
 - CLI flags win: `--host`, `--port`, `--idle-ms`, `--title-model`,
-  `--pending-ui-timeout-ms`, `--pending-ui-open-timeout-ms`,
+  `--public-url`, `--pending-ui-timeout-ms`, `--pending-ui-open-timeout-ms`,
   `--pending-ui-more-time-ms`, `--pending-ui-reask-reply-ms`.
 - A missing file is filled with a commented example; a malformed file or an
   unknown key fails startup with the file path, before the daemon binds, rather
@@ -457,7 +459,9 @@ inherited environment, drops `PI_SESSION_ID` and `PI_SESSION_FILE` (which
 describe whichever Pi session started or restarted the daemon), and then applies
 per-child values such as `PIXIP_SESSION_ID`, and sets
 `PIBOLT_NO_AUTO_UPDATE=1` so a compiled Pi-Bolt install cannot auto-update under
-a running daemon. Pi fills in its own session variables for its own shell tools,
+a running daemon. The hub also injects `PIXIP_DAEMON_URL` (working RPC base) and
+`PIXIP_PUBLIC_URL` (resolved browser-facing origin; configured > observed >
+fallback, snapshot at spawn). Pi fills in its own session variables for its own shell tools,
 so no child starts with another session's identity; config, provider auth, PATH
 and proxy variables pass through untouched.
 The CLI restart helper and `startDaemon` use the same helper, so a daemon started
@@ -752,7 +756,8 @@ capability: `GET /api/sessions`,
 (JSON `{cwd, worktree: {branch}, force?}`), `POST /api/worktrees/merge`
 (JSON `{path, into?}`),
 `GET /api/sessions/:id/export.html` and `GET /api/sessions/:id/export.jsonl`
-(both `Content-Disposition: attachment`), `GET /api/info`, `GET /health`
+(both `Content-Disposition: attachment`), `GET /api/info` (`ok`, `wire`,
+`defaultCwd`, `home`, `publicUrl`), `GET /health`
 (`pid`, `startedAt`, `reloads`) and `POST /api/refresh`. Refresh accepts a local
 peer (loopback or the exact bind address) and any peer that presents the page
 token;
@@ -764,13 +769,29 @@ Streaming never uses HTTP requests.
 
 `GET /api/agents` is the read-only contract shared by `pixip agents list` and
 the opt-in `pixip-agents` extension. It returns
-`{"agents":[...],"count":N}` for live, attached and stopped sessions; archive
-and trash rows are hidden unless `all=1`, and then carry `stored: "archive"`
-or `stored: "trash"`. Each row has the current Pi id, stable logical id, name,
-state, cwd, repo, branch/worktree, `awaitingUser`, `lastActivity`, `isSelf`
-and an absolute `url` of `http://<Host>/#s=<current-pi-id>` (logical id as the
-fallback). The URL is built from the request `Host` header, so a wildcard bind
-still yields a usable link; the daemon URL is only a fallback.
+`{"agents":[...],"count":N,"publicUrl":"..."}` for live, attached and stopped
+sessions; archive and trash rows are hidden unless `all=1`, and then carry
+`stored: "archive"` or `stored: "trash"`. Each row has the current Pi id,
+stable logical id, name, state, cwd, repo, branch/worktree, `awaitingUser`,
+`lastActivity`, `isSelf` and an absolute `url` of `<public origin>/#s=<current-pi-id>`
+(logical id as the fallback).
+
+The browser-facing origin is resolved configured > observed > current request >
+fallback (see `src/publicUrl.ts`): `public_url`/`--public-url` wins; otherwise
+the hub remembers the last origin a browser reached it through (page `GET`/`HEAD`
+of `/` or `/index.html`, accepted `/ws` upgrade, or a request carrying
+`X-Forwarded-Proto`/`X-Forwarded-Host`); then the current request's
+`Host`/forwarded headers; then the daemon bind URL, with `http://127.0.0.1` as
+the last resort. Observed origins live in Hub memory only, are never written to
+disk, and never feed authentication, `Origin` checks or the CSRF guard. Scheme
+comes from `X-Forwarded-Proto` (`http`/`https`, default `http`), host from
+`X-Forwarded-Host` when valid else `Host`; malformed, path-bearing or
+userinfo-bearing values are ignored. The same origin is exposed to children as
+`PIXIP_PUBLIC_URL` (alongside the unchanged `PIXIP_DAEMON_URL`), on
+`/api/info` as `publicUrl`, and in the agent-list envelope, so agents can state
+or link to the public address without reading config. Live observation needs no
+restart; a child's environment is fixed at spawn, so later observations show up
+in `/api/info` and API links rather than retroactively in its environment.
 
 `cwd` and `repo` match resolved absolute paths exactly, `state` is one of the
 canonical states, and `query` is a case-insensitive substring over name/id/cwd/
@@ -1420,6 +1441,8 @@ protocol path is still one obvious place to start:
 
 | module                                                                      | owns                                                                                                                                            |
 | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/agents.ts`                                                                 | agent discovery shapes, filtering, target resolution, URL building and `agentBaseUrl()` resolution                  |
+| `src/publicUrl.ts`                                                              | pure public-origin validation and precedence: configured > observed `X-Forwarded-*`/Host > request > bind fallback |
 | `src/backend.ts` + `src/modelsCompat.ts`                                    | spawn seam, backend identity/baseline capabilities, cached `--version` probe, and the version-aware read-only `models.json` compatibility guard |
 | `src/directUi.ts`                                                           | direct panel HTTP contract: 1 MiB body cap, explicit errors, opaque result type                                                                 |
 | `src/rpc.ts`                                                                | LF framing, response correlation, original-record passthrough                                                                                   |

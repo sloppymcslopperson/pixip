@@ -9,7 +9,13 @@ import * as hubStore from "./hubStore.ts";
 import * as hubWorktree from "./hubWorktree.ts";
 import { PENDING_UI_GRACE_MS, PENDING_UI_OPEN_MS, REASK_REPLY_MS } from "./pendingReask.ts";
 import { AgentDeliveryLog, type AgentDeliveryReceipt, type AgentDeliveryRecord } from "./agentDeliveries.ts";
-import type { AgentSendAck, AgentSendRequest } from "./agents.ts";
+import { agentBaseUrl, type AgentSendAck, type AgentSendRequest } from "./agents.ts";
+import {
+	normalizePublicOrigin,
+	observedOriginFromHeaders,
+	resolvePublicOrigin,
+	type PublicOriginHeaders,
+} from "./publicUrl.ts";
 import type { BackendInfo, PiBackend, PiVersionInfo, VersionProbe } from "./backend.ts";
 import { WINDOW_BYTES, WINDOW_ENTRIES } from "./jsonl.ts";
 import type { SearchResponse } from "./search.ts";
@@ -121,6 +127,8 @@ export interface HubOptions {
 	inboxLimit?: number;
 	/** Bearer token for the inbox API; absent means the auth seam is off. */
 	inboxToken?: string;
+	/** Configured browser-facing origin (`public_url` / `--public-url`); wins over observed headers. */
+	publicUrl?: string;
 	log: (message: string) => void;
 }
 
@@ -235,11 +243,18 @@ export class Hub {
 	inboxExtensionSeen = false;
 	/** Daemon URL injected into every Pi child, set once the server is listening. */
 	private daemonUrl?: string;
+	/** Admin-configured browser-facing origin (normalized, no trailing slash). */
+	private readonly configuredPublicOrigin?: string;
+	/** Last browser-observed origin, in memory only; never persisted or used for auth/CSRF. */
+	private observedPublicOrigin?: string;
 	/** Cached per-command version probes; success and failure both stay cached. */
 	private readonly backendVersionProbes = new Map<string, Promise<PiVersionInfo | undefined>>();
 
 	constructor(options: HubOptions) {
 		this.options = options;
+		if (options.publicUrl?.trim()) {
+			this.configuredPublicOrigin = normalizePublicOrigin(options.publicUrl, "public_url");
+		}
 		const dataDir = options.dataDir ?? dirname(options.sessionsDir);
 		this.archiveRoot = join(dataDir, "archive");
 		this.trashRoot = join(dataDir, "trash");
@@ -287,6 +302,41 @@ export class Hub {
 	/** URL children receive as `PIXIP_DAEMON_URL`, when the server is up. */
 	get childDaemonUrl(): string | undefined {
 		return this.daemonUrl;
+	}
+
+	/**
+	 * Remember the browser-facing origin observed on a browser page/upgrade or a
+	 * request carrying proxy headers. Memory only, informational only: this must
+	 * never feed authentication, Origin checks or the CSRF guard, and is never
+	 * written to disk.
+	 */
+	observeBrowserOrigin(headers: PublicOriginHeaders | undefined): void {
+		const origin = observedOriginFromHeaders(headers);
+		if (origin) this.observedPublicOrigin = origin;
+	}
+
+	/** Browser-facing origin without trailing slash: configured > observed > fallback. */
+	resolvePublicUrl(headers?: PublicOriginHeaders): string {
+		return resolvePublicOrigin({
+			...(this.configuredPublicOrigin ? { configured: this.configuredPublicOrigin } : {}),
+			...(this.observedPublicOrigin ? { observed: this.observedPublicOrigin } : {}),
+			...(headers ? { request: headers } : {}),
+			...(this.daemonUrl ? { fallback: this.daemonUrl } : {}),
+		});
+	}
+
+	/** `PIXIP_PUBLIC_URL` value and `/api/info` default when no request headers are at hand. */
+	get publicUrl(): string {
+		return this.resolvePublicUrl();
+	}
+
+	/** Trailing-slash base for agent links, resolving the current request's headers too. */
+	agentBaseUrl(headers?: PublicOriginHeaders): string {
+		return agentBaseUrl(headers, {
+			...(this.configuredPublicOrigin ? { configured: this.configuredPublicOrigin } : {}),
+			...(this.observedPublicOrigin ? { observed: this.observedPublicOrigin } : {}),
+			...(this.daemonUrl ? { fallback: this.daemonUrl } : {}),
+		});
 	}
 
 	// ---------------------------------------------------------------- agents

@@ -148,6 +148,24 @@ describe("cross-site guard", () => {
 		}
 	});
 
+	it("ignores forwarded host/proto headers for the cross-site guard", async () => {
+		const { server } = await boot();
+		const token = await pageToken(server.url);
+		try {
+			assert.equal(
+				await post(server.url, {
+					origin: "https://pixip.ro.nin.run",
+					"x-forwarded-host": "pixip.ro.nin.run",
+					"x-forwarded-proto": "https",
+					"x-pixip-csrf": token,
+				}),
+				403,
+			);
+		} finally {
+			await server.close();
+		}
+	});
+
 	it("accepts the guard when the daemon is bound to a wildcard address", async () => {
 		const paths = await fixtureRoot("pixip-csrf-");
 		await writeFile(join(paths.clientDir, "index.html"), PAGE);

@@ -7,7 +7,7 @@ import { basename, extname, isAbsolute, join, normalize } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 
 import { createDirectory, DirError, listDirectories } from "./dirs.ts";
-import { AgentFilterError, AgentSendError, agentBaseUrl, listAgents, parseAgentFilters } from "./agents.ts";
+import { AgentFilterError, AgentSendError, listAgents, parseAgentFilters } from "./agents.ts";
 import { INBOX_PURPOSES, InboxError, type InboxFilter, type InboxPurpose } from "./inbox.ts";
 import { ReportError } from "./inboxReport.ts";
 import { detectImageMime, MAX_UPLOAD_BYTES, safeUploadName } from "./attachments.ts";
@@ -272,6 +272,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 			socket.destroy();
 			return;
 		}
+		hub.observeBrowserOrigin(req.headers);
 		wss.handleUpgrade(req, socket, head, (ws) => {
 			clients.add(ws);
 			ws.on("close", () => clients.delete(ws));
@@ -326,6 +327,13 @@ async function handleHttp(
 		send(403, JSON.stringify({ error: "cross-site request refused" }));
 		return;
 	}
+	// Browser page loads and proxied requests may update the informational public
+	// origin, in memory only. Never used by the cross-site guard above.
+	const pageRequest =
+		(req.method === "GET" || req.method === "HEAD") && (url.pathname === "/" || url.pathname === "/index.html");
+	const forwardedRequest =
+		req.headers["x-forwarded-proto"] !== undefined || req.headers["x-forwarded-host"] !== undefined;
+	if (pageRequest || forwardedRequest) hub.observeBrowserOrigin(req.headers);
 
 	try {
 		// Dev-only fixture for the A2UI panel path: the client requests it from
@@ -577,7 +585,13 @@ async function handleHttp(
 		if (req.method === "GET" && url.pathname === "/api/info") {
 			send(
 				200,
-				JSON.stringify({ ok: true, wire: WIRE_VERSION, defaultCwd: process.cwd(), home: process.env["HOME"] ?? "" }),
+				JSON.stringify({
+					ok: true,
+					wire: WIRE_VERSION,
+					defaultCwd: process.cwd(),
+					home: process.env["HOME"] ?? "",
+					publicUrl: hub.resolvePublicUrl(req.headers),
+				}),
 			);
 			return;
 		}
@@ -675,7 +689,7 @@ async function handleHttp(
 		if (req.method === "GET" && url.pathname === "/api/agents") {
 			try {
 				const filters = parseAgentFilters(url.searchParams);
-				const baseUrl = agentBaseUrl(req.headers.host, hub.childDaemonUrl);
+				const baseUrl = hub.agentBaseUrl(req.headers);
 				send(200, JSON.stringify(await listAgents(hub, filters, baseUrl, await hub.lastDeliveries())));
 			} catch (error) {
 				if (!(error instanceof AgentFilterError)) throw error;
@@ -707,7 +721,7 @@ async function handleHttp(
 						: "";
 			const sender = typeof parsed["sender"] === "string" ? parsed["sender"] : undefined;
 			try {
-				const baseUrl = agentBaseUrl(req.headers.host, hub.childDaemonUrl);
+				const baseUrl = hub.agentBaseUrl(req.headers);
 				const ack = await hub.sendAgentMessage(
 					{ target, message, ...(sender !== undefined ? { sender } : {}) },
 					baseUrl,

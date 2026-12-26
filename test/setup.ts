@@ -11,6 +11,7 @@ for (const key of [
 	"PIXIP_PI",
 	"PIXIP_DATA_DIR",
 	"PIXIP_DAEMON_URL",
+	"PIXIP_PUBLIC_URL",
 	"PIXIP_INBOX_TOKEN",
 ]) {
 	delete process.env[key];

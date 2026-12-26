@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { parse } from "smol-toml";
 
 import type { PiPinConfig } from "./piPin.ts";
+import { normalizePublicOrigin } from "./publicUrl.ts";
 
 export const OPTIONS_FILE = "pixip.toml";
 
@@ -32,6 +33,8 @@ export const OPTION_DEFAULTS = {
 	reaskReplyMs: 60_000,
 	/** Empty uses the session/model default. */
 	titleModel: "",
+	/** Empty means no configured browser-facing origin; observed headers or bind URL apply. */
+	publicUrl: "",
 } as const;
 
 /** The values an options file can set; all optional, all camelCase. */
@@ -46,6 +49,8 @@ export interface OptionsFileValues {
 	titleModel?: string;
 	/** Optional system Pi binary pin (`[pi]` table). */
 	pi?: PiPinConfig;
+	/** Optional configured browser-facing origin (`public_url`). */
+	publicUrl?: string;
 }
 
 export function optionsFilePath(dataDir: string): string {
@@ -62,6 +67,11 @@ export function optionsFileExample(): string {
 # Bind address and port.
 # host = "127.0.0.1"
 # port = 8137
+
+# Browser-facing origin agents should mention and link to (no path). When
+# unset, the hub remembers the last origin a browser reached it through (Host
+# plus X-Forwarded-Proto/X-Forwarded-Host), falling back to the bind URL.
+# public_url = "https://pixip.example"
 
 # Detach an idle child after this many ms (0 keeps it warm).
 # idle_ms = 900000
@@ -141,6 +151,11 @@ export function parseOptionsFile(text: string, path: string): OptionsFileValues 
 			case "title_model":
 				values.titleModel = stringValue(value, path, key);
 				break;
+			case "public_url": {
+				const rawUrl = stringValue(value, path, key);
+				values.publicUrl = rawUrl.trim() ? normalizePublicOrigin(rawUrl, `${path}: "${key}"`) : "";
+				break;
+			}
 			case "pi": {
 				const section = table(value, path, key);
 				const pi: PiPinConfig = {};
