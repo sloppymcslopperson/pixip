@@ -1,5 +1,5 @@
 ---
-grilled: false
+grilled: true
 project: pixip
 ---
 
@@ -25,3 +25,8 @@ Collapse `agent_list` and `agent_send` into one `agents` tool with an `action` p
 
 ### Constraints
 No hub or REST changes: this is tool-surface consolidation only. Do not weaken the documented send semantics (stopped attaches, archived restores, busy steers, immediate ack, no auto receipt).
+
+### Decisions
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): tool name is `agents` with `action: "list" | "send"` — matches the ticket's suggested name and keeps the action vocabulary short.
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): cross-action fields are rejected with errors naming the action and field (e.g. `action "list" does not accept message`, `action "send" does not accept state`), matching the ticket's schema examples; unrecognized extra fields are ignored so future/foreign keys do not crash execute.
+- Agent-decided (owner delegated autonomy, 2026-12-25; not owner-approved; change freely): the flat schema keeps all fields optional except required `action`, with per-action descriptions; execute validates action/field combinations (including types) so direct callers and Pi both get actionable errors rather than a crash.

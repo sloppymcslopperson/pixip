@@ -38,7 +38,8 @@ must drain. The message lands in the target exactly where a human prompt would.
 
 ## Finding other agents
 
-`pixip agents list` and the `agent_list` tool return one row per session:
+`pixip agents list` and the `agents` tool with `action: "list"` return one row
+per session:
 
 - the current Pi id (the stable logical id is in the JSON envelope), the name
   and the state;
@@ -69,7 +70,7 @@ A send takes a target and one message:
 
 ```text
 pixip agents send <target> <message> [--json]
-agent_send({ target: "auth-fix", message: "Please review the login change." })
+agents({ action: "send", target: "auth-fix", message: "Please review the login change." })
 ```
 
 The target is resolved against the same list: an exact current Pi id or logical
@@ -125,8 +126,9 @@ The feature is deliberately one contract with three thin faces:
 - **CLI** — `pixip agents list` and `pixip agents send`, with the same filters
   and the same target rules. It works from any shell and needs only
   `PIXIP_DAEMON_URL`.
-- **Extension** — the opt-in `pixip-agents` package registers `agent_list` and
-  `agent_send`, so an agent can coordinate from inside its turn. pixip does not
+- **Extension** — the opt-in `pixip-agents` package registers one `agents`
+  tool with `list` and `send` actions, so an agent can coordinate from inside
+  its turn. pixip does not
   auto-register extensions; a session gets the tools only when its extension set
   includes the package.
 - **REST** — `GET /api/agents` for discovery and

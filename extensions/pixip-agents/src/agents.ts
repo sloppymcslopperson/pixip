@@ -1,11 +1,13 @@
 /**
  * Thin client for the pixip agent endpoints. The extension never guesses the
- * daemon address: discovery reads `GET /api/agents` and `agent_send` posts one
- * message exactly like a human prompt.
+ * daemon address: discovery reads `GET /api/agents` and the send action posts
+ * one message exactly like a human prompt.
  */
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
+export const AGENTS_TOOL = "agents";
+/** Legacy individual tool names; kept exported for callers that still reference them. */
 export const AGENT_LIST_TOOL = "agent_list";
 export const AGENT_SEND_TOOL = "agent_send";
 export const AGENT_STATES = ["starting", "idle", "busy", "stopped", "error"] as const;
