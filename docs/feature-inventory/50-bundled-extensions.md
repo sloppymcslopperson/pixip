@@ -1,6 +1,6 @@
 # Bundled extensions
 
-pixip ships three optional Pi extensions and one built-in surface for extension chrome. `pixip-questionnaire` lets an agent ask a structured question, `pixip-show-image` puts one image in front of the user, and `pixip-inbox` leaves a durable message for later. Separately, any extension can paint statuses and widgets around the footer. This area covers what an agent can ask or show, and how it appears; the inbox page, panel host and transcript belong elsewhere.
+pixip ships four optional Pi extensions and one built-in surface for extension chrome. `pixip-questionnaire` lets an agent ask a structured question, `pixip-show-image` puts one image in front of the user, `pixip-inbox` leaves a durable message for later, and `pixip-wait` sleeps for n seconds unless steering or another agent interrupts it. Separately, any extension can paint statuses and widgets around the footer. This area covers what an agent can ask, show or wait for, and how it appears; the inbox page, panel host and transcript belong elsewhere.
 
 ## Contents
 
@@ -10,6 +10,7 @@ pixip ships three optional Pi extensions and one built-in surface for extension 
 - [The panel in pixip](#the-panel-in-pixip)
 - [When typed text or a panel is not available](#when-typed-text-or-a-panel-is-not-available)
 - [Showing an image](#showing-an-image)
+- [Waiting without blocking a steer](#waiting-without-blocking-a-steer)
 - [Footer statuses and widgets](#footer-statuses-and-widgets)
 - [Installing and opting in](#installing-and-opting-in)
 - [Wireframes](#wireframes)
@@ -33,6 +34,7 @@ pixip ships three optional Pi extensions and one built-in surface for extension 
 | `pixip-questionnaire` | `questionnaire`                            | An inline A2UI panel in pixip, a tabbed TUI widget, or sequential dialogs |
 | `pixip-show-image`    | `show_image_to_user`                       | A thumbnail on the tool card, or a `file://` link in a plain TUI          |
 | `pixip-inbox`         | `inbox` (`send`, `report`, `list`, `read`) | A message in the dashboard inbox; the inbox page is a separate area       |
+| `pixip-wait`          | `wait`                                     | A tool result after the timeout, or early on steering / an agent message  |
 
 The extensions are ordinary Pi packages. pixip registers none of them itself: it spawns the real `pi` binary and shares the user's extension set, so a tool exists in a session exactly when that session loads the package.
 
@@ -76,6 +78,14 @@ Size decides the payload. Up to 1 MB the image is returned unchanged. Over 1 MB 
 
 The result carries `details: {path, caption?, bytes, thumbnail, overSourceLimit, tooLarge}`, and that is what pixip uses. On the tool card the image is visible: a thumbnail above a folded output block, with caption, size note and a working download link. Tapping it opens the image viewer. A plain TUI keeps the image content and the `file://` link. Only `show_image_to_user` gets this treatment, so an incidental screenshot in another tool result stays text.
 
+## Waiting without blocking a steer
+
+`wait` takes one required `seconds` number: finite, from `0` to `3600`. Zero resolves immediately. Anything else — a missing value, a string, `NaN`/`Infinity`, a negative number or a value over an hour — is an actionable tool error, and an over-hour request says to call `wait` again rather than silently clamping.
+
+The wait is interruptible. Pi's normal `input` event fires for prompts and steers even while a tool is running, so a streaming steer resolves the wait early with `Wait interrupted after <elapsed> by steering.`. An incoming agent message carries the `[pixip-agent=<sender>]` first-line marker and resolves it as `... by an incoming agent message.` (the marker wins over the steering label). A non-steering follow-up or ordinary queued prose does not interrupt it. A normal timeout returns `Waited N seconds.`; an aborted tool/session returns an error result, `Wait aborted after <elapsed>.`.
+
+`details` is `{seconds, elapsedMs, interrupted, error?}` with `interrupted` one of `"steering"`, `"agent-message"`, `"aborted"` or `null`. One timer and one abort listener are used per wait, never polling; timeout, interrupt and abort share one cleanup path.
+
 ## Footer statuses and widgets
 
 Extensions can decorate the footer with Pi's fire-and-forget UI requests, `setStatus` and `setWidget`. They are not dialogs: nothing blocks, nothing waits for an answer, and the agent does not see them.
@@ -90,12 +100,13 @@ One extension uses a related one-shot signal rather than a footer widget: `pixip
 
 ## Installing and opting in
 
-All three extensions are local-checkout packages, not published registry entries:
+All four extensions are local-checkout packages, not published registry entries:
 
 ```bash
 pi install /path/to/pixip/extensions/pixip-questionnaire
 pi install /path/to/pixip/extensions/pixip-show-image
 pi install /path/to/pixip/extensions/pixip-inbox
+pi install /path/to/pixip/extensions/pixip-wait
 ```
 
 `pixip-inbox` can also be loaded for a single run with `pi -e /path/to/pixip/extensions/pixip-inbox/src/index.ts`. Nothing is enabled by default: the session's own Pi extension set decides.
@@ -263,14 +274,18 @@ The TUI path is `ctx.ui.custom` from `@earendil-works/pi-tui`; the dialog path u
 
 One `inbox` tool registers `send`, `report`, `list` and `read` actions. `send` and `report` POST to `${PIXIP_DAEMON_URL}/api/inbox` and `/api/inbox/reports`; `list` GETs `/api/inbox`; `read` GETs `/api/inbox?all=1&filter=all` (which also carries deleted tombstones), accepts a full `[pixip-ref=inbox/<id>]` tag, bare id or unique prefix via the shared ref grammar, and optionally POSTs `/api/inbox/:id/read` when `markRead: true`. All requests send `Authorization: Bearer ${PIXIP_INBOX_TOKEN}` only when the token is set. The hub injects `PIXIP_DAEMON_URL` and the token into each child and owns `inbox.json` and `reports/`; the extension never guesses an address, never reads or writes `inbox.json`, and requires the daemon (offline resolution is `pixip ref`). Failures (missing daemon, bad token, validation, oversize, unknown action/fields) come back as tool error text. `announceInbox()` is a best-effort `POST /api/inbox/extension` with a 5 s timeout whose failure is ignored. `REPORT_ACTIONS`, `INBOX_ACTIONS`, `INBOX_LIST_FILTERS` and `INBOX_PURPOSES` are the single source for schema enum and runtime checks.
 
+### Wait tool seam
+
+One `wait` tool takes a single bounded `seconds` parameter and uses only Pi's public extension API: an `input` event handler calls `WaitCoordinator.interrupt()` when the event is a steer (`streamingBehavior === "steer"`) or starts with the agent marker, and `execute` awaits `coordinator.wait(seconds, signal)`. The marker grammar matches the client's first-line `[pixip-agent=<id>]` check; no hub or wire change is involved. Each wait holds one `setTimeout` and one abort listener, all released through one settle path, and the outcome maps to text plus `{seconds, elapsedMs, interrupted, error?}` details.
+
 ### No-shim invariant
 
 The bundled tools are registered with `pi.registerTool`. Inline panels use the shared `pixip-panel` client and the direct extension-to-hub channel, which rides the existing `panel` pending-UI frame; stock Pi and Pi-Bolt both work. Nothing in the hub parses A2UI, rewrites a tool result or special-cases a package, so an existing Pi extension behaves identically inside and outside pixip.
 
 ## Boundaries
 
-This area owns the three bundled tools and the add-on footer surface: schemas, transports, result shapes and install story. The panel host, inline surface frame and A2UI rendering belong to extension UI. The inbox page and report viewer belong to inbox; message composition, transcript blocks and the full-screen image viewer belong to transcript. This area covers only how the image gets onto the card.
+This area owns the four bundled tools and the add-on footer surface: schemas, transports, result shapes and install story. The panel host, inline surface frame and A2UI rendering belong to extension UI. The inbox page and report viewer belong to inbox; message composition, transcript blocks and the full-screen image viewer belong to transcript. This area covers only how the image gets onto the card.
 
 ## Sources
 
-`extensions/pixip-questionnaire/` (`src/index.ts`, `ask.ts`, `questions.ts`, `surface.ts`, `tui.ts`, `README.md`), `extensions/pixip-show-image/` (`src/index.ts`, `show.ts`, `README.md`), `extensions/pixip-inbox/` (`src/index.ts`, `inbox.ts`, `README.md`), `src/client/addonUi.js`, `src/client/sessionView.js`, `src/client/sheets.js`, `src/client/a2ui.js`, `src/client/render.js`, `src/client/status.css`, `src/client/index.html`, `test/addonUi.test.js`, `test/addon-ui.test.ts`, `src/hubLive.ts`, `src/hubSession.ts`, `src/server.ts`, `README.md` (inline panels, HTML reports), `docs/TUI-parity.md` (extension panels and questionnaires).
+`extensions/pixip-questionnaire/` (`src/index.ts`, `ask.ts`, `questions.ts`, `surface.ts`, `tui.ts`, `README.md`), `extensions/pixip-show-image/` (`src/index.ts`, `show.ts`, `README.md`), `extensions/pixip-inbox/` (`src/index.ts`, `inbox.ts`, `README.md`), `extensions/pixip-wait/` (`src/index.ts`, `wait.ts`, `README.md`), `src/client/addonUi.js`, `src/client/sessionView.js`, `src/client/sheets.js`, `src/client/a2ui.js`, `src/client/render.js`, `src/client/status.css`, `src/client/index.html`, `test/addonUi.test.js`, `test/addon-ui.test.ts`, `src/hubLive.ts`, `src/hubSession.ts`, `src/server.ts`, `README.md` (inline panels, HTML reports), `docs/TUI-parity.md` (extension panels and questionnaires).

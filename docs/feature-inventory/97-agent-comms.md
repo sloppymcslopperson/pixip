@@ -122,6 +122,11 @@ The marker grammar lives in exactly one place on the client, so both the bubble
 header and any later use of the same marker agree. Outside pixip the marker is
 plain text, which is what makes a copied transcript still readable.
 
+A busy target receives the message as a steer. If it is running the opt-in
+`pixip-wait` extension's `wait` tool, that incoming agent message resolves the
+wait early and reports the interruption rather than holding the turn until the
+timeout.
+
 ## Three equivalent surfaces
 
 The feature is deliberately one contract with three thin faces:

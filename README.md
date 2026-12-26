@@ -138,6 +138,16 @@ explicit id.
 pi install /path/to/pixip/extensions/pixip-agents
 ```
 
+`extensions/pixip-wait` registers one `wait` tool that sleeps for a bounded
+number of seconds (`0` to `3600`) and returns early when the session is steered
+or another agent sends it a message. Steering is observed through Pi's normal
+`input` event, and an incoming agent message is recognised by its first-line
+`[pixip-agent=<sender>]` marker.
+
+```bash
+pi install /path/to/pixip/extensions/pixip-wait
+```
+
 ## Why
 
 Existing options are slow, shaped around terminals or editors, and some of them
