@@ -49,6 +49,14 @@ All Pi/Pi-Bolt dialect differences live in the one bundled Pi driver. Another
 harness is another driver, not a core branch. A small mock driver exists for
 tests.
 
+The bundled Pi driver can additionally be **seeded with a scripted dummy
+model** — a fake model backend whose responses are defined by test code — so
+the full real-driver path (dialect normalization, framing, supervision,
+resume) is exercised without a live harness model. The two test substrates
+complement each other: the standalone dummy driver proves the core↔driver
+plumbing and the normalized protocol contract, while the seeded Pi driver
+proves the Pi driver itself.
+
 ## Normalized protocol shape
 
 The concrete wire schema is chosen by the slice that introduces it, but the
