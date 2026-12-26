@@ -115,7 +115,7 @@ URL-decoded before use.
 
 | Method | Path | Auth / guard | Request | Response / notable statuses |
 | --- | --- | --- | --- | --- |
-| `GET` | `/` | none | — | Serves `index.html` with injected `pixip-reload-nonce` and `pixip-csrf` meta tags. Any other client asset path (for example `/app.js`, `/styles.css`) is served as a static file from the client dir; missing -> `404`. In dev mode assets are read per request; otherwise from the startup asset snapshot. |
+| `GET` | `/` | none | — | Serves `index.html` with injected `pixip-reload-nonce` and `pixip-csrf` meta tags. Any other client asset path (for example `/app.js`, `/styles.css`, `/manifest.webmanifest`, `/icon-192.png`, `/sw.js`) is served as a static file from the client dir; missing -> `404`. In dev mode assets are read per request; otherwise from the startup asset snapshot. Content types cover `.html`, `.js`, `.css`, `.svg`, `.json`, `.webmanifest` (`application/manifest+json; charset=utf-8`) and `.png` (`image/png`). |
 | `GET` | `/index.html` | none | — | Same injected page as `/`. |
 | `GET` | `/health` | none | — | `200 {ok:true, wire, pid, startedAt, reloads, generation, pauseResult?}`. `wire` is `WIRE_VERSION` (`1`); `pauseResult` appears after a restart/pause result. |
 | `POST` | `/api/refresh` | CSRF guard + `refreshAllowed` (loopback/exact bind or CSRF token) | body ignored | `200 {ok:true, reloaded:string[], reloads:number}` (soft refresh: assets, config, index, commands); `403 {error}` when not local and no token. |

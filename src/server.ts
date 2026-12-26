@@ -166,6 +166,8 @@ const CONTENT_TYPES: Record<string, string> = {
 	".css": "text/css; charset=utf-8",
 	".svg": "image/svg+xml",
 	".json": "application/json; charset=utf-8",
+	".webmanifest": "application/manifest+json; charset=utf-8",
+	".png": "image/png",
 };
 
 /** Subscribe-to-snapshot buffer caps; beyond this the cursor path recovers. */

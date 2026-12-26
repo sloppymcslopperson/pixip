@@ -59,6 +59,7 @@ import { configureTranscript, lastEntryId, renderResume, renderSnapshot, renderT
 import { distanceFromBottom, shouldStick } from "./transcriptScroll.js";
 import { configureTransport, send } from "./transport.js";
 import { configureBackgroundStore, markSessionCold } from "./backgroundStore.js";
+import { registerServiceWorker } from "./pwa.js";
 
 // ------------------------------------------------------------------ transport
 
@@ -491,3 +492,4 @@ installActivityAffordance();
 installActivityDrawer();
 route();
 void openFixturePanel();
+registerServiceWorker();
