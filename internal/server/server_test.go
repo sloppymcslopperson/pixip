@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -58,7 +59,7 @@ func TestRootServesEmbeddedPage(t *testing.T) {
 		t.Fatalf("root body missing app mount: %s", w.Body.String())
 	}
 
-	for _, path := range []string{"/app.js", "/app.css", "/vendor/lit-html.js"} {
+	for path, asset := range staticAssets {
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -67,6 +68,22 @@ func TestRootServesEmbeddedPage(t *testing.T) {
 		}
 		if rec.Body.Len() == 0 {
 			t.Fatalf("%s body is empty", path)
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != asset.contentType {
+			t.Fatalf("%s content-type = %q, want %q", path, ct, asset.contentType)
+		}
+	}
+}
+
+func TestAssetsHaveNoExternalURLs(t *testing.T) {
+	external := regexp.MustCompile(`(?i)https?://|(?:src|href)\s*=\s*["\x27]//|url\(\s*["\x27]?//|@import\s+["\x27]?//`)
+	for route, asset := range staticAssets {
+		data, err := webAssets.ReadFile(asset.file)
+		if err != nil {
+			t.Fatalf("read asset %s: %v", asset.file, err)
+		}
+		if match := external.Find(data); match != nil {
+			t.Errorf("%s (%s) contains external reference %q", route, asset.file, match)
 		}
 	}
 }

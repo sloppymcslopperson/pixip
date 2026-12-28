@@ -76,8 +76,14 @@ the hijacked connection before coder/websocket takes ownership.
 
 ## Static page
 
-`internal/server/web/` is embedded with `go:embed` and served at `/{$}` plus
-`/app.js`, `/app.css`, and `/vendor/lit-html.js` (vendored lit-html 3.3.3 ESM,
-no build step or network fetch). It attaches, sends prompts, and renders raw
-arriving frames as plain text, seeded as the throwaway reference page for the
-later shell slice.
+`internal/server/web/` is embedded with `go:embed` and served per file with
+explicit MIME types at `/{$}`, the named shell modules (`/app.js`,
+`/app.css`, `/state.js`, `/ws.js`, `/render.js`, `/composer.js`,
+`/markdown.js`), and the vendored libraries `/vendor/lit-html.js` and
+`/vendor/marked.js` (no build step or network fetch). The shell attaches,
+sends prompts, and renders normalized frames (markdown assistant text, plain
+collapsed thoughts, expandable one-line tool calls, status notices) in a
+phone-first layout with a wide-width dummy session rail. See
+`docs/architecture/basic-shell.md` for the shell contract and its deferred
+pseudocode browser tests. The asset tree is replaceable as a whole per the
+plan's "UI is replaceable" section.

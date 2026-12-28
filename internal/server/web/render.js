@@ -1,0 +1,133 @@
+// rAF-batched lit-html rendering of the session stream.
+
+import { html, render } from "/vendor/lit-html.js";
+import { composerTemplate } from "./composer.js";
+import { markdownTemplate } from "./markdown.js";
+
+let root = null;
+let getState = null;
+let actions = null;
+let scheduled = false;
+
+export function initRenderer(rootElement, stateGetter, actionHandlers) {
+  root = rootElement;
+  getState = stateGetter;
+  actions = actionHandlers;
+  renderNow();
+}
+
+// One scheduled render per animation frame; WebSocket message macrotasks do not
+// batch with each other on their own.
+export function scheduleRender() {
+  if (scheduled) return;
+  scheduled = true;
+  requestAnimationFrame(() => {
+    scheduled = false;
+    renderNow();
+  });
+}
+
+function renderNow() {
+  if (!root || !getState) return;
+  render(view(getState(), actions), root);
+}
+
+const CONNECTION_LABELS = {
+  connecting: "connecting",
+  attaching: "attaching",
+  attached: "attached",
+  disconnected: "disconnected — reload to reconnect",
+  error: "connection error",
+};
+
+function statusView(state) {
+  return html`
+    <header class="status-bar">
+      <span class="connection connection-${state.connection}">${CONNECTION_LABELS[state.connection] || state.connection}</span>
+      <span class="session-id">session: ${state.sessionId || "—"}</span>
+      <span class="session-state">state: ${state.sessionState || "—"}</span>
+      ${state.agentBusy ? html`<span class="agent-state">agent running</span>` : ""}
+    </header>
+  `;
+}
+
+function toolView(item) {
+  const showTitle = item.title && item.title !== item.name;
+  const hasDetails = item.args || item.result;
+  return html`
+    <details class="tool">
+      <summary class="tool-line">
+        <span class="tool-name">${item.name || "tool"}</span>
+        ${showTitle ? html`<span class="tool-title">${item.title}</span>` : ""}
+        ${item.summary ? html`<span class="tool-summary">${item.summary}</span>` : ""}
+        ${item.status ? html`<span class="tool-status tool-status-${item.status}">${item.status}</span>` : ""}
+      </summary>
+      <div class="tool-body">
+        ${item.args
+          ? html`<div class="tool-section">
+              <div class="tool-label">args</div>
+              <pre class="tool-pre">${item.args}</pre>
+            </div>`
+          : ""}
+        ${item.result
+          ? html`<div class="tool-section">
+              <div class="tool-label">result</div>
+              <pre class="tool-pre">${item.result}</pre>
+            </div>`
+          : ""}
+        ${hasDetails ? "" : html`<div class="tool-empty">no details</div>`}
+      </div>
+    </details>
+  `;
+}
+
+function itemView(item) {
+  switch (item.kind) {
+    case "message":
+      if (item.role === "user") {
+        return html`
+          <article class="message user">
+            <div class="who">you</div>
+            <div class="body user-text">${item.text}</div>
+          </article>
+        `;
+      }
+      return html`
+        <article class="message assistant">
+          <div class="who">assistant</div>
+          <div class="body markdown">${item.text ? markdownTemplate(item.text) : ""}</div>
+        </article>
+      `;
+    case "thought":
+      return html`
+        <details class="thought">
+          <summary>thinking</summary>
+          <pre class="thought-text">${item.text}</pre>
+        </details>
+      `;
+    case "tool":
+      return toolView(item);
+    case "notice":
+      return html`<div class="notice notice-${item.noticeKind}" role="status">${item.text}</div>`;
+    default:
+      return "";
+  }
+}
+
+function view(state, handlers) {
+  return html`
+    <div class="shell">
+      <aside class="session-rail" aria-label="Sessions">
+        <div class="rail-title">sessions</div>
+        <p class="rail-placeholder">sessions will go here :)</p>
+      </aside>
+      <main class="session-column">
+        ${statusView(state)}
+        <section class="stream" aria-live="polite">
+          ${state.items.map(itemView)}
+        </section>
+        ${composerTemplate(handlers.prompt)}
+      </main>
+    </div>
+  `;
+}
