@@ -2,8 +2,9 @@
 //
 // The transport is newline-delimited JSON. Drivers emit Event frames on stdout;
 // core sends Command frames on stdin. Core forwards Event frame bytes verbatim
-// to clients and storage without parsing them; this package exists for the
-// driver side and for tests/docs of the contract.
+// to clients on the hot path; the canonical store parses pixip's own envelope
+// into typed rows. This package owns the normalized envelope and its canonical
+// marshaler for drivers, storage, and tests/docs of the contract.
 package protocol
 
 import (
@@ -29,9 +30,30 @@ const (
 	EventError        = "error"
 )
 
-// Command types sent to drivers.
+// Control-plane event types emitted by the hub. These share the normalized
+// Event envelope but use the hub's own monotonic control-plane seq space.
+const (
+	EventSessionStarted     = "session.started"
+	EventSessionStopped     = "session.stopped"
+	EventSessionError       = "session.error"
+	EventAttachAck          = "attach.ack"
+	EventCommandRejected    = "command.rejected"
+	EventSubscriberOverflow = "subscriber.overflow"
+	EventReplayTruncated    = "replay.truncated"
+)
+
+// Control-plane session states carried in attach.ack/status payloads.
+const (
+	SessionStateRunning = "running"
+	SessionStateStopped = "stopped"
+)
+
+// Command types sent to drivers and/or handled by the hub.
 const (
 	CommandPrompt = "prompt"
+	CommandAbort  = "abort"
+	CommandSteer  = "steer"
+	CommandAttach = "attach"
 )
 
 // Event is the normalized driver-to-core frame envelope.
@@ -42,6 +64,9 @@ type Event struct {
 	Seq       uint64          `json:"seq"`
 	TS        time.Time       `json:"ts"`
 	Payload   json.RawMessage `json:"payload,omitempty"`
+	// Extension preserves the driver-native record for forward compatibility
+	// when a harness event has fields with no normalized mapping.
+	Extension json.RawMessage `json:"extension,omitempty"`
 }
 
 // Command is the core-to-driver frame envelope.
@@ -109,29 +134,99 @@ type ErrorPayload struct {
 	Message string `json:"message"`
 }
 
+// AttachPayload is the WebSocket attach handshake command payload. LastSeenSeq
+// is the cumulative ACK of the driver sequence space; the store replays driver
+// frames with seq greater than it (zero or absent means full replay, bounded by
+// the daemon replay limit).
+type AttachPayload struct {
+	LastSeenSeq uint64 `json:"last_seen_seq,omitempty"`
+}
+
+// AttachAckPayload acknowledges an attach handshake with the session identity
+// and current lifecycle state.
+type AttachAckPayload struct {
+	SessionID string `json:"session_id"`
+	State     string `json:"state"`
+}
+
+// SessionStatusPayload carries hub control-plane lifecycle changes.
+type SessionStatusPayload struct {
+	State   string `json:"state"`
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// CommandRejectedPayload explains why a client command was not forwarded.
+type CommandRejectedPayload struct {
+	Reason string `json:"reason"`
+}
+
+// SubscriberOverflowPayload reports a slow subscriber being disconnected.
+type SubscriberOverflowPayload struct {
+	Reason string `json:"reason"`
+}
+
+// ReplayTruncatedPayload tells an attaching client that older history exists
+// beyond the replayed window. OldestSeq is the driver seq of the first frame
+// actually replayed.
+type ReplayTruncatedPayload struct {
+	OldestSeq uint64 `json:"oldest_seq"`
+}
+
 // PromptPayload is the prompt command payload.
 type PromptPayload struct {
 	Text string `json:"text"`
 }
 
+// SteerPayload is the steer command payload.
+type SteerPayload struct {
+	Text string `json:"text"`
+}
+
+// AbortPayload is the abort command payload.
+type AbortPayload struct{}
+
 // MarshalEvent marshals a normalized event frame.
 func MarshalEvent[T any](sessionID string, seq uint64, typ string, payload T) ([]byte, error) {
+	return MarshalEventWithExtension(sessionID, seq, typ, payload, nil)
+}
+
+// MarshalEventFrame marshals an already-decoded normalized event envelope in
+// the canonical wire form. Storage uses it to re-serialize typed rows so the
+// round-trip is byte-identical to frames produced by the marshalers below.
+func MarshalEventFrame(event Event) ([]byte, error) {
+	frame, err := json.Marshal(event)
+	if err != nil {
+		return nil, fmt.Errorf("marshal %s event: %w", event.Type, err)
+	}
+	return frame, nil
+}
+
+// MarshalEventWithExtension marshals a normalized event frame with an opaque
+// driver-native extension payload preserved verbatim.
+func MarshalEventWithExtension[T any](
+	sessionID string,
+	seq uint64,
+	typ string,
+	payload T,
+	extension json.RawMessage,
+) ([]byte, error) {
 	rawPayload, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal %s payload: %w", typ, err)
 	}
-	frame, err := json.Marshal(Event{
+	event := Event{
 		V:         Version,
 		Type:      typ,
 		SessionID: sessionID,
 		Seq:       seq,
 		TS:        time.Now().UTC(),
 		Payload:   rawPayload,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("marshal %s event: %w", typ, err)
 	}
-	return frame, nil
+	if len(extension) > 0 {
+		event.Extension = extension
+	}
+	return MarshalEventFrame(event)
 }
 
 // MarshalCommand marshals a command frame.

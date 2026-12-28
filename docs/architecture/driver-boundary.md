@@ -20,10 +20,11 @@ client  ◄── pixip protocol ──►  core  ◄── normalized pixip fra
    normalized event frames and pixip commands into harness requests.
 
 The hub forwards the **driver's already-normalized event frame bytes** verbatim
-to subscribed sockets and to the journal. It does not parse or re-encode a frame
-in flight, and it does not need to know which harness produced it. "Verbatim on
-the hot path" starts at the driver's normalized output, not at the raw harness
-dialect.
+to subscribed sockets. It does not parse or re-encode a frame in flight, and it
+does not need to know which harness produced it. "Verbatim on the hot path"
+starts at the driver's normalized output, not at the raw harness dialect. The
+canonical store parses pixip's own normalized envelope off the fan-out path into
+typed rows; storing pixip's own schema leaks no harness dialect.
 
 ## Driver responsibilities
 
@@ -90,12 +91,44 @@ special case, that is a deliberate protocol change with a recorded reason.
 
 ## Storage consequences
 
-- The canonical journal stores normalized event frame bytes, not harness dialect
-  records.
+- The canonical store is a single SQLite database at `<data-dir>/pixip.db`
+  holding parsed, typed rows of normalized frames (no harness dialect records).
 - Projections (messages, tool calls, presentation entries, indexes) are built
-  from normalized events and remain rebuildable from the journal.
-- Large media lives in the asset store as files; SQLite/journal records store
+  from normalized events and remain rebuildable from the canonical store.
+- Large media lives in the asset store as files; SQLite/store records store
   metadata and asset refs.
 - Because the normalized protocol is harness-agnostic, read-only import/history
   paging from a harness still goes through its driver before entering the
-  canonical journal.
+  canonical store. That driver-owned history paging is distinct from pixip's own
+  canonical store replay.
+
+
+## Pi driver mapping and protocol v0 additions (ticket 20)
+
+The bundled Pi driver lives in `internal/driver/pi` and implements the
+in-process `driver.Process` seam while spawning the real `pi --mode rpc` child
+itself. The `pi`/`pi-bolt` binary is resolved from an explicit `--pi-binary`
+value (driver `Config.Binary`) or PATH lookup in that order, then probed with
+`--version`; the minimum accepted harness version is `1.5.2`.
+
+Pi's dialect is normalized as follows:
+
+- A successful `prompt` response synthesizes the normalized user-message echo
+  (`u-<turn>`) before Pi's `agent_start`, so normalized turn framing does not
+  depend on Pi's ordering of user-message events. Pi's matching user message is
+  suppressed; later user messages (for example from `steer`) are normalized
+  normally.
+- `agent_start` maps to `agent.start`; `agent_settled` is the sole source of
+  normalized `agent.end` (`completed`, `aborted`, or `error`). Intermediate
+  `agent_end`, `turn_start`, and `turn_end` events are not surfaced.
+- Assistant `message_start`/`message_end`, `message_update` text/thinking
+  deltas, and `tool_execution_start`/`tool_execution_end` map to the corresponding
+  normalized events. Tool updates and other unmapped Pi event kinds are emitted
+  as raw normalized events with their original Pi `type` and complete record as
+  the payload.
+- Normalized commands `prompt`, `steer`, and `abort` translate to Pi's `prompt`,
+  `steer`, and `abort` commands with correlated request ids.
+- Protocol v0 adds `abort` and `steer` command constants/payloads and an optional
+  opaque `extension` field on `Event`. The Pi driver populates `extension` with
+  the original Pi record on every translated event, preserving unknown fields
+  and harness-specific data across the normalized contract.

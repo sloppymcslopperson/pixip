@@ -94,6 +94,11 @@ func (p *Proc) Send(ctx context.Context, frame []byte) error {
 	}
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
+	select {
+	case <-p.done:
+		return errors.New("send driver command: driver process is closed")
+	default:
+	}
 	line := make([]byte, 0, len(frame)+1)
 	line = append(line, frame...)
 	line = append(line, '\n')

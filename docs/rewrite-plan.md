@@ -125,8 +125,11 @@ them; the shape is what matters.
 - Drivers own the harness dialect on both sides: pixip normalized commands in,
   pixip normalized event frames out. Core, journal, plugins, and clients never
   parse or depend on a harness dialect.
-- Core forwards normalized event-frame bytes verbatim to sockets and the
-  journal, without parsing or re-encoding them on the hot path.
+- Core forwards normalized event-frame bytes verbatim to sockets on the socket
+  hot path, without parsing or re-encoding them in flight. The canonical store
+  holds parsed normalized frames in pixip's own typed SQLite schema (parsed
+  storage of pixip's own envelope leaks no harness dialect and keeps harness
+  dialects out of core).
 - Driver-private session files, resume tokens, and capability details stay
   opaque to core; the normalized protocol preserves unknown event kinds and an
   opaque extension payload for harness-specific features.
@@ -194,6 +197,17 @@ them; the shape is what matters.
   evidence. The product stays phone-first and responsive: one asset set with
   CSS media/container queries, no per-breakpoint markup duplication, and
   widening that adds information rather than stretching one column.
+- **Renderer decision (owner, binding):** the shell is written with vendored
+  **lit-html** — no bundler, no node_modules, no external CDN; served as static
+  ES modules alongside the app. Owner rationale: "If you're writing for the
+  browser and don't use a framework, you'll end up just making a crappier
+  framework." The client remains one replaceable static asset set; only the
+  renderer library is pinned by this decision.
+- **UI pace (owner, binding):** the UI is engineered in step with backend
+  progress. Each backend slice that adds client-visible behaviour also lands
+  the minimal client surface for it — kept simple, human-readable, and
+  organized so the owner can design over it later. No premature styling
+  polish.
 
 ### Plugin contract essentials
 
@@ -229,7 +243,8 @@ Names are themes, not fixed scope. Each slice is one or a few tickets.
   loopback default with an explicit non-loopback opt-in, Origin/CSRF check on
   upgrade, auth seams left open (per the carried decisions, "no auth" is a
   state, never a reason to skip the seams). Send one prompt and receive the
-  reply in a minimal throwaway client or CLI harness. Protocol contract,
+  reply in a minimal throwaway browser page served by the hub (the seed of
+  the basic shell, not a product surface). Protocol contract,
   latency budget (seeded from the prototype's ARCHITECTURE.md numbers) and
   latency check exist.
 - **R1 — Read sessions.** Canonical transcript journal, driver history paging,

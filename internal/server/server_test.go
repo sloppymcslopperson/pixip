@@ -3,13 +3,16 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
 func TestHealthz(t *testing.T) {
-	ts := httptest.NewServer(New("/tmp/pixip-test"))
+	ts := httptest.NewServer(New(Config{DataDir: "/tmp/pixip-test"}))
 	defer ts.Close()
 
 	ctx := context.Background()
@@ -39,15 +42,63 @@ func TestHealthz(t *testing.T) {
 	}
 }
 
-func TestRoot(t *testing.T) {
+func TestRootServesEmbeddedPage(t *testing.T) {
+	handler := New(Config{DataDir: "/tmp/pixip-test"})
+
 	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
 	w := httptest.NewRecorder()
-	New("/tmp/pixip-test").ServeHTTP(w, r)
-
+	handler.ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", w.Code)
+		t.Fatalf("root status = %d, want 200", w.Code)
 	}
-	if ct := w.Header().Get("Content-Type"); ct != "application/json" {
-		t.Fatalf("content-type = %q", ct)
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("root content-type = %q, want text/html", ct)
+	}
+	if !strings.Contains(w.Body.String(), `id="app"`) {
+		t.Fatalf("root body missing app mount: %s", w.Body.String())
+	}
+
+	for _, path := range []string{"/app.js", "/app.css", "/vendor/lit-html.js"} {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status = %d, want 200", path, rec.Code)
+		}
+		if rec.Body.Len() == 0 {
+			t.Fatalf("%s body is empty", path)
+		}
+	}
+}
+
+func TestAuthorizeSeamRejectsBeforeRouting(t *testing.T) {
+	denied := errors.New("denied")
+	handler := New(Config{
+		DataDir: "/tmp/pixip-test",
+		Authorize: func(r *http.Request) error {
+			if r.Header.Get("X-Test-Auth") != "ok" {
+				return denied
+			}
+			return nil
+		},
+	})
+
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/healthz", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("unauthorized status = %d, want 403", rec.Code)
+	}
+
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/healthz", nil)
+	req.Header.Set("X-Test-Auth", "ok")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		body, err := io.ReadAll(rec.Body)
+		if err != nil {
+			t.Fatalf("read authorized body: %v", err)
+		}
+		t.Fatalf("authorized status = %d, body=%s", rec.Code, body)
 	}
 }
