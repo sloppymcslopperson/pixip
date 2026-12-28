@@ -43,10 +43,11 @@ A browser pointed at the hub URL shows a live session: send a prompt, watch norm
 - Oversized prompt (over 1 MiB) yields `command.rejected`; render the reason visibly.
 - Journal replay on attach must render before/behind consistently with live frames (position, not seq sorting).
 
-### Tests
-- Go: asset routes serve correct MIME types; a scan test asserts **no external URLs/hosts in any served asset** (proves the offline acceptance).
-- Live browser behaviour (attach, prompt, ordered rendering, replay, collapsed-by-default thoughts, expandable tool lines, dummy wide rail) verified manually per the acceptance criteria.
-- The owner is separately evaluating an in-browser JS test harness; recorded as a follow-up, not a blocker for this ticket.
+### Tests (owner decision: deferred, pseudocode for now)
+- Browser-behaviour testing is a **deferred issue**: the owner is writing a browser-native test library themselves. Do not build a test harness, adopt testem, or add JS test tooling in this slice.
+- Instead, the implementing agent writes a **pseudocode test for each acceptance behaviour** (plain-English steps plus expected assertions, e.g. "attach to dummy driver, send 'hi', expect rendered frames in journal order, thoughts collapsed by default"), recorded alongside the work so they can be formalized in the owner's library later.
+- Go baseline that still runs in the gate: asset routes serve correct MIME types, and a scan test asserts no external URLs/hosts in any served asset (proves the offline acceptance).
+- Manual browser verification per the acceptance criteria remains the demo gate.
 
 ### Constraints
 - Bare minimum scope: no session list/lifecycle UI (waits for the R3 lifecycle slice), no attachments, no plugin UI, no theming or styling polish.

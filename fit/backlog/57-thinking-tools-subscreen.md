@@ -15,6 +15,10 @@ The main conversation stream shows only prose; thinking deltas and tool calls (a
 - Works against the real Pi driver locally end to end.
 - `./scripts/check.sh` passes.
 
+### Tests (owner decision: deferred, pseudocode for now)
+- Browser-behaviour testing is deferred: the owner is writing a browser-native test library. No JS test harness/tooling in this slice.
+- The implementing agent writes a **pseudocode test for each acceptance behaviour** (e.g. "drive a turn emitting thought and tool frames, expect main stream to contain no thought/tool blocks and subscreen to list them in arrival order; toggle mid-turn, expect no dropped frames"), recorded alongside the work for formalization later.
+
 ### Constraints
 - Ports the prototype's observable behaviour, not its code or module boundaries.
 - No styling polish beyond minimal legibility; owner designs over it later.
