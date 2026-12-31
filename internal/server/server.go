@@ -20,6 +20,11 @@ type Config struct {
 	DataDir  string
 	Registry *hub.Registry
 
+	// DevTests enables the browser test harness at /tests/ and its embedded
+	// assets. It is off by default and must not be reachable in production
+	// unless explicitly enabled.
+	DevTests bool
+
 	// Authorize is the documented extension point for user-supplied
 	// authentication and CSRF checks. It runs before every route, including
 	// the /ws upgrade; a non-nil error rejects the request with 403. Nil means
@@ -47,6 +52,9 @@ func New(cfg Config) http.Handler {
 		})
 	})
 	registerStatic(mux)
+	if cfg.DevTests {
+		registerDevTests(mux)
+	}
 	mux.HandleFunc("GET /ws", handleWS(newWSConfig(cfg)))
 
 	var handler http.Handler = mux

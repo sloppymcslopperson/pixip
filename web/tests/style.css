@@ -1,0 +1,328 @@
+/* Shared stylesheet for the brainDead browser test page.
+ * "Terminal Modern" — dark graphite, crisp typographic hierarchy and aligned
+ * assertion grids. Plain CSS, scoped to brainDead's generated DOM.
+ */
+
+:root {
+  color-scheme: dark;
+  --bd-bg: #0d1117;
+  --bd-panel: #161b22;
+  --bd-inset: #010409;
+  --bd-line: #30363d;
+  --bd-line-strong: #484f58;
+  --bd-ink: #e6edf3;
+  --bd-muted: #8b949e;
+  --bd-accent: #58a6ff;
+  --bd-pass: #3fb950;
+  --bd-fail: #f85149;
+  --bd-warn: #d29922;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background: var(--bd-bg);
+  color: var(--bd-ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  line-height: 1.5;
+}
+
+#braindead_testroot {
+  width: min(100%, 76rem);
+  margin: 0 auto;
+  padding: 1.5rem 1rem 3rem;
+}
+
+#bd_main_title {
+  margin: 0 0 0.75rem;
+  color: var(--bd-accent);
+  font-size: 1.05rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+#bd_global_counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1.25rem;
+}
+
+.bd_assertcounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0;
+}
+
+.bd_assertcounts > span {
+  display: inline-block;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid var(--bd-line);
+  border-radius: 4px;
+  background: var(--bd-inset);
+  color: var(--bd-muted);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+
+#bd_global_counts .bd_test_count {
+  color: var(--bd-ink);
+}
+
+#bd_global_counts .bd_test_success_count {
+  color: var(--bd-pass);
+}
+
+#bd_global_counts .bd_test_fail_count {
+  color: var(--bd-fail);
+}
+
+#bd_global_counts .bd_test_in_flight_count {
+  color: var(--bd-warn);
+}
+
+.bd_group {
+  margin-top: 1rem;
+  padding: 1rem 1.125rem 1.125rem;
+  border: 1px solid var(--bd-line);
+  border-radius: 6px;
+  background: var(--bd-panel);
+}
+
+.bd_group > h2 {
+  margin: 0 0 0.65rem;
+  padding-bottom: 0.55rem;
+  border-bottom: 1px solid var(--bd-line);
+  color: var(--bd-ink);
+  font-size: 0.9rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.bd_group > .bd_assertcounts {
+  margin-bottom: 0.75rem;
+}
+
+.bd_group > ul,
+.bd_test > ul,
+.bd_assertresult > ul,
+.bd_tracelist {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bd_test {
+  margin-top: 0.35rem;
+  padding: 0.65rem 0 0.65rem 0.875rem;
+  border-left: 3px solid var(--bd-line);
+}
+
+.bd_test h3 {
+  margin: 0;
+  color: var(--bd-muted);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.bd_test h3::before {
+  display: inline-block;
+  min-width: 5.5em;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.bd_test_succeeded {
+  border-left-color: var(--bd-pass);
+}
+
+.bd_test_succeeded h3,
+.bd_test_succeeded h3::before {
+  color: var(--bd-pass);
+}
+
+.bd_test_succeeded h3::before {
+  content: "PASS";
+}
+
+.bd_test_failed {
+  border-left-color: var(--bd-fail);
+}
+
+.bd_test_failed h3,
+.bd_test_failed h3::before {
+  color: var(--bd-fail);
+}
+
+.bd_test_failed h3::before {
+  content: "FAIL";
+}
+
+.bd_test_errored {
+  border-left-color: var(--bd-warn);
+}
+
+.bd_test_errored h3,
+.bd_test_errored h3::before {
+  color: var(--bd-warn);
+}
+
+.bd_test_errored h3::before {
+  content: "ERROR";
+}
+
+.bd_test_empty {
+  border-left-color: var(--bd-line);
+}
+
+.bd_test_empty h3::before {
+  content: "EMPTY";
+}
+
+.bd_test:not(.bd_test_succeeded):not(.bd_test_failed):not(.bd_test_empty):not(.bd_test_errored) {
+  border-left-color: var(--bd-warn);
+}
+
+.bd_test:not(.bd_test_succeeded):not(.bd_test_failed):not(.bd_test_empty):not(.bd_test_errored) h3,
+.bd_test:not(.bd_test_succeeded):not(.bd_test_failed):not(.bd_test_empty):not(.bd_test_errored) h3::before {
+  color: var(--bd-warn);
+}
+
+.bd_test:not(.bd_test_succeeded):not(.bd_test_failed):not(.bd_test_empty):not(.bd_test_errored) h3::before {
+  content: "RUNNING";
+}
+
+.bd_test_succeeded > ul,
+.bd_test_empty > ul {
+  display: none;
+}
+
+.bd_test_failed > ul,
+.bd_test_errored > ul {
+  display: block;
+  margin-top: 0.5rem;
+}
+
+.bd_assertresult {
+  margin-top: 0.4rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--bd-line);
+  border-radius: 4px;
+  background: var(--bd-inset);
+  font-size: 0.78rem;
+}
+
+.bd_assertresult.bd_success {
+  display: none;
+}
+
+.bd_assertresult > ul {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.25rem 1rem;
+}
+
+.bd_passfail {
+  grid-column: 1 / -1;
+  color: var(--bd-fail);
+  font-weight: 700;
+}
+
+.bd_passfail::before {
+  content: "✕ ";
+}
+
+.bd_testname {
+  display: none;
+}
+
+.bd_asserttype,
+.bd_resultexpected,
+.bd_resultgotten,
+.bd_assertcomment {
+  color: var(--bd-muted);
+  overflow-wrap: anywhere;
+}
+
+.bd_asserttype::before,
+.bd_resultexpected::before,
+.bd_resultgotten::before,
+.bd_assertcomment::before {
+  color: var(--bd-accent);
+}
+
+.bd_asserttype::before {
+  content: "assert: ";
+}
+
+.bd_resultexpected::before {
+  content: "expected: ";
+}
+
+.bd_resultgotten::before {
+  content: "got: ";
+}
+
+.bd_assertcomment {
+  grid-column: 1 / -1;
+}
+
+.bd_assertcomment::before {
+  content: "note: ";
+}
+
+.bd_error .bd_errormessage {
+  grid-column: 1 / -1;
+  color: var(--bd-warn);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.bd_stacktrace {
+  grid-column: 1 / -1;
+}
+
+.bd_stacktrace summary {
+  cursor: pointer;
+  color: var(--bd-muted);
+  font-size: 0.78rem;
+}
+
+.bd_stacktrace summary:hover {
+  color: var(--bd-ink);
+}
+
+.bd_tracelist {
+  margin-top: 0.35rem;
+  padding: 0.4rem 0.5rem;
+  border-left: 2px solid var(--bd-line-strong);
+  color: var(--bd-muted);
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}
+
+/* Keep details readable on narrow/phone viewports. */
+@media (max-width: 42rem) {
+  #braindead_testroot {
+    padding: 1rem 0.75rem 2rem;
+  }
+
+  .bd_group {
+    padding: 0.875rem;
+  }
+
+  .bd_assertresult > ul {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bd_test h3::before {
+    display: block;
+    min-width: 0;
+    margin-bottom: 0.15rem;
+  }
+}

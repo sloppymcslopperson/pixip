@@ -36,6 +36,7 @@ func run() error {
 	driverName := flag.String("driver", "pi", "bundled driver to run: pi or dummy")
 	piBinary := flag.String("pi-binary", "", "path to pi or pi-bolt binary (default: PATH lookup)")
 	replayLimit := flag.Int("replay-limit", hub.DefaultReplayLimit, "maximum stored driver frames replayed on attach")
+	devTests := flag.Bool("dev-tests", false, "serve the embedded browser test harness at /tests/ (dev only)")
 	flag.Parse()
 
 	if *driverName != "pi" && *driverName != "dummy" {
@@ -108,6 +109,7 @@ func run() error {
 		Handler: server.New(server.Config{
 			DataDir:  *dataDir,
 			Registry: registry,
+			DevTests: *devTests,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
