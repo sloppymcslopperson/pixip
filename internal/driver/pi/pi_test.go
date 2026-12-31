@@ -186,7 +186,7 @@ func TestResolveBinaryAndVersionProbe(t *testing.T) {
 	if err != nil || version != "1.10.0" {
 		t.Fatalf("ProbeVersion pi-bolt version=%q err=%v", version, err)
 	}
-	if _, err := ProbeVersion(ctx, writeExecutable("version-old", "#!/bin/sh\necho 1.5.1\n")); err == nil || !strings.Contains(err.Error(), "below minimum") {
+	if _, err := ProbeVersion(ctx, writeExecutable("version-old", "#!/bin/sh\necho 1.9.9\n")); err == nil || !strings.Contains(err.Error(), "below minimum") {
 		t.Fatalf("ProbeVersion old err=%v, want below minimum", err)
 	}
 	if _, err := ProbeVersion(ctx, writeExecutable("version-garbage", "#!/bin/sh\necho nope\n")); err == nil {
@@ -196,7 +196,7 @@ func TestResolveBinaryAndVersionProbe(t *testing.T) {
 	cases := map[string]string{
 		"1.11.0\n": "1.11.0",
 		"Pi-Bolt 1.6.0, Pi 1.10.0, linux-x64-baseline, JIT off\n": "1.10.0",
-		"v1.5.2": "1.5.2",
+		"v1.10.1": "1.10.1",
 	}
 	for input, want := range cases {
 		got, err := checkVersionOutput(input)
@@ -369,11 +369,11 @@ func TestDriverWithFakePiProcess(t *testing.T) {
 }
 
 func TestStartRefusesOldVersion(t *testing.T) {
-	t.Setenv("PIXIP_FAKE_PI_VERSION", "1.5.1")
+	t.Setenv("PIXIP_FAKE_PI_VERSION", "1.9.9")
 	_, err := Start(context.Background(), Config{
 		Binary:    fakePiWrapper(t),
 		SessionID: "sess-old",
-		Env:       fakePiEnv("1.5.1"),
+		Env:       fakePiEnv("1.9.9"),
 	})
 	if err == nil || !strings.Contains(err.Error(), "below minimum") {
 		t.Fatalf("Start old version err=%v, want below minimum", err)

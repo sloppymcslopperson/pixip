@@ -13,9 +13,9 @@ import (
 )
 
 // MinVersion is the oldest Pi/Pi-Bolt harness version accepted by this driver.
-// The slice pinned it to the locally installed 1.5.x-era release that already
-// supports agent_settled, while current 1.10/1.11 builds are compatible.
-const MinVersion = "1.5.2"
+// Pinned to the 1.10.x Pi line that Pi-Bolt builds on — the oldest line this
+// rewrite dogfoods against; 1.5.x-era floors are no longer tested or supported.
+const MinVersion = "1.10.0"
 
 var (
 	piVersionPattern      = regexp.MustCompile(`(?i)\bpi\s+v?(\d+\.\d+\.\d+)`)

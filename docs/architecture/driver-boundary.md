@@ -109,7 +109,8 @@ The bundled Pi driver lives in `internal/driver/pi` and implements the
 in-process `driver.Process` seam while spawning the real `pi --mode rpc` child
 itself. The `pi`/`pi-bolt` binary is resolved from an explicit `--pi-binary`
 value (driver `Config.Binary`) or PATH lookup in that order, then probed with
-`--version`; the minimum accepted harness version is `1.5.2`.
+`--version`; the minimum accepted harness version is `1.10.0` (the Pi line
+Pi-Bolt builds on).
 
 Pi's dialect is normalized as follows:
 
