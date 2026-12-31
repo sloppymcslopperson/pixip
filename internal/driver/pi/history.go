@@ -68,9 +68,9 @@ type assistantBlock struct {
 	Raw      json.RawMessage `json:"-"`
 }
 
-type rawContentBlock struct {
-	Type string
-	Raw  json.RawMessage
+type historyWindowLine struct {
+	raw    []byte
+	offset int64
 }
 
 type historyLineReader struct {
@@ -295,12 +295,13 @@ func ReadHistoryPage(ctx context.Context, path, sessionID string, before int64, 
 		return HistoryPage{}, err
 	}
 	em := &historyEmitter{sessionID: sessionID}
-	for _, raw := range lines {
-		record, parseErr := parseHistoryRecord(raw)
+	for _, line := range lines {
+		record, parseErr := parseHistoryRecord(line.raw)
 		if parseErr != nil {
-			return HistoryPage{}, fmt.Errorf("parse history record in %q: %w", path, parseErr)
+			warnings = append(warnings, fmt.Sprintf("ignored corrupt record line at byte %d", line.offset))
+			continue
 		}
-		if emitErr := emitHistoryRecord(ctx, em, record, raw); emitErr != nil {
+		if emitErr := emitHistoryRecord(ctx, em, record, line.raw); emitErr != nil {
 			return HistoryPage{}, emitErr
 		}
 	}
@@ -388,7 +389,7 @@ func readHistoryWindowLines(
 	file *os.File,
 	path string,
 	startIndex, count int64,
-) ([][]byte, error) {
+) ([]historyWindowLine, error) {
 	if count == 0 {
 		return nil, nil
 	}
@@ -400,20 +401,20 @@ func readHistoryWindowLines(
 		return nil, err
 	}
 	endIndex := startIndex + count
-	lines := make([][]byte, 0, count)
+	lines := make([]historyWindowLine, 0, count)
 	var index int64
 	for int64(len(lines)) < count {
 		if err := checkHistoryContext(ctx); err != nil {
 			return nil, err
 		}
 		capture := index >= startIndex && index < endIndex
-		raw, _, _, nonEmpty, eof, err := lr.next(capture)
+		raw, start, _, nonEmpty, eof, err := lr.next(capture)
 		if err != nil {
 			return nil, err
 		}
 		if nonEmpty {
 			if index >= startIndex && index < endIndex {
-				lines = append(lines, raw)
+				lines = append(lines, historyWindowLine{raw: raw, offset: start})
 			}
 			index++
 			if index >= endIndex {
@@ -566,23 +567,9 @@ func emitHistoryUser(
 			return err
 		}
 	}
-	if err := emitHistoryTyped(ctx, em, protocol.EventMessageEnd, protocol.MessageEndPayload{
+	return emitHistoryTyped(ctx, em, protocol.EventMessageEnd, protocol.MessageEndPayload{
 		MessageID: messageID,
-	}, ts, extension); err != nil {
-		return err
-	}
-	blocks, err := decodeRawContentBlocks(record.Message.Content)
-	if err == nil {
-		for _, block := range blocks {
-			if block.Type == "text" || block.Type == "image" || block.Type == "" {
-				continue
-			}
-			if err := emitHistoryRaw(ctx, em, block.Type, block.Raw, ts, extension); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	}, ts, extension)
 }
 
 func emitHistoryAssistant(
@@ -692,28 +679,6 @@ func decodeAssistantBlocks(content json.RawMessage) ([]assistantBlock, error) {
 	default:
 		return nil, errors.New("assistant content is not an array or string")
 	}
-}
-
-func decodeRawContentBlocks(content json.RawMessage) ([]rawContentBlock, error) {
-	trimmed := bytes.TrimSpace(content)
-	if len(trimmed) == 0 || trimmed[0] != '[' {
-		return nil, nil
-	}
-	var rawBlocks []json.RawMessage
-	if err := json.Unmarshal(trimmed, &rawBlocks); err != nil {
-		return nil, fmt.Errorf("decode content blocks: %w", err)
-	}
-	blocks := make([]rawContentBlock, 0, len(rawBlocks))
-	for _, rawBlock := range rawBlocks {
-		var typed struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(rawBlock, &typed); err != nil {
-			return nil, fmt.Errorf("decode content block type: %w", err)
-		}
-		blocks = append(blocks, rawContentBlock{Type: typed.Type, Raw: rawBlock})
-	}
-	return blocks, nil
 }
 
 func historyToolResultSummary(content json.RawMessage, toolName string) string {

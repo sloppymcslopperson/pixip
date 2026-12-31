@@ -361,6 +361,76 @@ func TestReadHistoryPageUnknownContentBlocksAreNotFatal(t *testing.T) {
 	}
 }
 
+func TestReadHistoryPageUserUnexpectedContentBlock(t *testing.T) {
+	path := writeSessionLines(t,
+		`{"type":"session","version":3,"id":"s","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/work"}`,
+		`{"type":"message","id":"u1","timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"hi"},{"type":"audio","data":"abc"},{"type":"image","data":"aGVsbG8=","mimeType":"image/png"}]}}`,
+	)
+	page, err := ReadHistoryPage(context.Background(), path, "sid", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := decodeHistoryFrames(t, page.Frames)
+	if got, want := eventTypes(events), []string{
+		protocol.EventMessageStart,
+		protocol.EventTextDelta,
+		protocol.EventMessageEnd,
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("event types = %v, want %v", got, want)
+	}
+}
+
+func TestReadHistoryPageMidFileCorruptLine(t *testing.T) {
+	path := writeSessionLines(t,
+		`{"type":"session","version":3,"id":"s","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/work"}`,
+		`{"type":"custom","id":"r0","timestamp":"2026-01-01T00:00:01.000Z","customType":"item"}`,
+		`{"type":"custom","id":"broken"`,
+		`{"type":"custom","id":"r1","timestamp":"2026-01-01T00:00:03.000Z","customType":"item"}`,
+		`{"type":"custom","id":"r2","timestamp":"2026-01-01T00:00:04.000Z","customType":"item"}`,
+	)
+	full, err := ReadHistoryPage(context.Background(), path, "sid", 0, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Warnings) != 1 || !strings.Contains(full.Warnings[0], "ignored corrupt record line at byte") {
+		t.Fatalf("warnings = %v", full.Warnings)
+	}
+	fullEvents := decodeHistoryFrames(t, full.Frames)
+	if len(fullEvents) != 3 {
+		t.Fatalf("full page frame count = %d, want 3", len(fullEvents))
+	}
+	for index, wantID := range []string{"r0", "r1", "r2"} {
+		if gotID := recordID(string(fullEvents[index].Extension)); gotID != wantID {
+			t.Fatalf("record %d id = %q, want %q", index, gotID, wantID)
+		}
+	}
+
+	newest, err := ReadHistoryPage(context.Background(), path, "sid", 0, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(newest.Warnings) != 0 || !newest.HasMore || newest.NextCursor != 2 {
+		t.Fatalf("newest page = %+v", newest)
+	}
+	if got := recordID(string(decodeHistoryFrames(t, newest.Frames)[0].Extension)); got != "r1" {
+		t.Fatalf("newest page first id = %q, want r1", got)
+	}
+	older, err := ReadHistoryPage(context.Background(), path, "sid", newest.NextCursor, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if older.HasMore || older.NextCursor != 0 {
+		t.Fatalf("older page cursor = %d hasMore=%v", older.NextCursor, older.HasMore)
+	}
+	if len(older.Warnings) != 1 || !strings.Contains(older.Warnings[0], "ignored corrupt record line at byte") {
+		t.Fatalf("older warnings = %v", older.Warnings)
+	}
+	olderEvents := decodeHistoryFrames(t, older.Frames)
+	if len(olderEvents) != 1 || recordID(string(olderEvents[0].Extension)) != "r0" {
+		t.Fatalf("older page records = %d", len(olderEvents))
+	}
+}
+
 func TestReadHistoryPagePaging(t *testing.T) {
 	const recordCount = 9
 	lines := []string{
