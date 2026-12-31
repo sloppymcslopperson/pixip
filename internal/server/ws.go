@@ -33,12 +33,59 @@ var errSubscriberOverflow = errors.New("subscriber queue overflow")
 
 type wsConfig struct {
 	registry      *hub.Registry
+	tracker       *wsTracker
 	pingInterval  time.Duration
 	pingTimeout   time.Duration
 	overflowGrace time.Duration
 }
 
-func newWSConfig(cfg Config) wsConfig {
+// wsTracker keeps the live upgraded connections so the dev-only test route can
+// force-close them to exercise unexpected-disconnect recovery. Production
+// behaviour only records/removes a pointer per connection.
+type wsTracker struct {
+	mu    sync.Mutex
+	conns map[*websocket.Conn]struct{}
+}
+
+func newWSTracker() *wsTracker {
+	return &wsTracker{conns: make(map[*websocket.Conn]struct{})}
+}
+
+func (t *wsTracker) add(conn *websocket.Conn) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.conns[conn] = struct{}{}
+	t.mu.Unlock()
+}
+
+func (t *wsTracker) remove(conn *websocket.Conn) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	delete(t.conns, conn)
+	t.mu.Unlock()
+}
+
+func (t *wsTracker) closeAll() int {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	conns := make([]*websocket.Conn, 0, len(t.conns))
+	for conn := range t.conns {
+		conns = append(conns, conn)
+	}
+	t.mu.Unlock()
+	for _, conn := range conns {
+		closeNow(conn)
+	}
+	return len(conns)
+}
+
+func newWSConfig(cfg Config, tracker *wsTracker) wsConfig {
 	pingInterval := cfg.PingInterval
 	if pingInterval <= 0 {
 		pingInterval = defaultPingInterval
@@ -53,6 +100,7 @@ func newWSConfig(cfg Config) wsConfig {
 	}
 	return wsConfig{
 		registry:      cfg.Registry,
+		tracker:       tracker,
 		pingInterval:  pingInterval,
 		pingTimeout:   pingTimeout,
 		overflowGrace: overflowGrace,
@@ -125,6 +173,8 @@ func handleWS(cfg wsConfig) http.HandlerFunc {
 			return
 		}
 		conn.SetReadLimit(wsHardReadLimit)
+		cfg.tracker.add(conn)
+		defer cfg.tracker.remove(conn)
 
 		attachCtx, cancelAttach := context.WithTimeout(r.Context(), attachReadTimeout)
 		lastSeenSeq, err := readAttach(attachCtx, conn)

@@ -270,6 +270,11 @@ body {
   color: ButtonText;
 }
 
+.composer button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 @media (min-width: 1024px) {
   .shell {
     grid-template-columns: 13rem minmax(0, 48rem);
@@ -289,4 +294,35 @@ body {
     border-left: 1px solid var(--border);
     border-right: 1px solid var(--border);
   }
+}
+
+.connection-detail {
+  color: var(--muted);
+}
+
+.connection-reconnecting {
+  color: #c77c20;
+}
+
+.reconnect-button,
+.full-reload-button {
+  padding: 0.3rem 0.6rem;
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  background: ButtonFace;
+  color: ButtonText;
+  cursor: pointer;
+}
+
+.notice-truncated {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0.6rem 1rem 0;
+}
+
+.notice-truncated .full-reload-button {
+  margin-left: auto;
 }

@@ -78,7 +78,7 @@ the hijacked connection before coder/websocket takes ownership.
 
 `internal/server/web/` is embedded with `go:embed` and served per file with
 explicit MIME types at `/{$}`, the named shell modules (`/app.js`,
-`/app.css`, `/state.js`, `/ws.js`, `/render.js`, `/composer.js`,
+`/app.css`, `/state.js`, `/ws.js`, `/shell.js`, `/render.js`, `/composer.js`,
 `/markdown.js`), and the vendored libraries `/vendor/lit-html.js` and
 `/vendor/marked.js` (no build step or network fetch). The shell attaches,
 sends prompts, and renders normalized frames (markdown assistant text, plain

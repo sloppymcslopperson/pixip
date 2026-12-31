@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDevTestsDisabledByDefault(t *testing.T) {
@@ -99,5 +100,41 @@ func TestDevTestAssetsHaveNoExternalURLs(t *testing.T) {
 		if match := external.Find(rec.Body.Bytes()); match != nil {
 			t.Errorf("%s contains external reference %q", route, match)
 		}
+	}
+}
+
+func TestDevTestsKillWSEndpoint(t *testing.T) {
+	disabled := New(Config{DataDir: "/tmp/pixip-test"})
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/tests/kill-ws", nil)
+	rec := httptest.NewRecorder()
+	disabled.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("kill-ws status = %d, want 404 when dev tests are off", rec.Code)
+	}
+
+	proc := newTestDriver()
+	ts, _ := startHubServer(t, proc, nil, func(cfg *Config) { cfg.DevTests = true })
+	conn := mustDialWS(t, ts, ts.URL)
+	attachWS(t, conn, 0)
+
+	postReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL+"/tests/kill-ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := ts.Client().Do(postReq)
+	if err != nil {
+		t.Fatalf("post kill-ws: %v", err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Errorf("close kill-ws response body: %v", err)
+	}
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("kill-ws status = %d, want 204", resp.StatusCode)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, _, err := conn.Read(ctx); err == nil {
+		t.Fatal("websocket still readable after server-side kill")
 	}
 }

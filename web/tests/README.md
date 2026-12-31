@@ -22,7 +22,14 @@ warning. To reach it over headscale, bind non-loopback and pass `--dev-tests`.
   `./scripts/check-braindead-hash.sh --update` in the same change that updates
   the vendored library.
 - `index.html` — test page with `#braindead_testroot`.
-- `tests.js` — test groups written with braindead.js.
+- `tests.js` — test groups written with braindead.js. The auto-reconnect group
+  (ticket 55) mixes deterministic socket/timer scenarios with a live iframe
+  integration test that force-closes the shell socket through the dev-only
+  `POST /tests/kill-ws` route (available only with `--dev-tests`). The
+  capability-gating group (ticket 56) verifies both `session.ready` steering
+  branches: advertised `steer` sends wire `steer` mid-turn and renders the
+  turn; omitted `steer` disables mid-turn send without sending a prompt and
+  keeps between-turn prompts working.
 - `style.css` — shared stylesheet for the test page.
 
 ## Soft gate

@@ -102,6 +102,9 @@ func readReady(t *testing.T, reader *frameReader) {
 	if payload.Driver != DriverName {
 		t.Fatalf("ready driver = %q, want %q", payload.Driver, DriverName)
 	}
+	if !hasCapability(payload.Capabilities, "steer") {
+		t.Fatalf("ready capabilities = %v, want steer advertised", payload.Capabilities)
+	}
 }
 
 func TestRealPiPromptTextAndThought(t *testing.T) {

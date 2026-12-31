@@ -78,6 +78,15 @@ func eventTypes(events []protocol.Event) []string {
 	return types
 }
 
+func hasCapability(capabilities []string, want string) bool {
+	for _, capability := range capabilities {
+		if capability == want {
+			return true
+		}
+	}
+	return false
+}
+
 func sendNormalizedPrompt(t *testing.T, process interface {
 	Send(context.Context, []byte) error
 }, text string) {
@@ -245,6 +254,9 @@ func TestDriverWithFakePiProcess(t *testing.T) {
 	}
 	if readyPayload.Driver != DriverName {
 		t.Fatalf("ready driver = %q, want %q", readyPayload.Driver, DriverName)
+	}
+	if !hasCapability(readyPayload.Capabilities, "steer") {
+		t.Fatalf("ready capabilities = %v, want steer advertised", readyPayload.Capabilities)
 	}
 
 	sendNormalizedPrompt(t, process, "hello")

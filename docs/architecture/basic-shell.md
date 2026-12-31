@@ -5,24 +5,64 @@ The hub serves one replaceable static client set from `internal/server/web/`
 `app.js`, and small ES modules (`state.js`, `ws.js`, `render.js`, `composer.js`,
 `markdown.js`) plus vendored `vendor/lit-html.js` and `vendor/marked.js`.
 
-- `ws.js` opens `/ws`, sends `attach` with `last_seen_seq: 0`, and sends
-  `prompt` commands. Reconnection is status display only; reload is manual.
+- `ws.js` opens `/ws`, sends `attach` with the cumulative ACK
+  `last_seen_seq` (0 on first connect), and sends `prompt` commands. Any
+  WebSocket close not initiated by the page triggers auto-reconnect with
+  exponential backoff and jitter (base ~0.5s, cap ~15s). After 10 failed
+  attempts it stops and surfaces a manual `Reconnect` action. A connection must
+  stay attached for a stability window before backoff history resets, so rapid
+  repeated drops keep escalating. On `visibilitychange` to visible, the shell
+  re-verifies by reattaching with the cumulative ACK (covering half-open
+  sockets after background suspension) and runs any pending reconnect
+  immediately. Page unload (`pagehide`) and explicit `close()` are intentional
+  and never reconnect.
 - `state.js` reduces normalized frames in arrival order into an append-only
   stream model: user/assistant messages, per-message thought blocks, tool calls
   keyed by `call_id`, and visible status notices for `session.error`,
   `command.rejected`, `subscriber.overflow`, `replay.truncated`, and driver
   `error` frames. Replayed frames go through the same reducer as live frames.
+  It tracks the highest driver-space seq (`lastSeenSeq`) as the cumulative ACK
+  and suppresses driver frames whose `seq <= lastSeenSeq`; hub control-plane
+  frames have their own seq space and never affect the ACK. `replay.truncated`
+  sets a visible warning and offers a `Reload full history` button that resets
+  local state and reattaches with `last_seen_seq: 0` for a full journal-head
+  replay; it never auto-resyncs silently. It reads `session.ready` capabilities
+  (array of strings) into a general capability→affordance map; unknown
+  capabilities are ignored and `steer` currently unlocks the mid-turn steer
+  affordance.
+- `shell.js` wires state, renderer, and connection actions together (prompt,
+  steer, manual reconnect, full reload), with `app.js` mounting it on `#app`.
 - `markdown.js` wraps vendored marked with raw HTML escaped and links/images
   restricted to safe targets. Its HTML output is the only string converted to a
   lit-html template result; all other harness text uses lit-html text bindings.
 - `render.js` schedules at most one lit-html render per animation frame.
-- `composer.js` keeps one always-open prompt form that always sends `prompt`.
+- `composer.js` keeps one always-open, always-editable prompt form. Between
+  turns send always sends `prompt`. Mid-turn, when the capability map unlocks
+  steering it sends `steer`; otherwise the send button is disabled for the
+  turn and input cannot be sent (there is no mid-turn `prompt` fallback). A
+  subtle placeholder hint reflects whether steering is available and why send
+  is disabled while a non-steer driver is busy. No capability panel is shown.
 - `app.css` is a single phone-first tree with a left session-rail placeholder
   shown at `min-width: 1024px`; the rail text is dummy until R3 lifecycle.
 
-`internal/server/static.go` maps each asset route to its MIME type, and
+`internal/server/static.go` maps each asset route to its MIME type (including
+`/shell.js`), and
 `TestAssetsHaveNoExternalURLs` scans every served asset for external references
 to prove the offline-page acceptance in the Go gate.
+
+## Capability-gating browser tests (braindead.js)
+
+`web/tests/tests.js` has real browser test groups for both branches:
+
+- steer advertised (`session.ready` capabilities include `steer`): mid-turn
+  composer input sends wire command type `steer` and the steered turn renders;
+- steer omitted: mid-turn send button is disabled, input stays editable, no
+  `prompt` or `steer` leaves the client, and between-turn sends still use
+  `prompt` and render normally.
+
+The bundled Pi driver advertises `steer` and its mid-run translation is covered by
+the real-Pi driver integration test; the dummy driver exposes
+capabilities as a session-create parameter.
 
 ## Pseudocode tests (deferred to the owner's browser test library)
 

@@ -21,6 +21,7 @@ var staticAssets = map[string]staticAsset{
 	"/composer.js":        {file: "web/composer.js", contentType: "text/javascript; charset=utf-8"},
 	"/markdown.js":        {file: "web/markdown.js", contentType: "text/javascript; charset=utf-8"},
 	"/render.js":          {file: "web/render.js", contentType: "text/javascript; charset=utf-8"},
+	"/shell.js":           {file: "web/shell.js", contentType: "text/javascript; charset=utf-8"},
 	"/state.js":           {file: "web/state.js", contentType: "text/javascript; charset=utf-8"},
 	"/ws.js":              {file: "web/ws.js", contentType: "text/javascript; charset=utf-8"},
 	"/vendor/lit-html.js": {file: "web/vendor/lit-html.js", contentType: "text/javascript; charset=utf-8"},

@@ -1,7 +1,7 @@
 // rAF-batched lit-html rendering of the session stream.
 
 import { html, render } from "/vendor/lit-html.js";
-import { composerTemplate } from "./composer.js";
+import { composerAffordance, composerTemplate } from "./composer.js";
 import { markdownTemplate } from "./markdown.js";
 
 let root = null;
@@ -36,18 +36,46 @@ const CONNECTION_LABELS = {
   connecting: "connecting",
   attaching: "attaching",
   attached: "attached",
-  disconnected: "disconnected — reload to reconnect",
+  reconnecting: "reconnecting…",
+  reconnect_failed: "disconnected — reconnect attempts exhausted",
+  disconnected: "disconnected",
   error: "connection error",
 };
 
-function statusView(state) {
+function statusView(state, handlers) {
   return html`
     <header class="status-bar">
       <span class="connection connection-${state.connection}">${CONNECTION_LABELS[state.connection] || state.connection}</span>
+      ${state.connectionDetail ? html`<span class="connection-detail">${state.connectionDetail}</span>` : ""}
       <span class="session-id">session: ${state.sessionId || "—"}</span>
       <span class="session-state">state: ${state.sessionState || "—"}</span>
       ${state.agentBusy ? html`<span class="agent-state">agent running</span>` : ""}
+      ${state.connection === "reconnect_failed"
+        ? html`<button
+            type="button"
+            class="reconnect-button"
+            @click=${() => handlers.reconnect && handlers.reconnect()}
+          >
+            Reconnect
+          </button>`
+        : ""}
     </header>
+  `;
+}
+
+function truncatedBanner(state, handlers) {
+  if (!state.replayTruncated) return "";
+  return html`
+    <div class="notice notice-truncated" role="status">
+      <span>Earlier history is unavailable; the live stream may be incomplete.</span>
+      <button
+        type="button"
+        class="full-reload-button"
+        @click=${() => handlers.fullReload && handlers.fullReload()}
+      >
+        Reload full history
+      </button>
+    </div>
   `;
 }
 
@@ -122,11 +150,12 @@ function view(state, handlers) {
         <p class="rail-placeholder">sessions will go here :)</p>
       </aside>
       <main class="session-column">
-        ${statusView(state)}
+        ${statusView(state, handlers)}
+        ${truncatedBanner(state, handlers)}
         <section class="stream" aria-live="polite">
           ${state.items.map(itemView)}
         </section>
-        ${composerTemplate(handlers.prompt)}
+        ${composerTemplate(composerAffordance(state), handlers.send)}
       </main>
     </div>
   `;

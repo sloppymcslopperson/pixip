@@ -35,3 +35,10 @@ A dropped connection is convergence, not data loss: the page reconnects on its o
 - Each acceptance behaviour gets a real braindead test group. Pseudocode is no longer required.
 - Soft gate: run via agent-browser against the dev-server test page; not yet a check.sh gate.
 - Dependency: ticket 54 provides the harness, vendored braindead.js (hash-gated), test page, and stylesheet.
+
+### Implementation notes
+- `internal/server/web/ws.js`: close-cause rule (only page `close()`/`pagehide` is intentional), cumulative-ACK attach, exponential backoff with 20% jitter (0.5s → 15s cap), 10-attempt limit, 5s stability window before resetting attempt history, foreground-resume reattach (including flipping a pending suspended timer), manual immediate reconnect.
+- `internal/server/web/state.js`: tracks highest driver-space `lastSeenSeq` (control-plane seq excluded) and suppresses driver frames at or below it; `replay.truncated` sets a persistent flag until full reload. `resetState` clears model/ACK for full journal-head reload.
+- `internal/server/web/shell.js`: extracted shell wiring with actions for prompt, manual Reconnect, and full-history reload; `app.js` mounts it. `render.js` adds reconnecting/failed statuses, manual Reconnect button, and truncated-history banner with `Reload full history`.
+- `internal/server/`: connection tracker plus dev-only `POST /tests/kill-ws` (only registered under `--dev-tests`, behind the same Authorize seam) so browser tests can force unexpected closes server-side.
+- Braindead tests in `web/tests/tests.js`: cumulative ACK/replay mid-turn continuity + duplicate suppression, backoff/jitter/cap/limit/manual reconnect, rapid-drop escalation, intentional close, foreground resume, replay.truncated full reload, and live iframe shell integration against `/tests/kill-ws`. Soft gate run: `started=9 passed=9 failed=0 empty=0`. `./scripts/check.sh` passed.

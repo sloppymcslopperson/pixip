@@ -2,18 +2,72 @@
 // order into an append-only stream model; the renderer reads this state and
 // never sends anything back except through the ws module.
 
+// Capabilities reported in session.ready are mapped to shell affordances.
+// Only capabilities with a corresponding affordance affect the UI; unknown
+// capabilities are ignored and the map is extended per feature slice.
+const CAPABILITY_AFFORDANCES = {
+  steer: "mid-turn-steer",
+};
+
+export function affordancesForCapabilities(capabilities) {
+  const affordances = new Set();
+  if (!Array.isArray(capabilities)) return affordances;
+  for (const capability of capabilities) {
+    const affordance = CAPABILITY_AFFORDANCES[capability];
+    if (affordance) affordances.add(affordance);
+  }
+  return affordances;
+}
+
 export function createState() {
   return {
     connection: "connecting",
     connectionDetail: "",
     sessionId: "",
     sessionState: "",
+    driver: "",
+    capabilities: [],
+    affordances: new Set(),
     agentBusy: false,
     items: [],
     byKey: new Map(),
     roles: new Map(),
     nextNotice: 1,
+    // Highest driver-space seq reduced into this state; sent on resubscribe as
+    // the cumulative ACK. Hub control-plane frames use a separate seq space.
+    lastSeenSeq: 0,
+    replayTruncated: false,
   };
+}
+
+// Hub control-plane frame types. Their seq belongs to the hub's own control
+// sequence space and must never advance the driver cumulative ACK.
+const CONTROL_TYPES = new Set([
+  "session.started",
+  "session.stopped",
+  "session.error",
+  "attach.ack",
+  "command.rejected",
+  "subscriber.overflow",
+  "replay.truncated",
+]);
+
+export function resetState(state) {
+  state.connection = "connecting";
+  state.connectionDetail = "";
+  state.sessionId = "";
+  state.sessionState = "";
+  state.driver = "";
+  state.capabilities = [];
+  state.affordances = new Set();
+  state.agentBusy = false;
+  state.items = [];
+  state.byKey = new Map();
+  state.roles = new Map();
+  state.nextNotice = 1;
+  state.lastSeenSeq = 0;
+  state.replayTruncated = false;
+  return state;
 }
 
 export function setConnection(state, status, detail = "") {
@@ -71,6 +125,14 @@ export function reduceFrame(state, frame) {
   if (!frame || typeof frame !== "object") return;
   const payload = frame.payload && typeof frame.payload === "object" ? frame.payload : {};
 
+  // Driver frames carry the cumulative-ACK sequence space. Drop duplicates
+  // (seq already seen or below the ACK) so replay cannot double-render frames
+  // that were already applied before a reconnect.
+  if (!CONTROL_TYPES.has(frame.type) && typeof frame.seq === "number") {
+    if (frame.seq <= state.lastSeenSeq) return;
+    state.lastSeenSeq = frame.seq;
+  }
+
   switch (frame.type) {
     case "attach.ack": {
       state.sessionId = payload.session_id || "";
@@ -80,6 +142,14 @@ export function reduceFrame(state, frame) {
     }
     case "session.started": {
       state.sessionState = payload.state || "running";
+      return;
+    }
+    case "session.ready": {
+      state.driver = payload.driver || "";
+      state.capabilities = Array.isArray(payload.capabilities)
+        ? payload.capabilities.filter((capability) => typeof capability === "string")
+        : [];
+      state.affordances = affordancesForCapabilities(state.capabilities);
       return;
     }
     case "session.stopped": {
@@ -189,6 +259,7 @@ export function reduceFrame(state, frame) {
       return;
     }
     case "replay.truncated": {
+      state.replayTruncated = true;
       addNotice(
         state,
         "notice",

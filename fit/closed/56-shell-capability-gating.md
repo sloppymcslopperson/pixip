@@ -34,3 +34,11 @@ Some harnesses support steering, some don't. The shell sends mid-turn input the 
 - Dummy-driver steer/no-steer cases become real braindead test groups: steer advertised → mid-turn input is wire `steer`; steer omitted → send button disabled mid-turn, no `prompt` sent. Both branches render correctly.
 - Soft gate: run via agent-browser against the dev-server test page; not yet a check.sh gate.
 - Dependency: ticket 54 provides the harness.
+
+### Implementation notes
+
+- Shell state reduces `session.ready` into `driver`, `capabilities`, and an extensible capability→affordance map (`steer` unlocks `mid-turn-steer`). Composer derives command/disabled/placeholder from state: between turns always `prompt`; mid-turn `steer` when unlocked, otherwise send disabled while input stays editable with a subtle hint.
+- `ws.js` sends `prompt`/`steer` frames; shell actions and composer wire the gated command. No capability panel.
+- Dummy driver accepts session-create `Config{Capabilities: ...}` via `NewProcessWithConfig`/`RunWithConfig`; omitting capabilities keeps the default `["prompt","stream"]`, advertising `"steer"` accepts and runs steered input, and omitting it rejects steer. Default old constructors remain compatible.
+- Bundled Pi driver already advertises `steer` and translates mid-run steer; tests now assert the advertised capability and cover real Pi steering.
+- Braindead test groups added for both capability branches (wire `steer` mid-turn; disabled send/no prompt mid-turn without steer; between-turn prompt still works). Soft gate passed: `started=11 passed=11 failed=0 empty=0`. `./scripts/check.sh` passed.

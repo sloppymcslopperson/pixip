@@ -19,7 +19,7 @@ var devTestAssets = map[string]devTestAsset{
 	"/tests/vendor/braindead.js": {file: "tests/vendor/braindead.js", contentType: "text/javascript; charset=utf-8"},
 }
 
-func registerDevTests(mux *http.ServeMux) {
+func registerDevTests(mux *http.ServeMux, tracker *wsTracker) {
 	for route, asset := range devTestAssets {
 		pattern := "GET " + route
 		if route == "/tests/" {
@@ -41,4 +41,8 @@ func registerDevTests(mux *http.ServeMux) {
 			}
 		})
 	}
+	mux.HandleFunc("POST /tests/kill-ws", func(w http.ResponseWriter, _ *http.Request) {
+		tracker.closeAll()
+		w.WriteHeader(http.StatusNoContent)
+	})
 }

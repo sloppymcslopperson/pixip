@@ -15,29 +15,64 @@ import (
 	"github.com/sloppymcslopperson/pixip/internal/protocol"
 )
 
+// Config describes one dummy driver session created at startup.
+type Config struct {
+	SessionID    string
+	Delay        time.Duration
+	Capabilities []string
+	Script       *Script
+}
+
+var defaultCapabilities = []string{"prompt", "stream"}
+
+func resolveCapabilities(caps []string) []string {
+	if caps == nil {
+		return append([]string(nil), defaultCapabilities...)
+	}
+	return append([]string(nil), caps...)
+}
+
+func singleScript(scripts []*Script) (*Script, error) {
+	if len(scripts) > 1 {
+		return nil, errors.New("at most one script may be supplied")
+	}
+	if len(scripts) == 1 {
+		return scripts[0], nil
+	}
+	return nil, nil
+}
+
 // Run serves commands from r as a dummy harness driver until r closes or ctx
 // is cancelled. An optional script defines the responses per turn; when the
 // script is nil or exhausted, the built-in echo turn is used.
 func Run(ctx context.Context, r io.Reader, w io.Writer, sessionID string, delay time.Duration, scripts ...*Script) error {
-	if sessionID == "" {
+	script, err := singleScript(scripts)
+	if err != nil {
+		return err
+	}
+	return RunWithConfig(ctx, r, w, Config{
+		SessionID: sessionID,
+		Delay:     delay,
+		Script:    script,
+	})
+}
+
+// RunWithConfig serves commands from r using an explicit dummy session config,
+// including the capabilities advertised in session.ready.
+func RunWithConfig(ctx context.Context, r io.Reader, w io.Writer, cfg Config) error {
+	if cfg.SessionID == "" {
 		return errors.New("session id is empty")
 	}
-	if delay < 0 {
+	if cfg.Delay < 0 {
 		return errors.New("delay must be non-negative")
 	}
-	if len(scripts) > 1 {
-		return errors.New("at most one script may be supplied")
-	}
-	var script *Script
-	if len(scripts) == 1 {
-		script = scripts[0]
-	}
-	if err := script.Validate(); err != nil {
+	if err := cfg.Script.Validate(); err != nil {
 		return fmt.Errorf("validate dummy script: %w", err)
 	}
+	capabilities := resolveCapabilities(cfg.Capabilities)
 
 	em := &emitter{
-		sessionID: sessionID,
+		sessionID: cfg.SessionID,
 		write: func(frame []byte) error {
 			line := make([]byte, 0, len(frame)+1)
 			line = append(line, frame...)
@@ -54,14 +89,14 @@ func Run(ctx context.Context, r io.Reader, w io.Writer, sessionID string, delay 
 	}
 	if err := emit(em, protocol.EventSessionReady, protocol.SessionReadyPayload{
 		Driver:       "dummy",
-		Capabilities: []string{"prompt", "stream"},
+		Capabilities: capabilities,
 	}); err != nil {
 		return fmt.Errorf("emit session ready: %w", err)
 	}
 
 	turns := make(chan string, 8)
 	workerDone := make(chan error, 1)
-	engine := &turnEngine{em: em, script: script, delay: delay}
+	engine := &turnEngine{em: em, script: cfg.Script, delay: cfg.Delay}
 	go func() {
 		workerDone <- engine.run(ctx, turns)
 	}()
@@ -74,7 +109,7 @@ func Run(ctx context.Context, r io.Reader, w io.Writer, sessionID string, delay 
 		if len(line) == 0 {
 			continue
 		}
-		if err := handleCommand(ctx, em, line, turns); err != nil {
+		if err := handleCommand(ctx, em, line, turns, capabilities); err != nil {
 			readErr = err
 			break
 		}
@@ -93,7 +128,7 @@ func Run(ctx context.Context, r io.Reader, w io.Writer, sessionID string, delay 
 	return nil
 }
 
-func handleCommand(ctx context.Context, em *emitter, frame []byte, turns chan<- string) error {
+func handleCommand(ctx context.Context, em *emitter, frame []byte, turns chan<- string, capabilities []string) error {
 	var cmd protocol.Command
 	if err := json.Unmarshal(frame, &cmd); err != nil {
 		return emitError(em, fmt.Sprintf("invalid command JSON: %v", err))
@@ -110,13 +145,38 @@ func handleCommand(ctx context.Context, em *emitter, frame []byte, turns chan<- 
 		if strings.TrimSpace(payload.Text) == "" {
 			return emitError(em, "prompt text is empty")
 		}
-		select {
-		case turns <- payload.Text:
-			return nil
-		case <-ctx.Done():
-			return fmt.Errorf("queue prompt: %w", ctx.Err())
+		return enqueueTurn(ctx, turns, payload.Text)
+	case protocol.CommandSteer:
+		if !hasCapability(capabilities, "steer") {
+			return emitError(em, fmt.Sprintf("unsupported command %q", cmd.Type))
 		}
+		var payload protocol.SteerPayload
+		if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
+			return emitError(em, fmt.Sprintf("invalid steer payload: %v", err))
+		}
+		if strings.TrimSpace(payload.Text) == "" {
+			return emitError(em, "steer text is empty")
+		}
+		return enqueueTurn(ctx, turns, payload.Text)
 	default:
 		return emitError(em, fmt.Sprintf("unsupported command %q", cmd.Type))
 	}
+}
+
+func enqueueTurn(ctx context.Context, turns chan<- string, text string) error {
+	select {
+	case turns <- text:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("queue turn: %w", ctx.Err())
+	}
+}
+
+func hasCapability(capabilities []string, want string) bool {
+	for _, capability := range capabilities {
+		if capability == want {
+			return true
+		}
+	}
+	return false
 }

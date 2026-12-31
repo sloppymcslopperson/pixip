@@ -52,10 +52,11 @@ func New(cfg Config) http.Handler {
 		})
 	})
 	registerStatic(mux)
+	tracker := newWSTracker()
 	if cfg.DevTests {
-		registerDevTests(mux)
+		registerDevTests(mux, tracker)
 	}
-	mux.HandleFunc("GET /ws", handleWS(newWSConfig(cfg)))
+	mux.HandleFunc("GET /ws", handleWS(newWSConfig(cfg, tracker)))
 
 	var handler http.Handler = mux
 	if cfg.Authorize != nil {

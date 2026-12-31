@@ -299,6 +299,127 @@ func TestInProcessScriptedTurnsAndClose(t *testing.T) {
 	}
 }
 
+func sendSteer(t *testing.T, process driver.Process, text string) {
+	t.Helper()
+	frame, err := protocol.MarshalCommand(protocol.CommandSteer, protocol.SteerPayload{Text: text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.Send(context.Background(), frame); err != nil {
+		t.Fatalf("send steer: %v", err)
+	}
+}
+
+func TestDummyCapabilitiesControlSteerSupport(t *testing.T) {
+	t.Run("advertises steer and runs steered input", func(t *testing.T) {
+		const sessionID = "sess-dummy-steer"
+		process, err := NewProcessWithConfig(context.Background(), Config{
+			SessionID:    sessionID,
+			Capabilities: []string{"prompt", "stream", "steer"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := process.Close(); err != nil {
+				t.Errorf("close process: %v", err)
+			}
+		})
+
+		reader := &frameReader{t: t, frames: process.Frames(), sessionID: sessionID}
+		ready := reader.next()
+		if ready.Type != protocol.EventSessionReady {
+			t.Fatalf("first event type = %q, want %q", ready.Type, protocol.EventSessionReady)
+		}
+		var readyPayload protocol.SessionReadyPayload
+		if err := json.Unmarshal(ready.Payload, &readyPayload); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(readyPayload.Capabilities, []string{"prompt", "stream", "steer"}) {
+			t.Fatalf("ready capabilities = %v, want steer advertised", readyPayload.Capabilities)
+		}
+
+		sendSteer(t, process, "change course")
+		events := reader.untilAgentEnd()
+		if len(events) == 0 {
+			t.Fatal("steer produced no turn events")
+		}
+		var userStart, userDelta string
+		var assistantDeltas []string
+		for _, event := range events {
+			switch event.Type {
+			case protocol.EventMessageStart:
+				var payload protocol.MessageStartPayload
+				if err := json.Unmarshal(event.Payload, &payload); err != nil {
+					t.Fatal(err)
+				}
+				if payload.Role == "user" {
+					userStart = payload.MessageID
+				}
+			case protocol.EventTextDelta:
+				var payload protocol.TextDeltaPayload
+				if err := json.Unmarshal(event.Payload, &payload); err != nil {
+					t.Fatal(err)
+				}
+				if payload.MessageID == userStart {
+					userDelta = payload.Text
+				}
+				if strings.HasPrefix(payload.MessageID, "a-") {
+					assistantDeltas = append(assistantDeltas, payload.Text)
+				}
+			}
+		}
+		if userDelta != "change course" {
+			t.Fatalf("steered user text = %q, want change course", userDelta)
+		}
+		if !strings.Contains(strings.Join(assistantDeltas, "|"), "You said: change course") {
+			t.Fatalf("steered assistant deltas = %v", assistantDeltas)
+		}
+	})
+
+	t.Run("omitting steer rejects steer commands", func(t *testing.T) {
+		const sessionID = "sess-dummy-no-steer"
+		process, err := NewProcessWithConfig(context.Background(), Config{
+			SessionID:    sessionID,
+			Capabilities: []string{"prompt", "stream"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := process.Close(); err != nil {
+				t.Errorf("close process: %v", err)
+			}
+		})
+
+		reader := &frameReader{t: t, frames: process.Frames(), sessionID: sessionID}
+		ready := reader.next()
+		if ready.Type != protocol.EventSessionReady {
+			t.Fatalf("first event type = %q, want %q", ready.Type, protocol.EventSessionReady)
+		}
+		var readyPayload protocol.SessionReadyPayload
+		if err := json.Unmarshal(ready.Payload, &readyPayload); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(readyPayload.Capabilities, []string{"prompt", "stream"}) {
+			t.Fatalf("ready capabilities = %v, want steer omitted", readyPayload.Capabilities)
+		}
+
+		sendSteer(t, process, "not supported")
+		event := reader.next()
+		if event.Type != protocol.EventError {
+			t.Fatalf("steer without capability event type = %q, want %q", event.Type, protocol.EventError)
+		}
+		var payload protocol.ErrorPayload
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(payload.Message, "unsupported command") {
+			t.Fatalf("steer without capability error = %q", payload.Message)
+		}
+	})
+}
+
 func TestProcessEchoFallbackAfterScriptExhaustion(t *testing.T) {
 	const sessionID = "sess-fallback"
 	script := &Script{Turns: []Turn{{Actions: []Action{{Kind: ActionSay, Text: "scripted response"}}}}}

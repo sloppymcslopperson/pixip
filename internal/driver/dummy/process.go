@@ -13,8 +13,9 @@ import (
 // Process is an in-process dummy driver implementing the hub-facing
 // driver.Process seam. It shares the scripting and turn engine with Run.
 type Process struct {
-	frames  chan []byte
-	prompts chan string
+	frames       chan []byte
+	prompts      chan string
+	capabilities []string
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -37,36 +38,45 @@ type Process struct {
 // NewProcess starts an in-process dummy driver. An optional script defines the
 // responses per turn; when nil or exhausted, the built-in echo turn is used.
 func NewProcess(ctx context.Context, sessionID string, delay time.Duration, scripts ...*Script) (*Process, error) {
+	script, err := singleScript(scripts)
+	if err != nil {
+		return nil, err
+	}
+	return NewProcessWithConfig(ctx, Config{
+		SessionID: sessionID,
+		Delay:     delay,
+		Script:    script,
+	})
+}
+
+// NewProcessWithConfig starts an in-process dummy driver with an explicit
+// session config, including the capabilities advertised in session.ready.
+func NewProcessWithConfig(ctx context.Context, cfg Config) (*Process, error) {
 	if ctx == nil {
 		return nil, errors.New("context is nil")
 	}
-	if sessionID == "" {
+	if cfg.SessionID == "" {
 		return nil, errors.New("session id is empty")
 	}
-	if delay < 0 {
+	if cfg.Delay < 0 {
 		return nil, errors.New("delay must be non-negative")
 	}
-	if len(scripts) > 1 {
-		return nil, errors.New("at most one script may be supplied")
-	}
-	var script *Script
-	if len(scripts) == 1 {
-		script = scripts[0]
-	}
-	if err := script.Validate(); err != nil {
+	if err := cfg.Script.Validate(); err != nil {
 		return nil, fmt.Errorf("validate dummy script: %w", err)
 	}
+	capabilities := resolveCapabilities(cfg.Capabilities)
 
 	pctx, cancel := context.WithCancel(ctx)
 	p := &Process{
-		frames:  make(chan []byte, 64),
-		prompts: make(chan string, 8),
-		ctx:     pctx,
-		cancel:  cancel,
-		done:    make(chan struct{}),
+		frames:       make(chan []byte, 64),
+		prompts:      make(chan string, 8),
+		capabilities: capabilities,
+		ctx:          pctx,
+		cancel:       cancel,
+		done:         make(chan struct{}),
 	}
-	p.em = &emitter{sessionID: sessionID, write: p.writeFrame}
-	engine := &turnEngine{em: p.em, script: script, delay: delay}
+	p.em = &emitter{sessionID: cfg.SessionID, write: p.writeFrame}
+	engine := &turnEngine{em: p.em, script: cfg.Script, delay: cfg.Delay}
 
 	go func() {
 		defer close(p.done)
@@ -74,7 +84,7 @@ func NewProcess(ctx context.Context, sessionID string, delay time.Duration, scri
 		defer p.cancel()
 		if err := emit(p.em, protocol.EventSessionReady, protocol.SessionReadyPayload{
 			Driver:       "dummy",
-			Capabilities: []string{"prompt", "stream"},
+			Capabilities: capabilities,
 		}); err != nil {
 			p.recordError(err)
 			return
@@ -156,7 +166,7 @@ func (p *Process) Send(ctx context.Context, frame []byte) error {
 	defer cancel()
 	stop := context.AfterFunc(p.ctx, cancel)
 	defer stop()
-	if err := handleCommand(sendCtx, p.em, frame, p.prompts); err != nil {
+	if err := handleCommand(sendCtx, p.em, frame, p.prompts, p.capabilities); err != nil {
 		return fmt.Errorf("handle driver command: %w", err)
 	}
 	return nil
