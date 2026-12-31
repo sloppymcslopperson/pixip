@@ -57,6 +57,18 @@ type piResponse struct {
 	Data    json.RawMessage `json:"data"`
 }
 
+type piStateModel struct {
+	Provider string `json:"provider"`
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+}
+
+type piStateData struct {
+	Model         *piStateModel `json:"model"`
+	ThinkingLevel *string       `json:"thinkingLevel"`
+	SessionFile   string        `json:"sessionFile"`
+}
+
 type pendingCommand struct {
 	ch      chan piResponse
 	kind    string
@@ -111,8 +123,9 @@ type Process struct {
 	pending   map[string]pendingCommand
 	nextID    uint64
 
-	stateMu sync.Mutex
-	closing bool
+	stateMu     sync.Mutex
+	closing     bool
+	sessionFile string
 
 	closeOnce sync.Once
 	closeErr  error
@@ -232,6 +245,22 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 			wrapOptional("close pi stdin", closeErr),
 			wrapOptional("wait for pi", waitErr),
 		)
+	}
+
+	if err := p.requestInitialState(); err != nil {
+		if emitErr := emit(p.em, protocol.EventError, protocol.ErrorPayload{
+			Message: fmt.Sprintf("pi get_state command failed: %v", err),
+		}, nil); emitErr != nil {
+			closeErr := stdin.Close()
+			cancel()
+			waitErr := cmd.Wait()
+			return nil, errors.Join(
+				fmt.Errorf("send initial pi get_state command: %w", err),
+				fmt.Errorf("emit get_state error: %w", emitErr),
+				wrapOptional("close pi stdin", closeErr),
+				wrapOptional("wait for pi", waitErr),
+			)
+		}
 	}
 
 	go p.readLoop(stdout)
@@ -373,6 +402,9 @@ func (p *Process) handleResponse(raw []byte) error {
 		}
 		return nil
 	}
+	if entry.kind == "get_state" {
+		return p.handleGetStateResponse(response, raw)
+	}
 	if response.Success {
 		if err := p.handleCommandSuccess(entry, response); err != nil {
 			return err
@@ -380,6 +412,60 @@ func (p *Process) handleResponse(raw []byte) error {
 	}
 	entry.ch <- response
 	close(entry.ch)
+	return nil
+}
+
+func (p *Process) requestInitialState() error {
+	p.pendingMu.Lock()
+	p.nextID++
+	id := fmt.Sprintf("c%d", p.nextID)
+	p.pending[id] = pendingCommand{
+		ch:   make(chan piResponse, 1),
+		kind: "get_state",
+	}
+	p.pendingMu.Unlock()
+	if err := p.writeCommand(piCommand{ID: id, Type: "get_state"}); err != nil {
+		p.removePending(id)
+		return err
+	}
+	return nil
+}
+
+func (p *Process) handleGetStateResponse(response piResponse, raw []byte) error {
+	if !response.Success {
+		message := response.Error
+		if message == "" {
+			message = fmt.Sprintf("pi %s command failed", response.Command)
+		}
+		return emit(p.em, protocol.EventError, protocol.ErrorPayload{Message: message}, raw)
+	}
+	var data piStateData
+	if len(response.Data) > 0 {
+		if err := json.Unmarshal(response.Data, &data); err != nil {
+			return emit(p.em, protocol.EventError, protocol.ErrorPayload{
+				Message: fmt.Sprintf("invalid pi get_state data: %v", err),
+			}, raw)
+		}
+	}
+	p.stateMu.Lock()
+	p.sessionFile = data.SessionFile
+	p.stateMu.Unlock()
+	if data.Model != nil {
+		if err := emit(p.em, protocol.EventModelChange, protocol.ModelChangePayload{
+			Provider: data.Model.Provider,
+			Model:    data.Model.ID,
+			Label:    data.Model.Label,
+		}, raw); err != nil {
+			return err
+		}
+	}
+	if data.ThinkingLevel != nil {
+		if err := emit(p.em, protocol.EventThinkingChange, protocol.ThinkingChangePayload{
+			Level: *data.ThinkingLevel,
+		}, raw); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -913,6 +999,14 @@ func (p *Process) Close() error {
 		p.closeErr = errors.Join(errs...)
 	})
 	return p.closeErr
+}
+
+// SessionFile returns the Pi session file path last reported by get_state, or
+// the empty string before get_state has answered.
+func (p *Process) SessionFile() string {
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
+	return p.sessionFile
 }
 
 // Err returns the child read/exit error after Frames is closed, if any.

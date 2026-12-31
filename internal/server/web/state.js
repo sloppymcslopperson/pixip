@@ -29,6 +29,8 @@ export function createState() {
     capabilities: [],
     affordances: new Set(),
     agentBusy: false,
+    model: null,
+    thinking: "",
     items: [],
     byKey: new Map(),
     roles: new Map(),
@@ -61,6 +63,8 @@ export function resetState(state) {
   state.capabilities = [];
   state.affordances = new Set();
   state.agentBusy = false;
+  state.model = null;
+  state.thinking = "";
   state.items = [];
   state.byKey = new Map();
   state.roles = new Map();
@@ -169,6 +173,18 @@ export function reduceFrame(state, frame) {
     }
     case "agent.end": {
       state.agentBusy = false;
+      return;
+    }
+    case "model.change": {
+      state.model = {
+        provider: payload.provider || "",
+        model: payload.model || "",
+        label: payload.label || "",
+      };
+      return;
+    }
+    case "thinking.change": {
+      state.thinking = payload.level || "";
       return;
     }
     case "message.start": {

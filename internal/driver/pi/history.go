@@ -40,13 +40,16 @@ type HistoryPage struct {
 }
 
 type historyRecord struct {
-	Type      string         `json:"type"`
-	ID        string         `json:"id"`
-	Timestamp string         `json:"timestamp"`
-	Version   int            `json:"version"`
-	Cwd       string         `json:"cwd"`
-	Name      string         `json:"name"`
-	Message   historyMessage `json:"message"`
+	Type          string         `json:"type"`
+	ID            string         `json:"id"`
+	Timestamp     string         `json:"timestamp"`
+	Version       int            `json:"version"`
+	Cwd           string         `json:"cwd"`
+	Name          string         `json:"name"`
+	Provider      string         `json:"provider"`
+	ModelID       string         `json:"modelId"`
+	ThinkingLevel string         `json:"thinkingLevel"`
+	Message       historyMessage `json:"message"`
 }
 
 type historyMessage struct {
@@ -508,8 +511,18 @@ func parseHistoryTimestamp(value string) time.Time {
 func emitHistoryRecord(ctx context.Context, em *historyEmitter, record historyRecord, raw []byte) error {
 	ts := parseHistoryTimestamp(record.Timestamp)
 	extension := json.RawMessage(raw)
-	if record.Type == "message" {
+	switch record.Type {
+	case "message":
 		return emitHistoryMessage(ctx, em, record, extension, ts)
+	case "model_change":
+		return emitHistoryTyped(ctx, em, protocol.EventModelChange, protocol.ModelChangePayload{
+			Provider: record.Provider,
+			Model:    record.ModelID,
+		}, ts, extension)
+	case "thinking_level_change":
+		return emitHistoryTyped(ctx, em, protocol.EventThinkingChange, protocol.ThinkingChangePayload{
+			Level: record.ThinkingLevel,
+		}, ts, extension)
 	}
 	return emitHistoryRaw(ctx, em, record.Type, extension, ts, extension)
 }

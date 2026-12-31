@@ -649,6 +649,46 @@ integrationGroup.test(
     }),
 )
 
+const modelGroup = new TestGroup("Shell state: model and thinking")
+
+modelGroup.test(
+  "model.change and thinking.change update the status line to the latest model and thinking level",
+  (asserts) =>
+    serial(async () => {
+      const timers = makeTimers()
+      const ws = makeWebSocketClass()
+      const h = startMockShell({ timers, ws })
+
+      const sock = ws.instances[0]
+      sock.open()
+      sock.receive(attachAck())
+      sock.receive(frame("session.ready", 1, { driver: "pi", capabilities: ["prompt", "steer"] }))
+      sock.receive(
+        frame("model.change", 2, { provider: "pixip-scripted", model: "scripted-1", label: "Scripted 1" }),
+      )
+      await flushRender()
+
+      let status = h.root.querySelector(".status-bar")
+      asserts.is_truthy(status.textContent.includes("pixip-scripted/scripted-1"))
+      asserts.is_falsy(status.textContent.includes("thinking:"))
+
+      sock.receive(frame("thinking.change", 3, { level: "high" }))
+      await flushRender()
+      status = h.root.querySelector(".status-bar")
+      asserts.is_truthy(status.textContent.includes("pixip-scripted/scripted-1"))
+      asserts.is_truthy(status.textContent.includes("thinking: high"))
+
+      sock.receive(frame("model.change", 4, { provider: "other", model: "model-2" }))
+      sock.receive(frame("thinking.change", 5, { level: "low" }))
+      await flushRender()
+      status = h.root.querySelector(".status-bar")
+      asserts.is_truthy(status.textContent.includes("other/model-2"))
+      asserts.is_falsy(status.textContent.includes("pixip-scripted/scripted-1"))
+      asserts.is_truthy(status.textContent.includes("thinking: low"))
+      h.cleanup()
+    }),
+)
+
 const capabilityGroup = new TestGroup("Shell capabilities: steering")
 
 capabilityGroup.test(

@@ -49,6 +49,12 @@ function statusView(state, handlers) {
       ${state.connectionDetail ? html`<span class="connection-detail">${state.connectionDetail}</span>` : ""}
       <span class="session-id">session: ${state.sessionId || "—"}</span>
       <span class="session-state">state: ${state.sessionState || "—"}</span>
+      ${state.model
+        ? html`<span class="status-model">${state.model.provider}/${state.model.model}</span>`
+        : ""}
+      ${state.thinking
+        ? html`<span class="status-thinking">thinking: ${state.thinking}</span>`
+        : ""}
       ${state.agentBusy ? html`<span class="agent-state">agent running</span>` : ""}
       ${state.connection === "reconnect_failed"
         ? html`<button

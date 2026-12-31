@@ -133,3 +133,34 @@ Pi's dialect is normalized as follows:
   opaque `extension` field on `Event`. The Pi driver populates `extension` with
   the original Pi record on every translated event, preserving unknown fields
   and harness-specific data across the normalized contract.
+
+## Model and thinking state (ticket 68)
+
+"Which model and thinking level is running" is harness-universal state, so it
+is first-class normalized protocol state rather than Pi dialect:
+
+- Event `model.change` carries `{provider, model, label}`. `label` is optional
+  and omitted when empty.
+- Event `thinking.change` carries `{level}`.
+- Planned for R4 (recorded here, not implemented in ticket 68): command
+  `model.set` maps to Pi's `set_model` and is advertised as a `model`
+  capability in `session.ready`.
+
+Pi dialect mapping:
+
+- Live path: after emitting `session.ready`, the Pi driver sends one
+  `get_state` RPC command. A successful response emits `model.change` when
+  `data.model` is present (`provider` from the model's provider, `model` from
+  its id, `label` from its optional label) and then `thinking.change` when
+  `data.thinkingLevel` is present. A `get_state` failure emits one non-fatal
+  `error` event and the session continues. The response's `sessionFile` is
+  stored on the Process and exposed through the Go accessor
+  `SessionFile() string` (empty before `get_state` answers); this is not a
+  protocol frame. The original Pi response record is preserved in `extension`
+  on emitted frames.
+- History path: `model_change` session records emit `model.change` with
+  `provider` and `model` from `provider`/`modelId`; `thinking_level_change`
+  records emit `thinking.change` with `level` from `thinkingLevel`. This
+  deliberately replaces the raw passthrough mapping from closed ticket 70 for
+  these two record kinds; every emitted frame still carries the original record
+  in `extension`.

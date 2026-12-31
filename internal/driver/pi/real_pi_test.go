@@ -105,6 +105,34 @@ func readReady(t *testing.T, reader *frameReader) {
 	if !hasCapability(payload.Capabilities, "steer") {
 		t.Fatalf("ready capabilities = %v, want steer advertised", payload.Capabilities)
 	}
+	modelEvent := reader.next()
+	if modelEvent.Type != protocol.EventModelChange {
+		t.Fatalf("event after session.ready = %q, want %q", modelEvent.Type, protocol.EventModelChange)
+	}
+	var modelPayload protocol.ModelChangePayload
+	if err := json.Unmarshal(modelEvent.Payload, &modelPayload); err != nil {
+		t.Fatal(err)
+	}
+	if modelPayload.Provider != "pixip-scripted" || modelPayload.Model != "scripted-1" {
+		t.Fatalf("model.change = %+v, want pixip-scripted/scripted-1", modelPayload)
+	}
+	if len(modelEvent.Extension) == 0 {
+		t.Fatal("model.change missing preserved pi extension payload")
+	}
+	thinkingEvent := reader.next()
+	if thinkingEvent.Type != protocol.EventThinkingChange {
+		t.Fatalf("event after model.change = %q, want %q", thinkingEvent.Type, protocol.EventThinkingChange)
+	}
+	var thinkingPayload protocol.ThinkingChangePayload
+	if err := json.Unmarshal(thinkingEvent.Payload, &thinkingPayload); err != nil {
+		t.Fatal(err)
+	}
+	if thinkingPayload.Level == "" {
+		t.Fatal("thinking.change level is empty")
+	}
+	if len(thinkingEvent.Extension) == 0 {
+		t.Fatal("thinking.change missing preserved pi extension payload")
+	}
 }
 
 func TestRealPiPromptTextAndThought(t *testing.T) {

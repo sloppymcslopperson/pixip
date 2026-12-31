@@ -18,16 +18,18 @@ const Version = 1
 
 // Event types emitted by drivers.
 const (
-	EventSessionReady = "session.ready"
-	EventAgentStart   = "agent.start"
-	EventMessageStart = "message.start"
-	EventTextDelta    = "text.delta"
-	EventThoughtDelta = "thought.delta"
-	EventToolStart    = "tool.start"
-	EventToolEnd      = "tool.end"
-	EventMessageEnd   = "message.end"
-	EventAgentEnd     = "agent.end"
-	EventError        = "error"
+	EventSessionReady   = "session.ready"
+	EventAgentStart     = "agent.start"
+	EventMessageStart   = "message.start"
+	EventTextDelta      = "text.delta"
+	EventThoughtDelta   = "thought.delta"
+	EventToolStart      = "tool.start"
+	EventToolEnd        = "tool.end"
+	EventMessageEnd     = "message.end"
+	EventAgentEnd       = "agent.end"
+	EventModelChange    = "model.change"
+	EventThinkingChange = "thinking.change"
+	EventError          = "error"
 )
 
 // Control-plane event types emitted by the hub. These share the normalized
@@ -127,6 +129,19 @@ type ToolEndPayload struct {
 // AgentEndPayload marks the end of an agent turn.
 type AgentEndPayload struct {
 	Reason string `json:"reason"`
+}
+
+// ModelChangePayload reports the active model. Label is the optional
+// harness-supplied model label and is omitted when empty.
+type ModelChangePayload struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Label    string `json:"label,omitempty"`
+}
+
+// ThinkingChangePayload reports the active thinking/reasoning level.
+type ThinkingChangePayload struct {
+	Level string `json:"level"`
 }
 
 // ErrorPayload reports a driver-side error.

@@ -179,8 +179,8 @@ func TestReadHistoryPageMapping(t *testing.T) {
 	events := decodeHistoryFrames(t, page.Frames)
 	wantTypes := []string{
 		"session_info",
-		"model_change",
-		"thinking_level_change",
+		protocol.EventModelChange,
+		protocol.EventThinkingChange,
 		"custom",
 		"custom_message",
 		"compaction",
@@ -227,11 +227,34 @@ func TestReadHistoryPageMapping(t *testing.T) {
 	}
 
 	// Raw normalized records preserve their original type, payload, and extension.
-	for index, line := range lines[1:9] {
-		event := events[index]
+	rawPairs := [][2]int{{0, 1}, {3, 4}, {4, 5}, {5, 6}, {6, 7}, {7, 8}}
+	for _, pair := range rawPairs {
+		event := events[pair[0]]
+		line := lines[pair[1]]
 		if !bytes.Equal(event.Payload, []byte(line)) || !bytes.Equal(event.Extension, []byte(line)) {
-			t.Fatalf("raw frame %d payload/extension mismatch\npayload=%s\nextension=%s", index, event.Payload, event.Extension)
+			t.Fatalf("raw frame %d payload/extension mismatch\npayload=%s\nextension=%s", pair[0], event.Payload, event.Extension)
 		}
+	}
+
+	var modelChange protocol.ModelChangePayload
+	if err := json.Unmarshal(events[1].Payload, &modelChange); err != nil {
+		t.Fatal(err)
+	}
+	if modelChange.Provider != "p" || modelChange.Model != "m" || modelChange.Label != "" {
+		t.Fatalf("model.change payload = %+v", modelChange)
+	}
+	if !bytes.Equal(events[1].Extension, []byte(lines[2])) {
+		t.Fatalf("model.change extension = %s, want %s", events[1].Extension, lines[2])
+	}
+	var thinkingChange protocol.ThinkingChangePayload
+	if err := json.Unmarshal(events[2].Payload, &thinkingChange); err != nil {
+		t.Fatal(err)
+	}
+	if thinkingChange.Level != "high" {
+		t.Fatalf("thinking.change payload = %+v", thinkingChange)
+	}
+	if !bytes.Equal(events[2].Extension, []byte(lines[3])) {
+		t.Fatalf("thinking.change extension = %s, want %s", events[2].Extension, lines[3])
 	}
 
 	var start protocol.MessageStartPayload
@@ -805,6 +828,10 @@ func TestHistoryMatchesLiveScriptedSession(t *testing.T) {
 	}
 	reader := newFrameReader(t, process.Frames(), sessionID)
 	readReady(t, reader)
+	reportedSessionFile := process.SessionFile()
+	if reportedSessionFile == "" {
+		t.Fatal("SessionFile is empty after get_state")
+	}
 	sendNormalizedPrompt(t, process, "read the file")
 	liveEvents := reader.untilAgentEnd()
 	if err := process.Close(); err != nil {
@@ -829,6 +856,9 @@ func TestHistoryMatchesLiveScriptedSession(t *testing.T) {
 	}
 	if sessionPath == "" {
 		t.Fatalf("no session file generated under %s", sessionDir)
+	}
+	if reportedSessionFile != sessionPath {
+		t.Fatalf("SessionFile = %q, want generated session file %q", reportedSessionFile, sessionPath)
 	}
 
 	meta, err := ReadSessionMeta(context.Background(), sessionPath)

@@ -259,6 +259,35 @@ func TestDriverWithFakePiProcess(t *testing.T) {
 		t.Fatalf("ready capabilities = %v, want steer advertised", readyPayload.Capabilities)
 	}
 
+	modelEvent := reader.next()
+	if modelEvent.Type != protocol.EventModelChange {
+		t.Fatalf("second event = %q, want %q", modelEvent.Type, protocol.EventModelChange)
+	}
+	var modelPayload protocol.ModelChangePayload
+	if err := json.Unmarshal(modelEvent.Payload, &modelPayload); err != nil {
+		t.Fatal(err)
+	}
+	if modelPayload.Provider != "fake-provider" || modelPayload.Model != "fake-model" || modelPayload.Label != "Fake Label" {
+		t.Fatalf("model.change = %+v", modelPayload)
+	}
+	if len(modelEvent.Extension) == 0 {
+		t.Fatal("model.change missing preserved pi extension payload")
+	}
+	thinkingEvent := reader.next()
+	if thinkingEvent.Type != protocol.EventThinkingChange {
+		t.Fatalf("third event = %q, want %q", thinkingEvent.Type, protocol.EventThinkingChange)
+	}
+	var thinkingPayload protocol.ThinkingChangePayload
+	if err := json.Unmarshal(thinkingEvent.Payload, &thinkingPayload); err != nil {
+		t.Fatal(err)
+	}
+	if thinkingPayload.Level != "medium" {
+		t.Fatalf("thinking.change = %+v", thinkingPayload)
+	}
+	if got := process.SessionFile(); got != "/tmp/fake-session.jsonl" {
+		t.Fatalf("SessionFile = %q, want /tmp/fake-session.jsonl", got)
+	}
+
 	sendNormalizedPrompt(t, process, "hello")
 	events := reader.untilAgentEnd()
 	wantTypes := []string{
@@ -368,6 +397,50 @@ func TestDriverWithFakePiProcess(t *testing.T) {
 	}
 }
 
+func TestGetStateFailureIsNonFatal(t *testing.T) {
+	const sessionID = "sess-fake-pi-get-state-fail"
+	process, err := Start(context.Background(), Config{
+		Binary:     fakePiWrapper(t),
+		SessionID:  sessionID,
+		SessionDir: filepath.Join(t.TempDir(), "sessions"),
+		Env:        append(fakePiEnv("1.11.0"), "PIXIP_FAKE_GET_STATE_FAIL=1"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := process.Close(); err != nil {
+			t.Errorf("close process: %v", err)
+		}
+	})
+
+	reader := newFrameReader(t, process.Frames(), sessionID)
+	ready := reader.next()
+	if ready.Type != protocol.EventSessionReady {
+		t.Fatalf("first event = %q, want %q", ready.Type, protocol.EventSessionReady)
+	}
+	errEvent := reader.next()
+	if errEvent.Type != protocol.EventError {
+		t.Fatalf("second event = %q, want %q", errEvent.Type, protocol.EventError)
+	}
+	var errPayload protocol.ErrorPayload
+	if err := json.Unmarshal(errEvent.Payload, &errPayload); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errPayload.Message, "fake get_state failed") {
+		t.Fatalf("get_state error = %q", errPayload.Message)
+	}
+	if got := process.SessionFile(); got != "" {
+		t.Fatalf("SessionFile after failed get_state = %q, want empty", got)
+	}
+
+	sendNormalizedPrompt(t, process, "hello")
+	events := reader.untilAgentEnd()
+	if len(events) == 0 || events[len(events)-1].Type != protocol.EventAgentEnd {
+		t.Fatalf("session did not continue after get_state failure: %v", eventTypes(events))
+	}
+}
+
 func TestStartRefusesOldVersion(t *testing.T) {
 	t.Setenv("PIXIP_FAKE_PI_VERSION", "1.9.9")
 	_, err := Start(context.Background(), Config{
@@ -450,6 +523,12 @@ func fakePiMain() {
 			continue
 		}
 		switch command.Type {
+		case "get_state":
+			if os.Getenv("PIXIP_FAKE_GET_STATE_FAIL") == "1" {
+				fakeWriteJSON(piResponse{ID: command.ID, Type: "response", Command: "get_state", Success: false, Error: "fake get_state failed"})
+				continue
+			}
+			writeResponse(command.ID, "get_state", json.RawMessage(`{"model":{"id":"fake-model","provider":"fake-provider","label":"Fake Label"},"thinkingLevel":"medium","sessionFile":"/tmp/fake-session.jsonl","sessionId":"fake-session"}`))
 		case "prompt":
 			writeResponse(command.ID, "prompt", json.RawMessage(`{"disposition":"started"}`))
 			if command.Message == "error" {
