@@ -71,7 +71,7 @@ func compareInt(a, b int) int {
 }
 
 // ResolveBinary resolves the explicit --pi-binary value, or falls back to
-// PATH lookup accepting both pi and pi-bolt.
+// PATH lookup preferring pi-bolt (the dogfood harness) over plain pi.
 func ResolveBinary(explicit string) (string, error) {
 	if explicit != "" {
 		path, err := exec.LookPath(explicit)
@@ -80,7 +80,9 @@ func ResolveBinary(explicit string) (string, error) {
 		}
 		return path, nil
 	}
-	for _, candidate := range []string{"pi", "pi-bolt"} {
+	// Pi-Bolt is the dogfood harness, so PATH lookup prefers it; an explicit
+	// --pi-binary value still wins over both.
+	for _, candidate := range []string{"pi-bolt", "pi"} {
 		path, err := exec.LookPath(candidate)
 		if err == nil {
 			return path, nil

@@ -145,8 +145,8 @@ func TestResolveBinaryAndVersionProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved != piPath {
-		t.Fatalf("resolved = %q, want %q", resolved, piPath)
+	if resolved != piBoltPath {
+		t.Fatalf("resolved = %q, want pi-bolt preferred: %q", resolved, piBoltPath)
 	}
 	resolved, err = ResolveBinary("pi-bolt")
 	if err != nil {
@@ -159,18 +159,18 @@ func TestResolveBinaryAndVersionProbe(t *testing.T) {
 		t.Fatal("ResolveBinary accepted missing explicit binary")
 	}
 
-	if err := os.Remove(piPath); err != nil {
+	if err := os.Remove(piBoltPath); err != nil {
 		t.Fatal(err)
 	}
 	resolved, err = ResolveBinary("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved != piBoltPath {
-		t.Fatalf("fallback resolved = %q, want %q", resolved, piBoltPath)
+	if resolved != piPath {
+		t.Fatalf("fallback resolved = %q, want %q", resolved, piPath)
 	}
 
-	if err := os.Remove(piBoltPath); err != nil {
+	if err := os.Remove(piPath); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ResolveBinary(""); err == nil {
