@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sloppymcslopperson/pixip/internal/driver"
 	"github.com/sloppymcslopperson/pixip/internal/protocol"
@@ -87,6 +88,20 @@ type HistorySource interface {
 	ReadHistoryPage(ctx context.Context, path, sessionID string, before int64, limit int) (HistoryPage, error)
 }
 
+// SessionSummary is one driver-enumerated native session file.
+type SessionSummary struct {
+	File  string
+	ID    string
+	Label string
+	Mtime time.Time
+	Size  int64
+}
+
+// SessionLister is the driver-owned native session enumeration seam.
+type SessionLister interface {
+	ListSessions(ctx context.Context, dir string) ([]SessionSummary, error)
+}
+
 // AttachRejectedError reports a refused attach together with the explanatory
 // control frame the WebSocket handler should deliver before closing.
 type AttachRejectedError struct {
@@ -105,6 +120,7 @@ type Config struct {
 	Sink          Sink
 	Replayer      Replayer
 	HistorySource HistorySource
+	SessionLister SessionLister
 	SessionsDir   string
 	LiveFile      func() string
 	ReplayLimit   int
@@ -397,6 +413,7 @@ type Registry struct {
 	sink        Sink
 	replayer    Replayer
 	history     HistorySource
+	lister      SessionLister
 	sessionsDir string
 	liveFile    func() string
 	replayLimit int
@@ -468,6 +485,7 @@ func New(ctx context.Context, cfg Config) (*Registry, error) {
 		sink:          sink,
 		replayer:      cfg.Replayer,
 		history:       cfg.HistorySource,
+		lister:        cfg.SessionLister,
 		sessionsDir:   cfg.SessionsDir,
 		liveFile:      cfg.LiveFile,
 		replayLimit:   replayLimit,
@@ -1127,6 +1145,39 @@ func (r *Registry) serveHistoryPage(ctx context.Context, sub *Subscription, sess
 	case <-ctx.Done():
 		return fmt.Errorf("serve history page: %w", ctx.Err())
 	}
+}
+
+// ListSessions returns the driver-enumerated native session files under the
+// configured sessions directory, newest-first. The currently live session's
+// own file is excluded so it is not listed as a separate read-only entry.
+func (r *Registry) ListSessions(ctx context.Context) ([]SessionSummary, error) {
+	if r.lister == nil || r.sessionsDir == "" {
+		return []SessionSummary{}, nil
+	}
+	entries, err := r.lister.ListSessions(ctx, r.sessionsDir)
+	if err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	live := ""
+	if r.liveFile != nil {
+		if path := r.liveFile(); path != "" {
+			live = filepath.Clean(path)
+		}
+	}
+	filtered := make([]SessionSummary, 0, len(entries))
+	for _, entry := range entries {
+		basename, err := validateSessionBasename(entry.File)
+		if err != nil {
+			continue
+		}
+		path := filepath.Clean(filepath.Join(r.sessionsDir, basename))
+		if live != "" && path == live {
+			continue
+		}
+		entry.File = basename
+		filtered = append(filtered, entry)
+	}
+	return filtered, nil
 }
 
 // Attach registers a subscriber and queues its attach.ack control frame,

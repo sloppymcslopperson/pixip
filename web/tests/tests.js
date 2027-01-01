@@ -157,12 +157,29 @@ function makeRoot() {
   return root
 }
 
-function startMockShell({ timers, ws, doc = null, session = "", config = {}, connectionOptions = {} }) {
+const emptySessionsFetch = async () => ({
+  ok: true,
+  status: 200,
+  json: async () => ({ sessions: [] }),
+})
+
+function startMockShell({
+  timers,
+  ws,
+  doc = null,
+  session = "",
+  config = {},
+  connectionOptions = {},
+  fetchImpl = emptySessionsFetch,
+  now = () => Date.now(),
+}) {
   const root = makeRoot()
   const shell = startShell({
     root,
     session,
     windowRef: null,
+    fetchImpl,
+    now,
     connectionOptions: {
       WebSocketImpl: ws.Cls,
       setTimeoutImpl: timers.setTimeout,
@@ -933,5 +950,97 @@ readonlyGroup.test(
       timers.advance(60000)
       asserts.are_equal(ws.instances.length, 1)
       h.cleanup()
+    }),
+)
+
+const sessionListGroup = new TestGroup("Session list")
+
+sessionListGroup.test(
+  "Sessions list paints newest-first labels and relative time, repaints on refetch, and opens read-only history",
+  (asserts) =>
+    serial(async () => {
+      const timers = makeTimers()
+      const ws = makeWebSocketClass()
+      const fixedNow = Date.parse("2026-01-02T12:00:00Z")
+      let payload = {
+        sessions: [
+          {
+            session: "new.jsonl",
+            id: "uuid-new",
+            label: "Newest title",
+            mtime: "2026-01-02T11:55:00Z",
+            size: 123,
+          },
+          {
+            session: "old.jsonl",
+            id: "uuid-old",
+            label: "",
+            mtime: "2026-01-02T10:00:00Z",
+            size: 45,
+          },
+        ],
+      }
+      const fetchImpl = async () => ({
+        ok: true,
+        status: 200,
+        json: async () => payload,
+      })
+      const h = startMockShell({ timers, ws, fetchImpl, now: () => fixedNow })
+      await h.shell.refreshSessions()
+      await flushRender()
+
+      const rows = [...h.root.querySelectorAll(".session-list .session-row")]
+      asserts.are_equal(rows.length, 2)
+      asserts.are_equal(rows[0].querySelector(".session-link").textContent.trim(), "Newest title")
+      asserts.is_truthy(rows[0].textContent.includes("5m ago"))
+      asserts.are_equal(
+        rows[0].querySelector(".session-link").getAttribute("href"),
+        "/?session=new.jsonl",
+      )
+      asserts.are_equal(rows[1].querySelector(".session-link").textContent.trim(), "uuid-old")
+      asserts.is_truthy(rows[1].textContent.includes("2h ago"))
+      asserts.are_equal(
+        rows[1].querySelector(".session-link").getAttribute("href"),
+        "/?session=old.jsonl",
+      )
+
+      payload = {
+        sessions: [
+          {
+            session: "only.jsonl",
+            id: "uuid-only",
+            label: "Refetched",
+            mtime: "2026-01-02T11:00:00Z",
+            size: 9,
+          },
+        ],
+      }
+      await h.shell.refreshSessions()
+      await flushRender()
+      const updatedRows = [...h.root.querySelectorAll(".session-list .session-row")]
+      asserts.are_equal(updatedRows.length, 1)
+      asserts.is_truthy(updatedRows[0].textContent.includes("Refetched"))
+      h.cleanup()
+
+      const ws2 = makeWebSocketClass()
+      const h2 = startMockShell({ timers, ws: ws2, session: "new.jsonl", fetchImpl })
+      const sock = ws2.instances[0]
+      sock.open()
+      asserts.are_equal(sock.sent[0], {
+        v: 1,
+        type: "attach",
+        payload: { session: "new.jsonl" },
+      })
+      sock.receive(readonlyAck(1, "uuid-new"))
+      sock.receive(frame("message.start", 1, { message_id: "u-1", role: "user" }))
+      sock.receive(frame("text.delta", 2, { message_id: "u-1", text: "history before live" }))
+      sock.receive(frame("message.end", 3, { message_id: "u-1" }))
+      sock.receive(frame("history.window", 4, { cursor: 0, has_more: false }))
+      await flushRender()
+
+      asserts.is_truthy(h2.shell.state.readOnly)
+      asserts.is_truthy(h2.root.querySelector(".stream").textContent.includes("history before live"))
+      asserts.is_falsy(h2.root.querySelector(".composer"))
+      h2.cleanup()
     }),
 )

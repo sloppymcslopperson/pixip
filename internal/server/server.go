@@ -52,6 +52,7 @@ func New(cfg Config) http.Handler {
 		})
 	})
 	registerStatic(mux)
+	registerSessions(mux, cfg.Registry)
 	tracker := newWSTracker()
 	if cfg.DevTests {
 		registerDevTests(mux, tracker)

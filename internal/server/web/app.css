@@ -29,7 +29,7 @@ body {
 }
 
 .session-rail {
-  display: none;
+  display: block;
   border-right: 1px solid var(--border);
   padding: 1rem;
   font-size: 0.85rem;

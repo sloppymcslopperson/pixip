@@ -199,3 +199,22 @@ Protocol v0 additions:
 - Refused read-only attaches send a targeted `command.rejected` explanatory
   frame and close; the shell treats it as terminal instead of reconnecting.
   Read-only frames and rejections are not passed to the canonical store sink.
+
+## Session enumeration and `GET /sessions` (ticket 72)
+
+Native session discovery is driver-owned: `pi.ListSessions` reads the native
+session directory, filters to regular `.jsonl` session files whose header
+probes cleanly, skips unreadable/corrupt files and non-session files, sorts by
+mtime newest-first, and caps at 100. Each typed entry carries the file basename
+(`File`), session id (`ID`), short label from the history metadata probe
+(`Label`), mtime, and size. Core reaches it through the hub's `SessionLister`
+seam (wired in `cmd/pixip` to the Pi driver, mirroring `HistorySource`) and
+never parses session files; the hub excludes the currently live session's own
+file so it is not listed as a separate read-only entry.
+
+`GET /sessions` returns `{sessions: [{session, id, label, mtime, size}]}` with
+an empty non-nil list when the session dir is empty or absent. It goes through
+the existing `Authorize` seam like every other route. The shell fetches it on
+start and repaints a flat, phone-first one-column list (label/id plus relative
+time); tapping an entry opens `/?session=<basename>` for the ticket-71
+read-only attach.

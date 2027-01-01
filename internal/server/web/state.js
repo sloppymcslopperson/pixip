@@ -44,6 +44,9 @@ export function createState() {
     historyHasMore: false,
     prepending: false,
     prependIndex: 0,
+    sessions: [],
+    sessionsLoaded: false,
+    sessionsError: "",
   };
 }
 

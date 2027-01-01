@@ -94,6 +94,7 @@ func run() error {
 		Sink:          transcriptStore,
 		Replayer:      transcriptStore,
 		HistorySource: piHistorySource{},
+		SessionLister: piHistorySource{},
 		SessionsDir:   filepath.Join(*dataDir, "pi-sessions"),
 		LiveFile:      liveFile,
 		ReplayLimit:   *replayLimit,
@@ -177,6 +178,24 @@ func (piHistorySource) ReadSessionMeta(ctx context.Context, path string) (hub.Se
 		SchemaVersion: meta.SchemaVersion,
 		FirstUserText: meta.FirstUserText,
 	}, nil
+}
+
+func (piHistorySource) ListSessions(ctx context.Context, dir string) ([]hub.SessionSummary, error) {
+	entries, err := pi.ListSessions(ctx, dir)
+	if err != nil {
+		return nil, fmt.Errorf("list pi sessions: %w", err)
+	}
+	summaries := make([]hub.SessionSummary, 0, len(entries))
+	for _, entry := range entries {
+		summaries = append(summaries, hub.SessionSummary{
+			File:  entry.File,
+			ID:    entry.ID,
+			Label: entry.Label,
+			Mtime: entry.Mtime,
+			Size:  entry.Size,
+		})
+	}
+	return summaries, nil
 }
 
 func (piHistorySource) ReadHistoryPage(

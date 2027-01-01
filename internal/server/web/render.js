@@ -42,6 +42,60 @@ const CONNECTION_LABELS = {
   error: "connection error",
 };
 
+export function relativeTime(value, nowMs = Date.now()) {
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return "";
+  const diff = Math.max(0, nowMs - ms);
+  const seconds = Math.floor(diff / 1000);
+  if (seconds < 60) return "just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d ago`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months}mo ago`;
+  const years = Math.floor(days / 365);
+  return `${years}y ago`;
+}
+
+function sessionHref(file) {
+  return `/?session=${encodeURIComponent(file)}`;
+}
+
+function sessionListView(state, handlers) {
+  const sessions = Array.isArray(state.sessions) ? state.sessions : [];
+  const nowMs = handlers && handlers.now ? handlers.now() : Date.now();
+  const placeholder = state.sessionsLoaded ? "no sessions" : "loading…";
+  return html`
+    <aside class="session-rail" aria-label="Sessions">
+      <div class="rail-title">sessions</div>
+      ${state.sessionsError
+        ? html`<p class="rail-placeholder sessions-error">${state.sessionsError}</p>`
+        : ""}
+      ${sessions.length === 0
+        ? state.sessionsError
+          ? ""
+          : html`<p class="rail-placeholder">${placeholder}</p>`
+        : html`
+            <nav class="session-list">
+              ${sessions.map(
+                (item) => html`
+                  <div class="session-row" data-session=${item.file}>
+                    <a class="session-link" href=${sessionHref(item.file)}
+                      >${item.label || item.id || item.file}</a
+                    >
+                    <span class="session-time">${relativeTime(item.mtime, nowMs)}</span>
+                  </div>
+                `,
+              )}
+            </nav>
+          `}
+    </aside>
+  `;
+}
+
 function statusView(state, handlers) {
   return html`
     <header class="status-bar">
@@ -166,10 +220,7 @@ function itemView(item) {
 function view(state, handlers) {
   return html`
     <div class="shell">
-      <aside class="session-rail" aria-label="Sessions">
-        <div class="rail-title">sessions</div>
-        <p class="rail-placeholder">sessions will go here :)</p>
-      </aside>
+      ${sessionListView(state, handlers)}
       <main class="session-column">
         ${statusView(state, handlers)}
         ${truncatedBanner(state, handlers)}

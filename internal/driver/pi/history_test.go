@@ -868,6 +868,13 @@ func TestHistoryMatchesLiveScriptedSession(t *testing.T) {
 	if meta.ID == "" || meta.Cwd == "" || meta.SchemaVersion == 0 {
 		t.Fatalf("meta = %+v", meta)
 	}
+	listed, err := ListSessions(context.Background(), sessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].ID != meta.ID || listed[0].Label == "" || listed[0].File != filepath.Base(sessionPath) {
+		t.Fatalf("listed = %+v, want generated session %s with usable label", listed, filepath.Base(sessionPath))
+	}
 
 	var historyFrames [][]byte
 	before := int64(0)

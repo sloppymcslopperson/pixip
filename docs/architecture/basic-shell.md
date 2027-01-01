@@ -42,8 +42,10 @@ The hub serves one replaceable static client set from `internal/server/web/`
   turn and input cannot be sent (there is no mid-turn `prompt` fallback). A
   subtle placeholder hint reflects whether steering is available and why send
   is disabled while a non-steer driver is busy. No capability panel is shown.
-- `app.css` is a single phone-first tree with a left session-rail placeholder
-  shown at `min-width: 1024px`; the rail text is dummy until R3 lifecycle.
+- `app.css` is a single phone-first tree with the sessions list visible as a
+  flat one-column surface on phone and as a left rail at `min-width: 1024px`.
+  The list is populated from `GET /sessions` (ticket 72) and is deliberately
+  flat/unstyled until R2/R3 add grouping and lifecycle actions.
 
 `internal/server/static.go` maps each asset route to its MIME type (including
 `/shell.js`), and
@@ -123,10 +125,10 @@ assert a normal **bold** markdown response renders a <strong> element
 
 ```
 set viewport to 390x844
-assert the session rail is not visible
+assert the sessions list is visible above the session column in one column
 assert status bar, stream, and composer are usable in one column
 set viewport to 1280x800
-assert the session rail is visible and contains "sessions will go here :)"
+assert the session rail is visible with the fetched sessions list
 assert the main stream column does not stretch full width
 ```
 
