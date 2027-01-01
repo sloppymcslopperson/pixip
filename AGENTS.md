@@ -80,21 +80,21 @@ gate.
 
 ### Human demo gate
 
-For any slice that changes client-visible behaviour, the automated gate is
-necessary but not sufficient: the slice is not finished until the human has
-opened the running app themselves — typically the braindead test harness
-(`--dev-tests`, served at `/tests/`) or the shell, from their own device — and
-confirmed it looks right. Concretely:
+`check.sh` is necessary but not sufficient. **Every ticket**, before it is done,
+gets shown to the human: the agent builds the current tree, runs (or reuses) a
+daemon with `--dev-tests`, and hands the human both URLs — the shell and the
+braindead test harness at `/tests/`. The ticket is not finished until the human
+has opened them and confirmed. Concretely:
 
-- Agents must **ask before** starting, restarting, or killing a demo daemon,
-  and before binding any address (non-loopback especially). Stating intent is
-  not permission; wait for the human.
-- The agent prepares the daemon command and URL(s) and hands them to the
-  human; the human opens them. The gate is the human's look, not the agent's
-curl.
-- A slice that passed `check.sh` but has not passed this gate stays open
-  (do not move its ticket to `closed/`), and review findings can still come
-  back after it.
+- Do this as the last step after `check.sh` passes, with the ticket's changes
+  in the build; a ticket that has not passed this gate stays out of `closed/`,
+  even if review and the automated gate are green.
+- Starting or restarting the demo daemon for this purpose is expected, not
+  something to ask permission for; the human's look is the required part.
+  Reuse a running demo daemon when its build already contains the changes.
+- The agent hands over URLs and stays out of the way; the gate is the human's
+  look, not the agent's curl. Findings from the human's look re-open the
+ticket.
 
 ## Go rules
 
