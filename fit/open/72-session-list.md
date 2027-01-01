@@ -36,3 +36,11 @@ The session list must be an **independent screen**, not a rail on the session vi
 - With no query param the live session screen is active and the sessions screen is present but inactive; with `?screen=sessions` the reverse; with `?session=<file>` the read-only session screen is active.
 - Only one screen is visible at a time in the rendered DOM.
 - All existing shell behaviors (prompt/steer, capability gating, reconnect convergence, read-only load-older) still pass, with shell tests updated to the two-screen model; the braindead suite must stay green in full.
+
+### Owner clarification on "render" (binding)
+"Both screens render" means **responsively present in the DOM**, not merely mounted and hidden behind JavaScript: when the browser window changes size, the layout must automatically change through CSS alone — no re-render, no per-breakpoint markup duplication (this restates the plan's binding UI rule: one asset set, CSS media/container queries). Pinned implementation shape:
+
+- Both screens live in the DOM at all times; the shell sets an active-screen state as a CSS-selectable attribute (e.g. `data-active-screen="session" | "sessions"` on the shell root or equivalent).
+- Which screen is visible, and how each screen lays out at a given viewport, is expressed in `app.css` with media/container queries keyed off that attribute — so resizing the window reflows automatically without the renderer being invoked.
+- No JavaScript resize handlers; no duplicated markup per breakpoint; the renderer stays scheduled by data changes only.
+- Phone-first stands: narrow viewports show exactly one screen at a time; wider viewports may reflow within the active screen, but do not introduce new markup.
