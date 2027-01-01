@@ -78,6 +78,24 @@ check. Do not bypass it (`--no-verify`) unless the human explicitly asks. If a
 required tool is missing, run `./scripts/install-tools.sh` rather than skipping a
 gate.
 
+### Human demo gate
+
+For any slice that changes client-visible behaviour, the automated gate is
+necessary but not sufficient: the slice is not finished until the human has
+opened the running app themselves — typically the braindead test harness
+(`--dev-tests`, served at `/tests/`) or the shell, from their own device — and
+confirmed it looks right. Concretely:
+
+- Agents must **ask before** starting, restarting, or killing a demo daemon,
+  and before binding any address (non-loopback especially). Stating intent is
+  not permission; wait for the human.
+- The agent prepares the daemon command and URL(s) and hands them to the
+  human; the human opens them. The gate is the human's look, not the agent's
+curl.
+- A slice that passed `check.sh` but has not passed this gate stays open
+  (do not move its ticket to `closed/`), and review findings can still come
+  back after it.
+
 ## Go rules
 
 - **No `any`/`interface{}` abuse.** Use concrete structs or generics instead of
