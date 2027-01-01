@@ -51,7 +51,10 @@ The hub serves one replaceable static client set from `internal/server/web/`
   Activation uses no query param for live, `?session=<file>` for read-only,
   and `?screen=sessions` for the flat list screen. Each screen carries a
   navigation link to the other; the list stays flat/unstyled until R2/R3 add
-  grouping and lifecycle actions.
+  grouping and lifecycle actions. The currently live session's own file is
+  listed too, marked `live` in `GET /sessions`; its row links to the live
+  session screen instead of a read-only attach, which the hub refuses for
+  that file.
 
 `internal/server/static.go` maps each asset route to its MIME type (including
 `/shell.js`), and

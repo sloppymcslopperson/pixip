@@ -1057,6 +1057,14 @@ sessionListGroup.test(
             mtime: "2026-01-02T10:00:00Z",
             size: 45,
           },
+          {
+            session: "live.jsonl",
+            id: "uuid-live",
+            label: "Live now",
+            mtime: "2026-01-02T11:58:00Z",
+            size: 99,
+            live: true,
+          },
         ],
       }
       const fetchImpl = async () => ({
@@ -1081,7 +1089,7 @@ sessionListGroup.test(
       asserts.is_truthy(h.root.querySelector(".sessions-screen"))
 
       const rows = [...h.root.querySelectorAll(".session-list .session-row")]
-      asserts.are_equal(rows.length, 2)
+      asserts.are_equal(rows.length, 3)
       asserts.are_equal(rows[0].querySelector(".session-link").textContent.trim(), "Newest title")
       asserts.is_truthy(rows[0].textContent.includes("5m ago"))
       asserts.are_equal(
@@ -1094,6 +1102,14 @@ sessionListGroup.test(
         rows[1].querySelector(".session-link").getAttribute("href"),
         "/?session=old.jsonl",
       )
+      asserts.are_equal(
+        rows[2].querySelector(".session-link").getAttribute("href"),
+        "/",
+      )
+      asserts.is_truthy(
+        rows[2].querySelector(".session-link").classList.contains("session-live"),
+      )
+      asserts.is_truthy(rows[2].textContent.includes("live"))
 
       payload = {
         sessions: [

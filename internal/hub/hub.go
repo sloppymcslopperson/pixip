@@ -95,6 +95,10 @@ type SessionSummary struct {
 	Label string
 	Mtime time.Time
 	Size  int64
+	// Live marks the entry whose file is the currently live session's own
+	// file. It is listed like any other session but links to the live session
+	// screen instead of a read-only attach.
+	Live bool
 }
 
 // SessionLister is the driver-owned native session enumeration seam.
@@ -1149,7 +1153,8 @@ func (r *Registry) serveHistoryPage(ctx context.Context, sub *Subscription, sess
 
 // ListSessions returns the driver-enumerated native session files under the
 // configured sessions directory, newest-first. The currently live session's
-// own file is excluded so it is not listed as a separate read-only entry.
+// own file is listed with Live set so clients link it to the live session
+// screen rather than a read-only attach.
 func (r *Registry) ListSessions(ctx context.Context) ([]SessionSummary, error) {
 	if r.lister == nil || r.sessionsDir == "" {
 		return []SessionSummary{}, nil
@@ -1171,10 +1176,8 @@ func (r *Registry) ListSessions(ctx context.Context) ([]SessionSummary, error) {
 			continue
 		}
 		path := filepath.Clean(filepath.Join(r.sessionsDir, basename))
-		if live != "" && path == live {
-			continue
-		}
 		entry.File = basename
+		entry.Live = live != "" && path == live
 		filtered = append(filtered, entry)
 	}
 	return filtered, nil

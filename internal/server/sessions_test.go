@@ -27,7 +27,7 @@ func (l *fakeSessionLister) ListSessions(_ context.Context, dir string) ([]hub.S
 	return l.entries, nil
 }
 
-func TestSessionsRouteReturnsTypedNewestFirstListAndHidesLiveFile(t *testing.T) {
+func TestSessionsRouteReturnsTypedNewestFirstListWithLiveMarked(t *testing.T) {
 	dir := t.TempDir()
 	newest := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	lister := &fakeSessionLister{entries: []hub.SessionSummary{
@@ -76,12 +76,16 @@ func TestSessionsRouteReturnsTypedNewestFirstListAndHidesLiveFile(t *testing.T) 
 	if lister.dir != dir {
 		t.Fatalf("lister dir = %q, want %q", lister.dir, dir)
 	}
-	if len(body.Sessions) != 1 {
-		t.Fatalf("sessions = %+v, want only non-live entry", body.Sessions)
+	if len(body.Sessions) != 2 {
+		t.Fatalf("sessions = %+v, want live and non-live entries", body.Sessions)
 	}
 	got := body.Sessions[0]
-	if got.Session != "older.jsonl" || got.ID != "id-older" || got.Label != "Older" || got.Size != 40 || !got.Mtime.Equal(newest.Add(-time.Hour)) {
-		t.Fatalf("session = %+v", got)
+	if got.Session != "live.jsonl" || got.ID != "id-live" || got.Label != "Live" || got.Size != 100 || !got.Mtime.Equal(newest) || !got.Live {
+		t.Fatalf("live session = %+v, want live=true", got)
+	}
+	older := body.Sessions[1]
+	if older.Session != "older.jsonl" || older.ID != "id-older" || older.Label != "Older" || older.Size != 40 || !older.Mtime.Equal(newest.Add(-time.Hour)) || older.Live {
+		t.Fatalf("session = %+v, want non-live", older)
 	}
 }
 

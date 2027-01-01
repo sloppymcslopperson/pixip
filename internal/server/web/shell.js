@@ -16,6 +16,7 @@ function normalizeSessionEntry(raw) {
     label: typeof raw.label === "string" ? raw.label : "",
     mtime: typeof raw.mtime === "string" ? raw.mtime : "",
     size: typeof raw.size === "number" ? raw.size : 0,
+    live: raw.live === true,
   };
 }
 

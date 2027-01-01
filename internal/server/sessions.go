@@ -14,6 +14,7 @@ type sessionListItem struct {
 	Label   string    `json:"label"`
 	Mtime   time.Time `json:"mtime"`
 	Size    int64     `json:"size"`
+	Live    bool      `json:"live"`
 }
 
 type sessionsResponse struct {
@@ -38,6 +39,7 @@ func registerSessions(mux *http.ServeMux, registry *hub.Registry) {
 					Label:   entry.Label,
 					Mtime:   entry.Mtime,
 					Size:    entry.Size,
+					Live:    entry.Live,
 				})
 			}
 		}

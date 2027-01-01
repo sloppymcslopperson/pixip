@@ -86,8 +86,10 @@ function sessionsScreenView(state, handlers) {
               ${sessions.map(
                 (item) => html`
                   <div class="session-row" data-session=${item.file}>
-                    <a class="session-link" href=${sessionHref(item.file)}
-                      >${item.label || item.id || item.file}</a
+                    <a
+                      class="session-link${item.live ? ' session-live' : ''}"
+                      href=${item.live ? "/" : sessionHref(item.file)}
+                      >${item.label || item.id || item.file}${item.live ? " · live" : ""}</a
                     >
                     <span class="session-time">${relativeTime(item.mtime, nowMs)}</span>
                   </div>
