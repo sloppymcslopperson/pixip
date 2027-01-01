@@ -42,20 +42,23 @@ const (
 	EventCommandRejected    = "command.rejected"
 	EventSubscriberOverflow = "subscriber.overflow"
 	EventReplayTruncated    = "replay.truncated"
+	EventHistoryWindow      = "history.window"
 )
 
 // Control-plane session states carried in attach.ack/status payloads.
 const (
-	SessionStateRunning = "running"
-	SessionStateStopped = "stopped"
+	SessionStateRunning  = "running"
+	SessionStateStopped  = "stopped"
+	SessionStateReadOnly = "readonly"
 )
 
 // Command types sent to drivers and/or handled by the hub.
 const (
-	CommandPrompt = "prompt"
-	CommandAbort  = "abort"
-	CommandSteer  = "steer"
-	CommandAttach = "attach"
+	CommandPrompt        = "prompt"
+	CommandAbort         = "abort"
+	CommandSteer         = "steer"
+	CommandAttach        = "attach"
+	CommandHistoryBefore = "history.before"
 )
 
 // Event is the normalized driver-to-core frame envelope.
@@ -155,6 +158,9 @@ type ErrorPayload struct {
 // the daemon replay limit).
 type AttachPayload struct {
 	LastSeenSeq uint64 `json:"last_seen_seq,omitempty"`
+	// Session is an optional session-file basename under the configured
+	// sessions directory. Absent means the live session.
+	Session string `json:"session,omitempty"`
 }
 
 // AttachAckPayload acknowledges an attach handshake with the session identity
@@ -186,6 +192,22 @@ type SubscriberOverflowPayload struct {
 // actually replayed.
 type ReplayTruncatedPayload struct {
 	OldestSeq uint64 `json:"oldest_seq"`
+}
+
+// HistoryBeforePayload asks a read-only session for the next older history
+// window. Session is the attached session-file basename and Cursor is the
+// NextCursor returned by the previous window.
+type HistoryBeforePayload struct {
+	Session string `json:"session"`
+	Cursor  int64  `json:"cursor"`
+}
+
+// HistoryWindowPayload reports the cursor and whether older history remains
+// after a read-only history window. Warnings carries non-fatal reader notes.
+type HistoryWindowPayload struct {
+	Cursor   int64    `json:"cursor"`
+	HasMore  bool     `json:"has_more"`
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // PromptPayload is the prompt command payload.

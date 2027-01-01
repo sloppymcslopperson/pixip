@@ -94,14 +94,14 @@ func TestReplayPrecedesLiveAndDoesNotBlockFanout(t *testing.T) {
 
 	// Attach a second subscriber whose replay is empty; it must stay live
 	// while the first subscriber's long replay is in progress.
-	fast, err := reg.Attach(context.Background(), 999)
+	fast, err := reg.Attach(context.Background(), 999, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer reg.Detach(context.Background(), fast)
 	readFrame(t, fast) // attach.ack
 
-	slow, err := reg.Attach(context.Background(), 0)
+	slow, err := reg.Attach(context.Background(), 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestReplayTruncatedControlFrameDeliveryAndStorage(t *testing.T) {
 		}
 	})
 
-	sub, err := reg.Attach(context.Background(), 0)
+	sub, err := reg.Attach(context.Background(), 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestReplayTruncatedControlFrameDeliveryAndStorage(t *testing.T) {
 		return false
 	}, 2*time.Second, "replay.truncated was not stored via sink")
 
-	other, err := reg.Attach(context.Background(), 999)
+	other, err := reg.Attach(context.Background(), 999, "")
 	if err != nil {
 		t.Fatal(err)
 	}

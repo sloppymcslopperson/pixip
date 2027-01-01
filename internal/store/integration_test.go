@@ -105,7 +105,7 @@ func TestEndToEndSessionStoresDeliveredFramesInOrder(t *testing.T) {
 		t.Fatal("boot session.ready was not stored")
 	}
 
-	sub, err := reg.Attach(ctx, 0)
+	sub, err := reg.Attach(ctx, 0, "")
 	if err != nil {
 		t.Fatalf("attach: %v", err)
 	}
@@ -303,7 +303,7 @@ func TestHubReplayThroughStoreLastSeenAndTruncation(t *testing.T) {
 	})
 
 	// last_seen_seq yields exactly the frames after it when under the cap.
-	sub, err := reg.Attach(ctx, 2)
+	sub, err := reg.Attach(ctx, 2, "")
 	if err != nil {
 		t.Fatalf("attach last seen 2: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestHubReplayThroughStoreLastSeenAndTruncation(t *testing.T) {
 	reg.Detach(context.WithoutCancel(ctx), sub)
 
 	// Fresh attach replays the most recent limit frames after replay.truncated.
-	fresh, err := reg.Attach(ctx, 0)
+	fresh, err := reg.Attach(ctx, 0, "")
 	if err != nil {
 		t.Fatalf("fresh attach: %v", err)
 	}
@@ -344,7 +344,7 @@ func TestHubReplayThroughStoreLastSeenAndTruncation(t *testing.T) {
 	reg.Detach(context.WithoutCancel(ctx), fresh)
 
 	// Up to date: empty replay and no replay.truncated.
-	current, err := reg.Attach(ctx, 5)
+	current, err := reg.Attach(ctx, 5, "")
 	if err != nil {
 		t.Fatalf("attach up to date: %v", err)
 	}

@@ -177,7 +177,7 @@ func handleWS(cfg wsConfig) http.HandlerFunc {
 		defer cfg.tracker.remove(conn)
 
 		attachCtx, cancelAttach := context.WithTimeout(r.Context(), attachReadTimeout)
-		lastSeenSeq, err := readAttach(attachCtx, conn)
+		lastSeenSeq, sessionFile, err := readAttach(attachCtx, conn)
 		cancelAttach()
 		if err != nil {
 			log.Printf("websocket attach rejected: %v", err)
@@ -185,8 +185,16 @@ func handleWS(cfg wsConfig) http.HandlerFunc {
 			return
 		}
 
-		sub, err := cfg.registry.Attach(r.Context(), lastSeenSeq)
+		sub, err := cfg.registry.Attach(r.Context(), lastSeenSeq, sessionFile)
 		if err != nil {
+			var rejected *hub.AttachRejectedError
+			if errors.As(err, &rejected) && len(rejected.Frame) > 0 {
+				writeCtx, cancelWrite := context.WithTimeout(r.Context(), attachReadTimeout)
+				if writeErr := conn.Write(writeCtx, websocket.MessageText, rejected.Frame); writeErr != nil {
+					log.Printf("write attach rejection frame: %v", writeErr)
+				}
+				cancelWrite()
+			}
 			log.Printf("attach websocket subscriber: %v", err)
 			closeNow(conn)
 			return
@@ -227,34 +235,34 @@ func handleWS(cfg wsConfig) http.HandlerFunc {
 	}
 }
 
-func readAttach(ctx context.Context, conn *websocket.Conn) (uint64, error) {
+func readAttach(ctx context.Context, conn *websocket.Conn) (uint64, string, error) {
 	typ, data, err := conn.Read(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("read attach frame: %w", err)
+		return 0, "", fmt.Errorf("read attach frame: %w", err)
 	}
 	if typ != websocket.MessageText {
-		return 0, errors.New("attach frame must be a text message")
+		return 0, "", errors.New("attach frame must be a text message")
 	}
 	if len(data) > hub.MaxClientMessageBytes {
-		return 0, fmt.Errorf("attach frame exceeds %d bytes", hub.MaxClientMessageBytes)
+		return 0, "", fmt.Errorf("attach frame exceeds %d bytes", hub.MaxClientMessageBytes)
 	}
 	var cmd protocol.Command
 	if err := json.Unmarshal(data, &cmd); err != nil {
-		return 0, fmt.Errorf("decode attach frame: %w", err)
+		return 0, "", fmt.Errorf("decode attach frame: %w", err)
 	}
 	if cmd.V != protocol.Version {
-		return 0, fmt.Errorf("unsupported protocol version %d", cmd.V)
+		return 0, "", fmt.Errorf("unsupported protocol version %d", cmd.V)
 	}
 	if cmd.Type != protocol.CommandAttach {
-		return 0, fmt.Errorf("first frame type = %q, want %q", cmd.Type, protocol.CommandAttach)
+		return 0, "", fmt.Errorf("first frame type = %q, want %q", cmd.Type, protocol.CommandAttach)
 	}
 	var payload protocol.AttachPayload
 	if len(cmd.Payload) > 0 && string(cmd.Payload) != "null" {
 		if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
-			return 0, fmt.Errorf("decode attach payload: %w", err)
+			return 0, "", fmt.Errorf("decode attach payload: %w", err)
 		}
 	}
-	return payload.LastSeenSeq, nil
+	return payload.LastSeenSeq, payload.Session, nil
 }
 
 func readCommands(ctx context.Context, conn *websocket.Conn, registry *hub.Registry, sub *hub.Subscription) error {

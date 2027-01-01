@@ -31,6 +31,7 @@ export function connectSession({
   onFrame = () => {},
   onStatus = () => {},
   getLastSeenSeq = () => 0,
+  session = "",
   WebSocketImpl = WebSocket,
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
@@ -40,10 +41,14 @@ export function connectSession({
   documentImpl = typeof document !== "undefined" ? document : null,
 } = {}) {
   const cfg = { ...DEFAULT_RECONNECT, ...config };
+  const readOnlySession = typeof session === "string" ? session : "";
+  const readOnly = readOnlySession !== "";
 
   let socketMeta = null;
   let closedByUs = false;
   let attached = false;
+  let terminalRejected = false;
+  let terminalReason = "";
   let attempts = 0;
   let reconnectTimer = null;
   let stableTimer = null;
@@ -71,13 +76,10 @@ export function connectSession({
     sock.addEventListener("open", () => {
       if (socketMeta !== meta) return;
       onStatus("attaching");
-      sock.send(
-        JSON.stringify({
-          v: 1,
-          type: "attach",
-          payload: { last_seen_seq: getLastSeenSeq() },
-        }),
-      );
+      const payload = readOnly
+        ? { session: readOnlySession }
+        : { last_seen_seq: getLastSeenSeq() };
+      sock.send(JSON.stringify({ v: 1, type: "attach", payload }));
     });
 
     sock.addEventListener("message", (event) => {
@@ -91,6 +93,7 @@ export function connectSession({
       }
       if (frame && frame.type === "attach.ack") {
         attached = true;
+        terminalRejected = false;
         clearStableTimer();
         // Only a connection that stays attached for a while clears the
         // backoff history; rapid repeated drops keep escalating.
@@ -98,6 +101,9 @@ export function connectSession({
           stableTimer = null;
           attempts = 0;
         }, cfg.stableAfterMs);
+      } else if (readOnly && !attached && frame && frame.type === "command.rejected") {
+        terminalRejected = true;
+        terminalReason = (frame.payload && frame.payload.reason) || "read-only attach rejected";
       }
       onFrame(frame);
     });
@@ -108,6 +114,10 @@ export function connectSession({
       socketMeta = null;
       attached = false;
       clearStableTimer();
+      if (terminalRejected) {
+        onStatus("error", terminalReason);
+        return;
+      }
       scheduleReconnect();
     });
 
@@ -130,7 +140,7 @@ export function connectSession({
   }
 
   function scheduleReconnect() {
-    if (closedByUs || reconnectTimer !== null || socketMeta !== null) return;
+    if (closedByUs || terminalRejected || reconnectTimer !== null || socketMeta !== null) return;
     if (attempts >= cfg.maxAttempts) {
       onStatus("reconnect_failed", `${attempts} reconnect attempts failed`);
       return;
@@ -202,9 +212,24 @@ export function connectSession({
   openSocket();
 
   function sendCommand(type, text) {
+    if (readOnly) return false;
     const meta = socketMeta;
     if (!meta || meta.sock.readyState !== WS_OPEN) return false;
     meta.sock.send(JSON.stringify({ v: 1, type, payload: { text } }));
+    return true;
+  }
+
+  function sendHistoryBefore(cursor) {
+    if (!readOnly) return false;
+    const meta = socketMeta;
+    if (!meta || meta.sock.readyState !== WS_OPEN) return false;
+    meta.sock.send(
+      JSON.stringify({
+        v: 1,
+        type: "history.before",
+        payload: { session: readOnlySession, cursor },
+      }),
+    );
     return true;
   }
 
@@ -215,6 +240,7 @@ export function connectSession({
     sendSteer(text) {
       return sendCommand("steer", text);
     },
+    sendHistoryBefore,
     reconnectNow,
     close() {
       closedByUs = true;

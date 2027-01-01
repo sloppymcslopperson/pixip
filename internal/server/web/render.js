@@ -69,6 +69,21 @@ function statusView(state, handlers) {
   `;
 }
 
+function historyControls(state, handlers) {
+  if (!state.readOnly || !state.historyHasMore) return "";
+  return html`
+    <div class="history-controls">
+      <button
+        type="button"
+        class="load-older-button"
+        @click=${() => handlers.loadOlder && handlers.loadOlder()}
+      >
+        Load older
+      </button>
+    </div>
+  `;
+}
+
 function truncatedBanner(state, handlers) {
   if (!state.replayTruncated) return "";
   return html`
@@ -158,10 +173,11 @@ function view(state, handlers) {
       <main class="session-column">
         ${statusView(state, handlers)}
         ${truncatedBanner(state, handlers)}
+        ${historyControls(state, handlers)}
         <section class="stream" aria-live="polite">
           ${state.items.map(itemView)}
         </section>
-        ${composerTemplate(composerAffordance(state), handlers.send)}
+        ${state.readOnly ? "" : composerTemplate(composerAffordance(state), handlers.send)}
       </main>
     </div>
   `;

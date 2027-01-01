@@ -8,6 +8,7 @@ import { initRenderer, scheduleRender } from "./render.js";
 
 export function startShell({
   root,
+  session: sessionFile = "",
   connectionOptions = {},
   windowRef = typeof window !== "undefined" ? window : null,
 } = {}) {
@@ -16,15 +17,28 @@ export function startShell({
 
   const actions = {
     prompt(text) {
+      if (state.readOnly) return false;
       return session ? session.sendPrompt(text) : false;
     },
     steer(text) {
+      if (state.readOnly) return false;
       return session ? session.sendSteer(text) : false;
     },
     send(text, command) {
       if (command === "steer") return actions.steer(text);
       if (command === "prompt") return actions.prompt(text);
       return false;
+    },
+    loadOlder() {
+      if (!state.readOnly || !state.historyHasMore || !session) return false;
+      state.prepending = true;
+      state.prependIndex = 0;
+      const sent = session.sendHistoryBefore(state.historyCursor);
+      if (!sent) {
+        state.prepending = false;
+        state.prependIndex = 0;
+      }
+      return sent;
     },
     reconnect() {
       if (session) session.reconnectNow();
@@ -41,6 +55,7 @@ export function startShell({
   session = connectSession({
     getLastSeenSeq: () => state.lastSeenSeq,
     ...connectionOptions,
+    session: connectionOptions.session ?? sessionFile,
     onFrame(frame) {
       reduceFrame(state, frame);
       scheduleRender();

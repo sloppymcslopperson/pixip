@@ -84,12 +84,19 @@ func run() error {
 		return fmt.Errorf("start %s driver: %w", *driverName, err)
 	}
 
+	liveFile := func() string { return "" }
+	if piProcess, ok := process.(*pi.Process); ok {
+		liveFile = piProcess.SessionFile
+	}
 	registry, err := hub.New(ctx, hub.Config{
-		SessionID:   sessionID,
-		Process:     process,
-		Sink:        transcriptStore,
-		Replayer:    transcriptStore,
-		ReplayLimit: *replayLimit,
+		SessionID:     sessionID,
+		Process:       process,
+		Sink:          transcriptStore,
+		Replayer:      transcriptStore,
+		HistorySource: piHistorySource{},
+		SessionsDir:   filepath.Join(*dataDir, "pi-sessions"),
+		LiveFile:      liveFile,
+		ReplayLimit:   *replayLimit,
 	})
 	if err != nil {
 		closeErr := process.Close()
@@ -152,4 +159,40 @@ func startDriver(ctx context.Context, name, sessionID, dataDir, piBinary string)
 	default:
 		return nil, fmt.Errorf("unknown driver %q", name)
 	}
+}
+
+// piHistorySource adapts the Pi driver's read-only history reader to the hub's
+// driver-agnostic HistorySource seam.
+type piHistorySource struct{}
+
+func (piHistorySource) ReadSessionMeta(ctx context.Context, path string) (hub.SessionMeta, error) {
+	meta, err := pi.ReadSessionMeta(ctx, path)
+	if err != nil {
+		return hub.SessionMeta{}, fmt.Errorf("read session metadata: %w", err)
+	}
+	return hub.SessionMeta{
+		ID:            meta.ID,
+		Name:          meta.Name,
+		Cwd:           meta.Cwd,
+		SchemaVersion: meta.SchemaVersion,
+		FirstUserText: meta.FirstUserText,
+	}, nil
+}
+
+func (piHistorySource) ReadHistoryPage(
+	ctx context.Context,
+	path, sessionID string,
+	before int64,
+	limit int,
+) (hub.HistoryPage, error) {
+	page, err := pi.ReadHistoryPage(ctx, path, sessionID, before, limit)
+	if err != nil {
+		return hub.HistoryPage{}, fmt.Errorf("read session history: %w", err)
+	}
+	return hub.HistoryPage{
+		Frames:     page.Frames,
+		NextCursor: page.NextCursor,
+		HasMore:    page.HasMore,
+		Warnings:   page.Warnings,
+	}, nil
 }

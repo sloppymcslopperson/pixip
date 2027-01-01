@@ -147,16 +147,21 @@ function attachAck(seq = 1) {
   return frame("attach.ack", seq, { session_id: "sess-test", state: "running" })
 }
 
+function readonlyAck(seq = 1, sessionId = "uuid-test") {
+  return frame("attach.ack", seq, { session_id: sessionId, state: "readonly" })
+}
+
 function makeRoot() {
   const root = document.createElement("div")
   document.body.appendChild(root)
   return root
 }
 
-function startMockShell({ timers, ws, doc = null, config = {}, connectionOptions = {} }) {
+function startMockShell({ timers, ws, doc = null, session = "", config = {}, connectionOptions = {} }) {
   const root = makeRoot()
   const shell = startShell({
     root,
+    session,
     windowRef: null,
     connectionOptions: {
       WebSocketImpl: ws.Cls,
@@ -805,6 +810,128 @@ capabilityGroup.test(
       sock.receive(frame("agent.end", 10, { reason: "completed" }))
       await flushRender()
       asserts.is_truthy(h.root.querySelector(".stream").textContent.includes("You said: after turn"))
+      h.cleanup()
+    }),
+)
+
+const readonlyGroup = new TestGroup("Read-only session attach")
+
+readonlyGroup.test(
+  "?session opens read-only, hides composer, surfaces warnings, and prepends older windows",
+  (asserts) =>
+    serial(async () => {
+      const timers = makeTimers()
+      const ws = makeWebSocketClass()
+      const h = startMockShell({ timers, ws, session: "session.jsonl" })
+
+      const sock = ws.instances[0]
+      sock.open()
+      asserts.are_equal(sock.sent[0], {
+        v: 1,
+        type: "attach",
+        payload: { session: "session.jsonl" },
+      })
+      sock.receive(readonlyAck())
+      sock.receive(frame("message.start", 1, { message_id: "u-2", role: "user" }))
+      sock.receive(frame("text.delta", 2, { message_id: "u-2", text: "newer" }))
+      sock.receive(frame("message.end", 3, { message_id: "u-2" }))
+      sock.receive(frame("history.window", 4, { cursor: 2, has_more: true, warnings: ["ignored corrupt trailing line"] }))
+      await flushRender()
+
+      asserts.is_truthy(h.shell.state.readOnly)
+      asserts.are_equal(h.shell.state.sessionId, "uuid-test")
+      asserts.are_equal(h.shell.state.sessionState, "readonly")
+      asserts.is_falsy(h.root.querySelector(".composer"))
+      asserts.is_truthy(h.root.querySelector(".stream").textContent.includes("newer"))
+      asserts.is_truthy(h.root.textContent.includes("ignored corrupt trailing line"))
+      const button = h.root.querySelector(".load-older-button")
+      asserts.is_truthy(button)
+      asserts.are_equal(button.textContent.trim(), "Load older")
+
+      button.click()
+      asserts.are_equal(sock.sent[sock.sent.length - 1], {
+        v: 1,
+        type: "history.before",
+        payload: { session: "session.jsonl", cursor: 2 },
+      })
+
+      sock.receive(frame("message.start", 1, { message_id: "u-1", role: "user" }))
+      sock.receive(frame("text.delta", 2, { message_id: "u-1", text: "older" }))
+      sock.receive(frame("message.end", 3, { message_id: "u-1" }))
+      sock.receive(frame("history.window", 5, { cursor: 0, has_more: false }))
+      await flushRender()
+
+      const streamText = h.root.querySelector(".stream").textContent
+      asserts.is_truthy(streamText.indexOf("older") < streamText.indexOf("newer"))
+      asserts.is_falsy(h.root.querySelector(".load-older-button"))
+      h.cleanup()
+    }),
+)
+
+readonlyGroup.test(
+  "Read-only reconnect repaints fresh newest window without duplicated text",
+  (asserts) =>
+    serial(async () => {
+      const timers = makeTimers()
+      const ws = makeWebSocketClass()
+      const h = startMockShell({ timers, ws, session: "session.jsonl" })
+
+      const first = ws.instances[0]
+      first.open()
+      first.receive(readonlyAck())
+      first.receive(frame("message.start", 1, { message_id: "u-old", role: "user" }))
+      first.receive(frame("text.delta", 2, { message_id: "u-old", text: "stale text" }))
+      first.receive(frame("message.end", 3, { message_id: "u-old" }))
+      first.receive(frame("history.window", 4, { cursor: 0, has_more: false }))
+      await flushRender()
+      asserts.is_truthy(h.root.textContent.includes("stale text"))
+
+      first.serverClose()
+      asserts.are_equal(timers.delays()[0], 500)
+      timers.advance(500)
+      const second = ws.instances[1]
+      second.open()
+      asserts.are_equal(second.sent[0], {
+        v: 1,
+        type: "attach",
+        payload: { session: "session.jsonl" },
+      })
+      second.receive(readonlyAck())
+      second.receive(frame("message.start", 1, { message_id: "u-new", role: "user" }))
+      second.receive(frame("text.delta", 2, { message_id: "u-new", text: "fresh text" }))
+      second.receive(frame("message.end", 3, { message_id: "u-new" }))
+      second.receive(frame("history.window", 4, { cursor: 0, has_more: false }))
+      await flushRender()
+
+      const streamText = h.root.querySelector(".stream").textContent
+      asserts.is_truthy(streamText.includes("fresh text"))
+      asserts.is_falsy(streamText.includes("stale text"))
+      asserts.are_equal(h.root.querySelectorAll(".message.user").length, 1)
+      h.cleanup()
+    }),
+)
+
+readonlyGroup.test(
+  "Rejected read-only attach shows terminal error notice and stops retrying",
+  (asserts) =>
+    serial(async () => {
+      const timers = makeTimers()
+      const ws = makeWebSocketClass()
+      const h = startMockShell({ timers, ws, session: "missing.jsonl" })
+
+      const sock = ws.instances[0]
+      sock.open()
+      sock.receive(
+        frame("command.rejected", 1, { reason: "cannot read session \"missing.jsonl\": no such file" }),
+      )
+      sock.serverClose()
+      await flushRender()
+
+      asserts.are_equal(h.shell.state.connection, "error")
+      asserts.is_truthy(h.root.textContent.includes("cannot read session"))
+      asserts.are_equal(timers.delays().length, 0)
+      timers.advance(60000)
+      asserts.are_equal(ws.instances.length, 1)
       h.cleanup()
     }),
 )

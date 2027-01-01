@@ -39,6 +39,11 @@ export function createState() {
     // the cumulative ACK. Hub control-plane frames use a separate seq space.
     lastSeenSeq: 0,
     replayTruncated: false,
+    readOnly: false,
+    historyCursor: 0,
+    historyHasMore: false,
+    prepending: false,
+    prependIndex: 0,
   };
 }
 
@@ -52,6 +57,7 @@ const CONTROL_TYPES = new Set([
   "command.rejected",
   "subscriber.overflow",
   "replay.truncated",
+  "history.window",
 ]);
 
 export function resetState(state) {
@@ -71,6 +77,11 @@ export function resetState(state) {
   state.nextNotice = 1;
   state.lastSeenSeq = 0;
   state.replayTruncated = false;
+  state.readOnly = false;
+  state.historyCursor = 0;
+  state.historyHasMore = false;
+  state.prepending = false;
+  state.prependIndex = 0;
   return state;
 }
 
@@ -79,18 +90,27 @@ export function setConnection(state, status, detail = "") {
   state.connectionDetail = detail;
 }
 
+function insertItem(state, item) {
+  if (state.prepending) {
+    const index = Math.min(state.prependIndex, state.items.length);
+    state.items.splice(index, 0, item);
+    state.prependIndex = index + 1;
+  } else {
+    state.items.push(item);
+  }
+  state.byKey.set(item.key, item);
+  return item;
+}
+
 function addNotice(state, noticeKind, text) {
   const key = `notice:${state.nextNotice}`;
   state.nextNotice += 1;
-  state.items.push({ kind: "notice", key, noticeKind, text });
-  state.byKey.set(key, state.items[state.items.length - 1]);
+  insertItem(state, { kind: "notice", key, noticeKind, text });
 }
 
 function appendItem(state, key, item) {
   item.key = key;
-  state.items.push(item);
-  state.byKey.set(key, item);
-  return item;
+  return insertItem(state, item);
 }
 
 function getOrCreate(state, key, make) {
@@ -132,13 +152,16 @@ export function reduceFrame(state, frame) {
   // Driver frames carry the cumulative-ACK sequence space. Drop duplicates
   // (seq already seen or below the ACK) so replay cannot double-render frames
   // that were already applied before a reconnect.
-  if (!CONTROL_TYPES.has(frame.type) && typeof frame.seq === "number") {
+  if (!CONTROL_TYPES.has(frame.type) && !state.readOnly && typeof frame.seq === "number") {
     if (frame.seq <= state.lastSeenSeq) return;
     state.lastSeenSeq = frame.seq;
   }
 
   switch (frame.type) {
     case "attach.ack": {
+      const readonly = payload.state === "readonly";
+      if (readonly || state.readOnly) resetState(state);
+      state.readOnly = readonly;
       state.sessionId = payload.session_id || "";
       state.sessionState = payload.state || "";
       setConnection(state, "attached");
@@ -263,6 +286,10 @@ export function reduceFrame(state, frame) {
       return;
     }
     case "command.rejected": {
+      if (state.readOnly) {
+        state.prepending = false;
+        state.prependIndex = 0;
+      }
       addNotice(state, "error", `Command rejected: ${payload.reason || "rejected"}`);
       return;
     }
@@ -281,6 +308,20 @@ export function reduceFrame(state, frame) {
         "notice",
         `Earlier history is unavailable; replay starts at seq ${payload.oldest_seq ?? "?"}.`,
       );
+      return;
+    }
+    case "history.window": {
+      state.prepending = false;
+      state.prependIndex = 0;
+      state.historyCursor = typeof payload.cursor === "number" ? payload.cursor : 0;
+      state.historyHasMore = Boolean(payload.has_more);
+      if (Array.isArray(payload.warnings)) {
+        for (const warning of payload.warnings) {
+          if (typeof warning === "string" && warning !== "") {
+            addNotice(state, "notice", `History warning: ${warning}`);
+          }
+        }
+      }
       return;
     }
     default:

@@ -164,3 +164,38 @@ Pi dialect mapping:
   deliberately replaces the raw passthrough mapping from closed ticket 70 for
   these two record kinds; every emitted frame still carries the original record
   in `extension`.
+
+## Read-only attach and history paging (ticket 71)
+
+Read-only sessions are **stateless replays** (owner decision, Option A): every
+attach re-reads the newest history window from the session file through the
+driver's ticket-70 reader (`HistorySource` seam in the hub, wired in
+`cmd/pixip` to `pi.ReadSessionMeta`/`pi.ReadHistoryPage`). Reconnect is a
+fresh repaint, and "load older" requests older windows by cursor. Imported
+frames are **not journaled** in v0; read-only history paging is served from the
+driver on every attach, distinct from pixip's canonical-store replay. Durable
+import with exactly-once semantics and watermarks remains the recorded future
+requirement in `fit/backlog/62-readonly-import-durable.md`.
+
+Protocol v0 additions:
+
+- `attach` payload gains optional `session` (a session-file basename under
+  `<data-dir>/pi-sessions/`). Absent or empty keeps the live-session attach
+  unchanged. The hub rejects non-basenames (separators, `.`/`..`, empty after
+  trim) before any filesystem use, reads metadata, refuses an exact resolved
+  path match against the live driver's `Process.SessionFile()` (via
+  `Config.LiveFile`; an empty value skips the check and the accepted race is
+  owned by R3's session lease), and serves the newest window. The logical
+  session id is the file's session uuid (`meta.ID`), passed to the reader and
+  carried in `attach.ack`.
+- `attach.ack` for read-only sessions carries `state: "readonly"`.
+- Client command `history.before` with payload `{session, cursor}` requests the
+  next older window for the attached read-only session; non-read-only
+  subscriptions are rejected with `command.rejected`.
+- Targeted control event `history.window` with payload `{cursor, has_more}`
+  (plus optional `warnings`, omitted when empty) is emitted after each served
+  read-only window; `cursor` is the next cursor to request older history and
+  reader `warnings` are non-fatal notes surfaced by the shell as notices.
+- Refused read-only attaches send a targeted `command.rejected` explanatory
+  frame and close; the shell treats it as terminal instead of reconnecting.
+  Read-only frames and rejections are not passed to the canonical store sink.

@@ -186,7 +186,7 @@ func startTestHub(t *testing.T, queueSize int) (*Registry, *fakeDriver, *recordi
 
 func TestVerbatimFanoutSinkAndControlPlaneSeparation(t *testing.T) {
 	reg, fd, sink := startTestHub(t, DefaultQueueSize)
-	sub, err := reg.Attach(context.Background(), 7)
+	sub, err := reg.Attach(context.Background(), 7, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,11 +316,11 @@ func TestVerbatimFanoutSinkAndControlPlaneSeparation(t *testing.T) {
 func TestBlockedSubscriberOverflowLeavesOthersAndSinkUnaffected(t *testing.T) {
 	reg, fd, sink := startTestHub(t, DefaultQueueSize)
 
-	slow, err := reg.Attach(context.Background(), 0)
+	slow, err := reg.Attach(context.Background(), 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fast, err := reg.Attach(context.Background(), 0)
+	fast, err := reg.Attach(context.Background(), 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +413,7 @@ func TestBlockedSubscriberOverflowLeavesOthersAndSinkUnaffected(t *testing.T) {
 
 func TestDriverDeathEmitsErrorThenStoppedAndControlPlaneStaysOpen(t *testing.T) {
 	reg, fd, sink := startTestHub(t, DefaultQueueSize)
-	sub, err := reg.Attach(context.Background(), 0)
+	sub, err := reg.Attach(context.Background(), 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestDriverDeathEmitsErrorThenStoppedAndControlPlaneStaysOpen(t *testing.T) 
 		t.Fatal("existing subscription Done closed on driver death")
 	default:
 	}
-	late, err := reg.Attach(context.Background(), 0)
+	late, err := reg.Attach(context.Background(), 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -471,11 +471,11 @@ func TestPromptPathSingleWriter(t *testing.T) {
 	fd.sendDelay = 20 * time.Millisecond
 	fd.mu.Unlock()
 
-	sub1, err := reg.Attach(context.Background(), 0)
+	sub1, err := reg.Attach(context.Background(), 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	sub2, err := reg.Attach(context.Background(), 0)
+	sub2, err := reg.Attach(context.Background(), 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}

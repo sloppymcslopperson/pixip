@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -63,15 +64,52 @@ type Replayer interface {
 	Replay(ctx context.Context, sessionID string, lastSeenSeq uint64, limit int) (ReplayResult, error)
 }
 
+// SessionMeta mirrors the driver's session metadata probe result.
+type SessionMeta struct {
+	ID            string
+	Name          string
+	Cwd           string
+	SchemaVersion int
+	FirstUserText string
+}
+
+// HistoryPage mirrors one newest-first paged window from the driver.
+type HistoryPage struct {
+	Frames     [][]byte
+	NextCursor int64
+	HasMore    bool
+	Warnings   []string
+}
+
+// HistorySource is the driver-owned read-only history reader seam.
+type HistorySource interface {
+	ReadSessionMeta(ctx context.Context, path string) (SessionMeta, error)
+	ReadHistoryPage(ctx context.Context, path, sessionID string, before int64, limit int) (HistoryPage, error)
+}
+
+// AttachRejectedError reports a refused attach together with the explanatory
+// control frame the WebSocket handler should deliver before closing.
+type AttachRejectedError struct {
+	Reason string
+	Frame  []byte
+}
+
+func (e *AttachRejectedError) Error() string {
+	return e.Reason
+}
+
 // Config configures the single-session hub registry.
 type Config struct {
-	SessionID   string
-	Process     driver.Process
-	Sink        Sink
-	Replayer    Replayer
-	ReplayLimit int
-	QueueSize   int
-	Logger      *slog.Logger
+	SessionID     string
+	Process       driver.Process
+	Sink          Sink
+	Replayer      Replayer
+	HistorySource HistorySource
+	SessionsDir   string
+	LiveFile      func() string
+	ReplayLimit   int
+	QueueSize     int
+	Logger        *slog.Logger
 }
 
 // Subscription is one attached client's ordered view of the session stream.
@@ -84,6 +122,8 @@ type Subscription struct {
 	signal   chan struct{}
 	stopCh   chan struct{}
 	stopOnce sync.Once
+
+	readOnly *readOnlySession
 
 	mu          sync.Mutex
 	pending     []pendingFrame
@@ -271,6 +311,7 @@ type controlRequest struct {
 	typ     string
 	payload json.RawMessage
 	target  *Subscription
+	nostore bool
 	done    chan error
 }
 
@@ -298,14 +339,50 @@ type sinkJob struct {
 	lastSeenSeq uint64
 }
 
+type readOnlySession struct {
+	basename  string
+	path      string
+	sessionID string
+}
+
+type readOnlyAttach struct {
+	session    readOnlySession
+	frames     [][]byte
+	nextCursor int64
+	hasMore    bool
+	warnings   []string
+}
+
 type attachRequest struct {
 	lastSeenSeq uint64
+	readOnly    *readOnlyAttach
 	reply       chan attachResult
 }
 
 type attachResult struct {
 	sub *Subscription
 	err error
+}
+
+type historyPageRequest struct {
+	sub        *Subscription
+	sessionID  string
+	frames     [][]byte
+	nextCursor int64
+	hasMore    bool
+	warnings   []string
+	reply      chan error
+}
+
+type attachRejectRequest struct {
+	sessionID string
+	reason    string
+	reply     chan rejectResult
+}
+
+type rejectResult struct {
+	frame []byte
+	err   error
 }
 
 type commandRequest struct {
@@ -319,6 +396,9 @@ type Registry struct {
 	proc        driver.Process
 	sink        Sink
 	replayer    Replayer
+	history     HistorySource
+	sessionsDir string
+	liveFile    func() string
 	replayLimit int
 	queueSize   int
 	logger      *slog.Logger
@@ -326,11 +406,13 @@ type Registry struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	controls  chan controlRequest
-	attaches  chan attachRequest
-	detaches  chan *Subscription
-	commands  chan commandRequest
-	truncates chan truncateRequest
+	controls      chan controlRequest
+	attaches      chan attachRequest
+	attachRejects chan attachRejectRequest
+	historyPages  chan historyPageRequest
+	detaches      chan *Subscription
+	commands      chan commandRequest
+	truncates     chan truncateRequest
 
 	sinkMu      sync.Mutex
 	sinkQueue   []sinkJob
@@ -381,25 +463,30 @@ func New(ctx context.Context, cfg Config) (*Registry, error) {
 
 	rctx, cancel := context.WithCancel(ctx)
 	r := &Registry{
-		sessionID:   cfg.SessionID,
-		proc:        cfg.Process,
-		sink:        sink,
-		replayer:    cfg.Replayer,
-		replayLimit: replayLimit,
-		queueSize:   queueSize,
-		logger:      logger,
-		ctx:         rctx,
-		cancel:      cancel,
-		controls:    make(chan controlRequest),
-		attaches:    make(chan attachRequest),
-		detaches:    make(chan *Subscription, 64),
-		commands:    make(chan commandRequest, 64),
-		truncates:   make(chan truncateRequest, 16),
-		sinkWake:    make(chan struct{}, 1),
-		loopDone:    make(chan struct{}),
-		ready:       make(chan struct{}),
-		subs:        make(map[*Subscription]struct{}),
-		state:       protocol.SessionStateRunning,
+		sessionID:     cfg.SessionID,
+		proc:          cfg.Process,
+		sink:          sink,
+		replayer:      cfg.Replayer,
+		history:       cfg.HistorySource,
+		sessionsDir:   cfg.SessionsDir,
+		liveFile:      cfg.LiveFile,
+		replayLimit:   replayLimit,
+		queueSize:     queueSize,
+		logger:        logger,
+		ctx:           rctx,
+		cancel:        cancel,
+		controls:      make(chan controlRequest),
+		attaches:      make(chan attachRequest),
+		attachRejects: make(chan attachRejectRequest),
+		historyPages:  make(chan historyPageRequest),
+		detaches:      make(chan *Subscription, 64),
+		commands:      make(chan commandRequest, 64),
+		truncates:     make(chan truncateRequest, 16),
+		sinkWake:      make(chan struct{}, 1),
+		loopDone:      make(chan struct{}),
+		ready:         make(chan struct{}),
+		subs:          make(map[*Subscription]struct{}),
+		state:         protocol.SessionStateRunning,
 	}
 
 	r.workerWG.Add(2)
@@ -454,7 +541,11 @@ func (r *Registry) run() {
 			}
 			r.forwardLocked(frame)
 		case req := <-r.controls:
-			frame, err := r.controlFrameLocked(req.typ, req.payload)
+			sessionID := r.sessionID
+			if req.target != nil && req.target.readOnly != nil {
+				sessionID = req.target.readOnly.sessionID
+			}
+			frame, err := r.controlFrameForSessionLocked(sessionID, req.typ, req.payload, !req.nostore)
 			if err != nil {
 				req.done <- err
 				continue
@@ -465,6 +556,16 @@ func (r *Registry) run() {
 				r.sendTargetLocked(req.target, frame)
 			}
 			req.done <- nil
+		case req := <-r.attachRejects:
+			raw, err := marshalControlPayload(protocol.CommandRejectedPayload{Reason: req.reason})
+			if err != nil {
+				req.reply <- rejectResult{err: err}
+				continue
+			}
+			frame, frameErr := r.controlFrameForSessionLocked(req.sessionID, protocol.EventCommandRejected, raw, false)
+			req.reply <- rejectResult{frame: frame, err: frameErr}
+		case req := <-r.historyPages:
+			r.handleHistoryPageLocked(req)
 		case req := <-r.attaches:
 			r.handleAttachLocked(req)
 		case req := <-r.truncates:
@@ -671,13 +772,23 @@ func (r *Registry) runReplayJob(job sinkJob) {
 }
 
 func (r *Registry) controlFrameLocked(typ string, payload json.RawMessage) ([]byte, error) {
+	return r.controlFrameForSessionLocked(r.sessionID, typ, payload, true)
+}
+
+func (r *Registry) controlFrameForSessionLocked(
+	sessionID, typ string,
+	payload json.RawMessage,
+	journal bool,
+) ([]byte, error) {
 	r.controlSeq++
 	seq := r.controlSeq
-	frame, err := protocol.MarshalEvent(r.sessionID, seq, typ, payload)
+	frame, err := protocol.MarshalEvent(sessionID, seq, typ, payload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal control frame %s: %w", typ, err)
 	}
-	r.appendSinkLocked(frame)
+	if journal {
+		r.appendSinkLocked(frame)
+	}
 	return frame, nil
 }
 
@@ -701,6 +812,9 @@ func marshalControlPayload[T any](payload T) (json.RawMessage, error) {
 func (r *Registry) distributeLocked(frame []byte) {
 	var overflowed []*Subscription
 	for sub := range r.subs {
+		if sub.readOnly != nil {
+			continue
+		}
 		if !sub.enqueue(frame) {
 			overflowed = append(overflowed, sub)
 		}
@@ -745,6 +859,10 @@ func (r *Registry) overflowLocked(sub *Subscription) {
 }
 
 func (r *Registry) handleAttachLocked(req attachRequest) {
+	if req.readOnly != nil {
+		r.handleReadOnlyAttachLocked(req)
+		return
+	}
 	replaying := r.replayer != nil
 	sub := newSubscription(r.queueSize, replaying)
 	r.subs[sub] = struct{}{}
@@ -783,10 +901,242 @@ func (r *Registry) handleAttachLocked(req attachRequest) {
 	req.reply <- attachResult{sub: sub}
 }
 
+func (r *Registry) handleReadOnlyAttachLocked(req attachRequest) {
+	sub := newSubscription(r.queueSize, false)
+	sub.readOnly = &req.readOnly.session
+	r.subs[sub] = struct{}{}
+
+	raw, err := marshalControlPayload(protocol.AttachAckPayload{
+		SessionID: req.readOnly.session.sessionID,
+		State:     protocol.SessionStateReadOnly,
+	})
+	if err != nil {
+		delete(r.subs, sub)
+		sub.stopPump()
+		req.reply <- attachResult{err: fmt.Errorf("marshal attach.ack payload: %w", err)}
+		return
+	}
+	ackFrame, err := r.controlFrameForSessionLocked(
+		req.readOnly.session.sessionID,
+		protocol.EventAttachAck,
+		raw,
+		false,
+	)
+	if err != nil {
+		delete(r.subs, sub)
+		sub.stopPump()
+		req.reply <- attachResult{err: err}
+		return
+	}
+	sequence := make([][]byte, 0, len(req.readOnly.frames)+2)
+	sequence = append(sequence, ackFrame)
+	sequence = append(sequence, req.readOnly.frames...)
+	windowFrame, err := r.historyWindowFrameLocked(
+		req.readOnly.session.sessionID,
+		req.readOnly.nextCursor,
+		req.readOnly.hasMore,
+		req.readOnly.warnings,
+	)
+	if err != nil {
+		delete(r.subs, sub)
+		sub.stopPump()
+		req.reply <- attachResult{err: err}
+		return
+	}
+	sequence = append(sequence, windowFrame)
+	for _, frame := range sequence {
+		if !sub.enqueuePre(frame) {
+			delete(r.subs, sub)
+			sub.stopPump()
+			req.reply <- attachResult{err: errors.New("read-only attach subscriber stopped")}
+			return
+		}
+	}
+	req.reply <- attachResult{sub: sub}
+}
+
+func (r *Registry) handleHistoryPageLocked(req historyPageRequest) {
+	if _, ok := r.subs[req.sub]; !ok {
+		req.reply <- errors.New("subscription is no longer attached")
+		return
+	}
+	for _, frame := range req.frames {
+		if !req.sub.enqueuePre(frame) {
+			req.reply <- errors.New("history subscriber stopped")
+			return
+		}
+	}
+	windowFrame, err := r.historyWindowFrameLocked(
+		req.sessionID,
+		req.nextCursor,
+		req.hasMore,
+		req.warnings,
+	)
+	if err != nil {
+		req.reply <- err
+		return
+	}
+	if !req.sub.enqueuePre(windowFrame) {
+		req.reply <- errors.New("history subscriber stopped")
+		return
+	}
+	req.reply <- nil
+}
+
+func (r *Registry) historyWindowFrameLocked(
+	sessionID string,
+	cursor int64,
+	hasMore bool,
+	warnings []string,
+) ([]byte, error) {
+	raw, err := marshalControlPayload(protocol.HistoryWindowPayload{
+		Cursor:   cursor,
+		HasMore:  hasMore,
+		Warnings: warnings,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r.controlFrameForSessionLocked(sessionID, protocol.EventHistoryWindow, raw, false)
+}
+
+func validateSessionBasename(name string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "", errors.New("session file name is empty")
+	}
+	if trimmed == "." || trimmed == ".." {
+		return "", fmt.Errorf("invalid session file name %q", trimmed)
+	}
+	if strings.ContainsAny(trimmed, "/\\\x00") {
+		return "", fmt.Errorf("invalid session file name %q: must be a plain basename", trimmed)
+	}
+	if filepath.Base(trimmed) != trimmed {
+		return "", fmt.Errorf("invalid session file name %q: must be a plain basename", trimmed)
+	}
+	return trimmed, nil
+}
+
+func (r *Registry) attachRejection(ctx context.Context, sessionID, reason string) error {
+	req := attachRejectRequest{
+		sessionID: sessionID,
+		reason:    reason,
+		reply:     make(chan rejectResult, 1),
+	}
+	select {
+	case r.attachRejects <- req:
+	case <-r.loopDone:
+		return ErrClosed
+	case <-ctx.Done():
+		return fmt.Errorf("reject attach: %w", ctx.Err())
+	}
+	select {
+	case res := <-req.reply:
+		if res.err != nil {
+			return &AttachRejectedError{Reason: reason}
+		}
+		return &AttachRejectedError{Reason: reason, Frame: res.frame}
+	case <-r.loopDone:
+		return ErrClosed
+	case <-ctx.Done():
+		return fmt.Errorf("reject attach: %w", ctx.Err())
+	}
+}
+
+func (r *Registry) attachReadOnly(ctx context.Context, sessionFile string) (*Subscription, error) {
+	basename, err := validateSessionBasename(sessionFile)
+	if err != nil {
+		return nil, r.attachRejection(ctx, r.sessionID, err.Error())
+	}
+	if r.history == nil || r.sessionsDir == "" {
+		return nil, r.attachRejection(ctx, r.sessionID, "read-only history is not configured")
+	}
+	path := filepath.Clean(filepath.Join(r.sessionsDir, basename))
+	meta, err := r.history.ReadSessionMeta(ctx, path)
+	if err != nil {
+		return nil, r.attachRejection(ctx, r.sessionID, fmt.Sprintf("cannot read session %q: %v", basename, err))
+	}
+	if meta.ID == "" {
+		return nil, r.attachRejection(ctx, r.sessionID, fmt.Sprintf("session file %q has no session id", basename))
+	}
+	if r.liveFile != nil {
+		if live := r.liveFile(); live != "" && path == live {
+			return nil, r.attachRejection(ctx, meta.ID, fmt.Sprintf("session file %q is the live session and cannot be opened read-only", basename))
+		}
+	}
+	page, err := r.history.ReadHistoryPage(ctx, path, meta.ID, 0, 0)
+	if err != nil {
+		return nil, r.attachRejection(ctx, meta.ID, fmt.Sprintf("read history for %q: %v", basename, err))
+	}
+	req := attachRequest{
+		readOnly: &readOnlyAttach{
+			session: readOnlySession{
+				basename:  basename,
+				path:      path,
+				sessionID: meta.ID,
+			},
+			frames:     page.Frames,
+			nextCursor: page.NextCursor,
+			hasMore:    page.HasMore,
+			warnings:   page.Warnings,
+		},
+		reply: make(chan attachResult, 1),
+	}
+	select {
+	case r.attaches <- req:
+	case <-r.loopDone:
+		return nil, ErrClosed
+	case <-ctx.Done():
+		return nil, fmt.Errorf("attach read-only subscriber: %w", ctx.Err())
+	}
+	select {
+	case res := <-req.reply:
+		if res.err != nil {
+			return nil, res.err
+		}
+		return res.sub, nil
+	case <-r.loopDone:
+		return nil, ErrClosed
+	case <-ctx.Done():
+		return nil, fmt.Errorf("attach read-only subscriber: %w", ctx.Err())
+	}
+}
+
+func (r *Registry) serveHistoryPage(ctx context.Context, sub *Subscription, sessionID string, page HistoryPage) error {
+	req := historyPageRequest{
+		sub:        sub,
+		sessionID:  sessionID,
+		frames:     page.Frames,
+		nextCursor: page.NextCursor,
+		hasMore:    page.HasMore,
+		warnings:   page.Warnings,
+		reply:      make(chan error, 1),
+	}
+	select {
+	case r.historyPages <- req:
+	case <-r.loopDone:
+		return ErrClosed
+	case <-ctx.Done():
+		return fmt.Errorf("serve history page: %w", ctx.Err())
+	}
+	select {
+	case err := <-req.reply:
+		return err
+	case <-r.loopDone:
+		return ErrClosed
+	case <-ctx.Done():
+		return fmt.Errorf("serve history page: %w", ctx.Err())
+	}
+}
+
 // Attach registers a subscriber and queues its attach.ack control frame,
 // followed by any replay of stored driver frames with seq greater than
-// lastSeenSeq before live frames continue.
-func (r *Registry) Attach(ctx context.Context, lastSeenSeq uint64) (*Subscription, error) {
+// lastSeenSeq before live frames continue. A non-empty sessionFile selects a
+// read-only attach to that basename under the configured sessions directory.
+func (r *Registry) Attach(ctx context.Context, lastSeenSeq uint64, sessionFile string) (*Subscription, error) {
+	if sessionFile != "" {
+		return r.attachReadOnly(ctx, sessionFile)
+	}
 	req := attachRequest{
 		lastSeenSeq: lastSeenSeq,
 		reply:       make(chan attachResult, 1),
@@ -824,10 +1174,25 @@ func (r *Registry) Detach(ctx context.Context, sub *Subscription) {
 }
 
 func (r *Registry) emitControl(ctx context.Context, typ string, payload json.RawMessage, target *Subscription) error {
+	return r.emitControlWithStore(ctx, typ, payload, target, true)
+}
+
+func (r *Registry) emitControlUnstored(ctx context.Context, typ string, payload json.RawMessage, target *Subscription) error {
+	return r.emitControlWithStore(ctx, typ, payload, target, false)
+}
+
+func (r *Registry) emitControlWithStore(
+	ctx context.Context,
+	typ string,
+	payload json.RawMessage,
+	target *Subscription,
+	store bool,
+) error {
 	req := controlRequest{
 		typ:     typ,
 		payload: payload,
 		target:  target,
+		nostore: !store,
 		done:    make(chan error, 1),
 	}
 	select {
@@ -854,8 +1219,49 @@ func (r *Registry) RejectCommand(ctx context.Context, sub *Subscription, reason 
 	if err != nil {
 		return err
 	}
-	if err := r.emitControl(ctx, protocol.EventCommandRejected, raw, sub); err != nil {
-		return fmt.Errorf("emit command.rejected: %w", err)
+	var emitErr error
+	if sub != nil && sub.readOnly != nil {
+		emitErr = r.emitControlUnstored(ctx, protocol.EventCommandRejected, raw, sub)
+	} else {
+		emitErr = r.emitControl(ctx, protocol.EventCommandRejected, raw, sub)
+	}
+	if emitErr != nil {
+		return fmt.Errorf("emit command.rejected: %w", emitErr)
+	}
+	return nil
+}
+
+func (r *Registry) rejectReadOnlyCommand(ctx context.Context, sub *Subscription, reason string) error {
+	return r.RejectCommand(ctx, sub, reason)
+}
+
+func (r *Registry) handleHistoryBefore(ctx context.Context, sub *Subscription, raw json.RawMessage) error {
+	if sub == nil || sub.readOnly == nil {
+		return r.RejectCommand(ctx, sub, "history.before requires a read-only session")
+	}
+	var payload protocol.HistoryBeforePayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return r.rejectReadOnlyCommand(ctx, sub, fmt.Sprintf("invalid history.before payload: %v", err))
+	}
+	basename, err := validateSessionBasename(payload.Session)
+	if err != nil {
+		return r.rejectReadOnlyCommand(ctx, sub, err.Error())
+	}
+	if basename != sub.readOnly.basename {
+		return r.rejectReadOnlyCommand(ctx, sub, "history.before session does not match attached session")
+	}
+	if payload.Cursor < 0 {
+		return r.rejectReadOnlyCommand(ctx, sub, fmt.Sprintf("invalid history cursor %d", payload.Cursor))
+	}
+	if r.history == nil {
+		return r.rejectReadOnlyCommand(ctx, sub, "read-only history is not configured")
+	}
+	page, err := r.history.ReadHistoryPage(ctx, sub.readOnly.path, sub.readOnly.sessionID, payload.Cursor, 0)
+	if err != nil {
+		return r.rejectReadOnlyCommand(ctx, sub, fmt.Sprintf("read history page: %v", err))
+	}
+	if err := r.serveHistoryPage(ctx, sub, sub.readOnly.sessionID, page); err != nil {
+		return fmt.Errorf("serve history page: %w", err)
 	}
 	return nil
 }
@@ -873,6 +1279,12 @@ func (r *Registry) HandleClientCommand(ctx context.Context, sub *Subscription, r
 	}
 	if cmd.V != protocol.Version {
 		return r.RejectCommand(ctx, sub, fmt.Sprintf("unsupported protocol version %d", cmd.V))
+	}
+	if cmd.Type == protocol.CommandHistoryBefore {
+		return r.handleHistoryBefore(ctx, sub, cmd.Payload)
+	}
+	if sub != nil && sub.readOnly != nil {
+		return r.rejectReadOnlyCommand(ctx, sub, "session is read-only")
 	}
 	switch cmd.Type {
 	case protocol.CommandPrompt:

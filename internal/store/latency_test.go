@@ -61,7 +61,7 @@ func TestPromptToAgentStartLatencyBudget(t *testing.T) {
 		}
 	})
 
-	sub, err := reg.Attach(ctx, math.MaxInt64)
+	sub, err := reg.Attach(ctx, math.MaxInt64, "")
 	if err != nil {
 		t.Fatalf("attach: %v", err)
 	}
