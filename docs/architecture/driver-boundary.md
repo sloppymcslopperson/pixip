@@ -214,7 +214,13 @@ file so it is not listed as a separate read-only entry.
 
 `GET /sessions` returns `{sessions: [{session, id, label, mtime, size}]}` with
 an empty non-nil list when the session dir is empty or absent. It goes through
-the existing `Authorize` seam like every other route. The shell fetches it on
-start and repaints a flat, phone-first one-column list (label/id plus relative
-time); tapping an entry opens `/?session=<basename>` for the ticket-71
-read-only attach.
+the existing `Authorize` seam like every other route. The shell keeps two
+independent screens in the DOM at all times and records the active one as a
+CSS-selectable attribute (`data-active-screen`) on the shell root; `app.css`
+media queries own visibility and responsive layout from there. Activation is
+URL-driven: no query param is the live session screen, `?session=<basename>`
+is the read-only session screen, and `?screen=sessions` is the flat,
+phone-first sessions list screen (label/id plus relative time). The session
+screen links to `/?screen=sessions`; the sessions screen links back to `/` and
+each row links to `/?session=<basename>` for the ticket-71 read-only attach.
+The list screen fetches `/sessions` on start and repaints on refetch.

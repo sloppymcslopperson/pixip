@@ -42,10 +42,16 @@ The hub serves one replaceable static client set from `internal/server/web/`
   turn and input cannot be sent (there is no mid-turn `prompt` fallback). A
   subtle placeholder hint reflects whether steering is available and why send
   is disabled while a non-steer driver is busy. No capability panel is shown.
-- `app.css` is a single phone-first tree with the sessions list visible as a
-  flat one-column surface on phone and as a left rail at `min-width: 1024px`.
-  The list is populated from `GET /sessions` (ticket 72) and is deliberately
-  flat/unstyled until R2/R3 add grouping and lifecycle actions.
+- `app.css` is a single phone-first tree. The shell keeps two independent
+  screens in the DOM at all times: the session screen (live or read-only) and
+  the sessions screen populated from `GET /sessions` (ticket 72). The shell
+  root carries `data-active-screen="session"|"sessions"`; `app.css` owns
+  visibility and responsive layout from that attribute via media queries, so
+  resizing reflows through CSS alone with no JS resize handler or re-render.
+  Activation uses no query param for live, `?session=<file>` for read-only,
+  and `?screen=sessions` for the flat list screen. Each screen carries a
+  navigation link to the other; the list stays flat/unstyled until R2/R3 add
+  grouping and lifecycle actions.
 
 `internal/server/static.go` maps each asset route to its MIME type (including
 `/shell.js`), and
@@ -124,12 +130,16 @@ assert a normal **bold** markdown response renders a <strong> element
 ### Phone and wide layouts, one markup tree
 
 ```
-set viewport to 390x844
-assert the sessions list is visible above the session column in one column
-assert status bar, stream, and composer are usable in one column
-set viewport to 1280x800
-assert the session rail is visible with the fetched sessions list
-assert the main stream column does not stretch full width
+with no query param:
+assert the shell root has data-active-screen="session"
+assert both screens are in the DOM and only the session screen is visible
+assert status bar, stream, and composer are usable in one column on phone
+open /?screen=sessions:
+assert the shell root has data-active-screen="sessions"
+assert only the sessions screen is visible and it has a back link to /
+open /?session=<file>:
+assert the shell root has data-active-screen="session"
+assert only the read-only session screen is visible
 ```
 
 ### Notices keep stream and composer usable

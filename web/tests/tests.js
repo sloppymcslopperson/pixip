@@ -168,6 +168,7 @@ function startMockShell({
   ws,
   doc = null,
   session = "",
+  screen = "",
   config = {},
   connectionOptions = {},
   fetchImpl = emptySessionsFetch,
@@ -177,6 +178,7 @@ function startMockShell({
   const shell = startShell({
     root,
     session,
+    screen,
     windowRef: null,
     fetchImpl,
     now,
@@ -956,6 +958,83 @@ readonlyGroup.test(
 const sessionListGroup = new TestGroup("Session list")
 
 sessionListGroup.test(
+  "URL-driven active-screen attribute plus CSS shows exactly one screen and links connect them",
+  (asserts) =>
+    serial(async () => {
+      const styleLink = document.createElement("link")
+      styleLink.rel = "stylesheet"
+      styleLink.href = "/app.css"
+      const styleLoaded = new Promise((resolve) => {
+        styleLink.addEventListener("load", resolve, { once: true })
+        styleLink.addEventListener("error", resolve, { once: true })
+      })
+      document.head.appendChild(styleLink)
+      await styleLoaded
+      try {
+        const timers = makeTimers()
+        const ws = makeWebSocketClass()
+        const h = startMockShell({ timers, ws })
+        const liveSessionScreen = h.root.querySelector(".session-screen")
+        const liveSessionsScreen = h.root.querySelector(".sessions-screen")
+        asserts.is_truthy(liveSessionScreen)
+        asserts.is_truthy(liveSessionsScreen)
+        asserts.are_equal(
+          h.root.querySelector(".shell").getAttribute("data-active-screen"),
+          "session",
+        )
+        asserts.are_equal(getComputedStyle(liveSessionScreen).display === "none", false)
+        asserts.are_equal(getComputedStyle(liveSessionsScreen).display, "none")
+        asserts.are_equal(
+          h.root.querySelector(".nav-sessions-link").getAttribute("href"),
+          "/?screen=sessions",
+        )
+        const liveSock = ws.instances[0]
+        liveSock.open()
+        asserts.are_equal(liveSock.sent[0], {
+          v: 1,
+          type: "attach",
+          payload: { last_seen_seq: 0 },
+        })
+        h.cleanup()
+
+        const ws2 = makeWebSocketClass()
+        const h2 = startMockShell({ timers, ws: ws2, screen: "sessions" })
+        const sessionsScreen = h2.root.querySelector(".session-screen")
+        const listScreen = h2.root.querySelector(".sessions-screen")
+        asserts.are_equal(
+          h2.root.querySelector(".shell").getAttribute("data-active-screen"),
+          "sessions",
+        )
+        asserts.are_equal(getComputedStyle(sessionsScreen).display, "none")
+        asserts.are_equal(getComputedStyle(listScreen).display === "none", false)
+        asserts.are_equal(h2.root.querySelector(".nav-live-link").getAttribute("href"), "/")
+        h2.cleanup()
+
+        const ws3 = makeWebSocketClass()
+        const h3 = startMockShell({ timers, ws: ws3, session: "new.jsonl" })
+        const readonlyScreen = h3.root.querySelector(".session-screen")
+        const readonlyListScreen = h3.root.querySelector(".sessions-screen")
+        asserts.are_equal(
+          h3.root.querySelector(".shell").getAttribute("data-active-screen"),
+          "session",
+        )
+        asserts.are_equal(getComputedStyle(readonlyScreen).display === "none", false)
+        asserts.are_equal(getComputedStyle(readonlyListScreen).display, "none")
+        const readonlySock = ws3.instances[0]
+        readonlySock.open()
+        asserts.are_equal(readonlySock.sent[0], {
+          v: 1,
+          type: "attach",
+          payload: { session: "new.jsonl" },
+        })
+        h3.cleanup()
+      } finally {
+        styleLink.remove()
+      }
+    }),
+)
+
+sessionListGroup.test(
   "Sessions list paints newest-first labels and relative time, repaints on refetch, and opens read-only history",
   (asserts) =>
     serial(async () => {
@@ -985,9 +1064,21 @@ sessionListGroup.test(
         status: 200,
         json: async () => payload,
       })
-      const h = startMockShell({ timers, ws, fetchImpl, now: () => fixedNow })
+      const h = startMockShell({
+        timers,
+        ws,
+        screen: "sessions",
+        fetchImpl,
+        now: () => fixedNow,
+      })
       await h.shell.refreshSessions()
       await flushRender()
+      asserts.are_equal(
+        h.root.querySelector(".shell").getAttribute("data-active-screen"),
+        "sessions",
+      )
+      asserts.is_truthy(h.root.querySelector(".session-screen"))
+      asserts.is_truthy(h.root.querySelector(".sessions-screen"))
 
       const rows = [...h.root.querySelectorAll(".session-list .session-row")]
       asserts.are_equal(rows.length, 2)
@@ -1039,6 +1130,10 @@ sessionListGroup.test(
       await flushRender()
 
       asserts.is_truthy(h2.shell.state.readOnly)
+      asserts.are_equal(
+        h2.root.querySelector(".shell").getAttribute("data-active-screen"),
+        "session",
+      )
       asserts.is_truthy(h2.root.querySelector(".stream").textContent.includes("history before live"))
       asserts.is_falsy(h2.root.querySelector(".composer"))
       h2.cleanup()

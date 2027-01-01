@@ -22,12 +22,14 @@ function normalizeSessionEntry(raw) {
 export function startShell({
   root,
   session: sessionFile = "",
+  screen: screenParam = "",
   connectionOptions = {},
   windowRef = typeof window !== "undefined" ? window : null,
   fetchImpl = typeof fetch !== "undefined" ? fetch.bind(globalThis) : null,
   now = () => Date.now(),
 } = {}) {
   const state = createState();
+  state.screen = screenParam === "sessions" ? "sessions" : "session";
   let session = null;
   let destroyed = false;
 

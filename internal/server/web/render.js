@@ -64,20 +64,23 @@ function sessionHref(file) {
   return `/?session=${encodeURIComponent(file)}`;
 }
 
-function sessionListView(state, handlers) {
+function sessionsScreenView(state, handlers) {
   const sessions = Array.isArray(state.sessions) ? state.sessions : [];
   const nowMs = handlers && handlers.now ? handlers.now() : Date.now();
   const placeholder = state.sessionsLoaded ? "no sessions" : "loading…";
   return html`
-    <aside class="session-rail" aria-label="Sessions">
-      <div class="rail-title">sessions</div>
+    <section class="screen sessions-screen" data-screen="sessions" aria-label="Sessions">
+      <header class="sessions-header">
+        <div class="sessions-title">sessions</div>
+        <a class="nav-live-link" href="/">live session</a>
+      </header>
       ${state.sessionsError
-        ? html`<p class="rail-placeholder sessions-error">${state.sessionsError}</p>`
+        ? html`<p class="sessions-placeholder sessions-error">${state.sessionsError}</p>`
         : ""}
       ${sessions.length === 0
         ? state.sessionsError
           ? ""
-          : html`<p class="rail-placeholder">${placeholder}</p>`
+          : html`<p class="sessions-placeholder">${placeholder}</p>`
         : html`
             <nav class="session-list">
               ${sessions.map(
@@ -92,7 +95,7 @@ function sessionListView(state, handlers) {
               )}
             </nav>
           `}
-    </aside>
+    </section>
   `;
 }
 
@@ -103,6 +106,7 @@ function statusView(state, handlers) {
       ${state.connectionDetail ? html`<span class="connection-detail">${state.connectionDetail}</span>` : ""}
       <span class="session-id">session: ${state.sessionId || "—"}</span>
       <span class="session-state">state: ${state.sessionState || "—"}</span>
+      <a class="nav-sessions-link" href="/?screen=sessions">sessions</a>
       ${state.model
         ? html`<span class="status-model">${state.model.provider}/${state.model.model}</span>`
         : ""}
@@ -219,9 +223,8 @@ function itemView(item) {
 
 function view(state, handlers) {
   return html`
-    <div class="shell">
-      ${sessionListView(state, handlers)}
-      <main class="session-column">
+    <div class="shell" data-active-screen=${state.screen}>
+      <main class="screen session-screen session-column" data-screen="session">
         ${statusView(state, handlers)}
         ${truncatedBanner(state, handlers)}
         ${historyControls(state, handlers)}
@@ -230,6 +233,7 @@ function view(state, handlers) {
         </section>
         ${state.readOnly ? "" : composerTemplate(composerAffordance(state), handlers.send)}
       </main>
+      ${sessionsScreenView(state, handlers)}
     </div>
   `;
 }
