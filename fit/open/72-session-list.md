@@ -22,3 +22,17 @@ Driver enumeration unit tests with temp dirs; server route test; shell pseudocod
 
 ### Constraints
 No repository/worktree grouping (projects plugin, R2), no archive/protect/delete actions (R3), no search. The list is phone-first one column, unstyled.
+
+### Reopened: human demo gate finding (owner)
+The session list must be an **independent screen**, not a rail on the session view. Both screens render in the DOM, but only one is active at a time. Pinned scope for the fix:
+
+- The shell owns two screens: the **session screen** (transcript/composer, live or read-only) and the **sessions screen** (the list). Both are rendered; an active flag (or equivalent) shows exactly one at a time — no side-by-side rail, no duplicated page shells.
+- Addressable state stays URL-driven: no `?session` param = live session screen; `?session=<basename>` = read-only session screen; `?screen=sessions` (or an equivalent pinned query param) = sessions list screen.
+- Navigation affordances: the session screen carries a link to the sessions screen; the sessions screen carries a back affordance to the live session screen; session rows link to `?session=<file>` exactly as before.
+- The sessions screen keeps everything the landed list already does: newest-first rows, label + relative time, refetch repaint, loading/no-sessions/error states, live file excluded.
+- The live session's attach/reconnect behavior and the read-only repaint behavior are unchanged — this is a shell layout/navigation change only, no hub/server/driver/protocol changes.
+
+### Reopened acceptance
+- With no query param the live session screen is active and the sessions screen is present but inactive; with `?screen=sessions` the reverse; with `?session=<file>` the read-only session screen is active.
+- Only one screen is visible at a time in the rendered DOM.
+- All existing shell behaviors (prompt/steer, capability gating, reconnect convergence, read-only load-older) still pass, with shell tests updated to the two-screen model; the braindead suite must stay green in full.
