@@ -44,3 +44,6 @@ The session list must be an **independent screen**, not a rail on the session vi
 - Which screen is visible, and how each screen lays out at a given viewport, is expressed in `app.css` with media/container queries keyed off that attribute — so resizing the window reflows automatically without the renderer being invoked.
 - No JavaScript resize handlers; no duplicated markup per breakpoint; the renderer stays scheduled by data changes only.
 - Phone-first stands: narrow viewports show exactly one screen at a time; wider viewports may reflow within the active screen, but do not introduce new markup.
+
+### Owner override (post re-look)
+The live session IS listed: `ListSessions` no longer excludes the live file; that entry is marked (`Live` on the summary, `live` in `GET /sessions`) and its row links to the live session screen (`/`) instead of a read-only attach (which ticket 71's refusal still governs for that file). This supersedes the original acceptance line "the live session … is not listed".
